@@ -197,6 +197,9 @@ How it works:
   use, which means accepting Microsoft's license.
 - **glibc.** Because the builder is Ubuntu 24.04, the Linux AppImage and `.deb` need glibc
   2.39 or newer.
+- **AppImage Wayland.** Linux packaging excludes `libwayland-client` from the AppImage
+  (`LINUXDEPLOY_EXCLUDED_LIBRARIES` + `scripts/check-appimage-libs.sh`) so Mesa 26+ hosts
+  keep a working EGL display. Details: [AppImage Mesa EGL](appimage-mesa-egl.md).
 - **Android** uses the local SDK/NDK, not Docker.
 
 ## Versioning

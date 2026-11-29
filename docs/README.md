@@ -17,6 +17,7 @@
 |---|---|
 | [Contributing](../CONTRIBUTING.md) | Workflow, code style, checks, i18n rules, commits and pull requests |
 | [Development](development.md) | Prerequisites, commands, tests, packaging, Android toolchain, release checklist |
+| [AppImage Mesa EGL](appimage-mesa-egl.md) | Blank AppImage window on Mesa 26+: cause, packaging fix, local workaround |
 | [Architecture](architecture.md) | How the hub, client and shells fit together; data on disk |
 | [HTTP API](API.md) | `/api/v1` endpoints, permissions, CORS, transcode, downloads, backup format, error codes |
 | [Android](ANDROID.md) | The Android shell: pairing, background playback, Cast, signing |

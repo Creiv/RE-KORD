@@ -52,6 +52,12 @@ WebKitGTK's GStreamer plugins, so audio works without extra packages. If it does
 and the error mentions FUSE, install FUSE 2 (`sudo apt install libfuse2t64` on Ubuntu
 24.04) or run it with `--appimage-extract-and-run`.
 
+On Arch-based systems with Mesa 26+, older AppImages (before the
+`libwayland-client` packaging fix) can open a blank window and print
+`EGL_BAD_PARAMETER`. Prefer a rebuild that excludes that library, or see
+[AppImage Mesa EGL](appimage-mesa-egl.md) for the local workaround. The `.deb`
+and headless packages are not affected.
+
 ### Debian / Ubuntu package
 
 ```bash
