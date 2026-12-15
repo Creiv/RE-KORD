@@ -221,12 +221,28 @@ curate_gstreamer_plugins() {
   export GSTREAMER_PLUGINS_DIR="$dir"
 }
 
+# AppImages must not ship libwayland-client: on Mesa 26 hosts it shadows the system
+# library and WebKit aborts with EGL_BAD_PARAMETER (blank window, issue #121). linuxdeploy
+# from @tauri-apps/cli 2.12 leaves it out by itself; this is the safety net, and
+# gate_appimage_libs fails the build if it ever comes back.
+export LINUXDEPLOY_EXCLUDED_LIBRARIES="${LINUXDEPLOY_EXCLUDED_LIBRARIES:+$LINUXDEPLOY_EXCLUDED_LIBRARIES,}libwayland-client.so.0"
+
+gate_appimage_libs() {
+  local img
+  for img in "$OUT"/RE-KORD-*-linux-x64.AppImage; do
+    [[ -f "$img" ]] || continue
+    [[ "$img" -nt "$MARKER" ]] || continue
+    bash "$ROOT/scripts/check-appimage-libs.sh" "$img"
+  done
+}
+
 linux_client() {
   step "Linux desktop client (deb + AppImage)"
   touch "$MARKER"
   curate_gstreamer_plugins
   tauri build --bundles deb,appimage
   copy_bundles "$TARGET_DIR/release/bundle" "RE-KORD-Client-$VERSION-linux-x64" AppImage deb
+  gate_appimage_libs
 }
 
 linux_server() {
@@ -237,6 +253,7 @@ linux_server() {
   curate_gstreamer_plugins
   tauri build --bundles deb,appimage "${flavor[@]}"
   copy_bundles "$TARGET_DIR/release/bundle" "RE-KORD-Server-$VERSION-linux-x64" AppImage deb
+  gate_appimage_libs
 
   step "Linux headless hub (tarball + systemd)"
   pnpm build:ui

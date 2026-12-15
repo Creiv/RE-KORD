@@ -197,6 +197,13 @@ How it works:
   use, which means accepting Microsoft's license.
 - **glibc.** Because the builder is Ubuntu 24.04, the Linux AppImage and `.deb` need glibc
   2.39 or newer.
+- **AppImage and Wayland.** The AppImage must not ship `libwayland-client`: `AppRun`
+  puts the bundled libraries first on `LD_LIBRARY_PATH`, and on Mesa 26 hosts the EGL
+  driver then misses symbols of the newer system library and WebKit aborts with
+  `EGL_BAD_PARAMETER` (issue #121). linuxdeploy from `@tauri-apps/cli` 2.12 excludes it;
+  `pack.sh` also sets `LINUXDEPLOY_EXCLUDED_LIBRARIES` and runs
+  `scripts/check-appimage-libs.sh` on every AppImage it produces, which fails the build
+  if the library is back.
 - **Android** uses the local SDK/NDK, not Docker.
 
 ## Versioning

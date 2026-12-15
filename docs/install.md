@@ -52,6 +52,19 @@ WebKitGTK's GStreamer plugins, so audio works without extra packages. If it does
 and the error mentions FUSE, install FUSE 2 (`sudo apt install libfuse2t64` on Ubuntu
 24.04) or run it with `--appimage-extract-and-run`.
 
+The 5.3 AppImages open a blank window on Mesa 26 hosts (Arch, CachyOS, EndeavourOS on
+Wayland) and print `Could not create default EGL display: EGL_BAD_PARAMETER`: they bundle an
+old `libwayland-client` that shadows the system one. From 5.4 the AppImage leaves that
+library out. For a 5.3 AppImage, extract it and remove the library:
+
+```bash
+./RE-KORD-Server-5.3.0-linux-x64.AppImage --appimage-extract
+rm squashfs-root/usr/lib/libwayland-client.so.0
+./squashfs-root/AppRun
+```
+
+The `.deb` and headless packages are not affected.
+
 ### Debian / Ubuntu package
 
 ```bash
