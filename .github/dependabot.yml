@@ -1,10 +1,13 @@
 # Dependency update proposals: only patch and minor versions, grouped so there is
 # one pull request per ecosystem a month. Major versions are left to the
 # maintainers (they need real work and a test pass), so they are ignored here.
+# Proposals go to next/tauri-hub: one against main (the last release) is dead on arrival.
 version: 2
 updates:
   - package-ecosystem: github-actions
     directory: /
+    # Development happens on next/tauri-hub; main only moves at a release.
+    target-branch: next/tauri-hub
     schedule:
       interval: monthly
     open-pull-requests-limit: 1
@@ -17,6 +20,8 @@ updates:
         update-types: ["version-update:semver-major"]
   - package-ecosystem: cargo
     directory: /
+    # Development happens on next/tauri-hub; main only moves at a release.
+    target-branch: next/tauri-hub
     schedule:
       interval: monthly
     open-pull-requests-limit: 1
@@ -29,6 +34,8 @@ updates:
         update-types: ["version-update:semver-major"]
   - package-ecosystem: npm
     directory: /
+    # Development happens on next/tauri-hub; main only moves at a release.
+    target-branch: next/tauri-hub
     schedule:
       interval: monthly
     open-pull-requests-limit: 1
