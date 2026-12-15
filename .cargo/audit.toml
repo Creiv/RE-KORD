@@ -1,0 +1,15 @@
+# `cargo audit --deny warnings` (the CI "Dependency audit" job): advisories without a fix
+# we can apply, each with its reason. Revisit at every release.
+[advisories]
+ignore = [
+  # chrono "unmaintained" (2026). Used directly by rekord-core for dates; still the
+  # ecosystem default, no fix to apply. Candidate for a jiff/time migration in 6.0.
+  "RUSTSEC-2026-0543",
+  # paste "unmaintained": a proc-macro pulled by lofty (tag reading). No upgrade exists.
+  "RUSTSEC-2024-0436",
+  # zvariant / zvariant_derive / zbus_names "unmaintained": the zbus D-Bus stack behind the
+  # Tauri opener and single-instance plugins on Linux. Upstream's call, no upgrade exists.
+  "RUSTSEC-2026-0370",
+  "RUSTSEC-2026-0371",
+  "RUSTSEC-2026-0372",
+]

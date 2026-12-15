@@ -335,7 +335,12 @@ pub async fn restore_backup_zip(
     let mut library_files = 0u32;
     library_files += extract_prefix(&mut archive, "libraries/shared/", &music_root)?;
     let lib_names: Vec<String> = (0..archive.len())
-        .filter_map(|i| archive.by_index(i).ok().map(|f| f.name().to_string()))
+        .filter_map(|i| {
+            archive
+                .by_index(i)
+                .ok()
+                .and_then(|f| f.name().ok().map(|n| n.into_owned()))
+        })
         .filter(|n| n.starts_with("libraries/") && !n.starts_with("libraries/shared/"))
         .collect();
     for name in lib_names {
@@ -385,7 +390,12 @@ pub async fn restore_backup_zip(
 
     // Next v3 hub/accounts/{id}/…
     let zip_names: Vec<String> = (0..archive.len())
-        .filter_map(|i| archive.by_index(i).ok().map(|f| f.name().to_string()))
+        .filter_map(|i| {
+            archive
+                .by_index(i)
+                .ok()
+                .and_then(|f| f.name().ok().map(|n| n.into_owned()))
+        })
         .collect();
     for name in &zip_names {
         let Some(rest) = name.strip_prefix("hub/accounts/") else {

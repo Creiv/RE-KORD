@@ -328,7 +328,9 @@ pub(super) fn find_theme_json_entry(
         if f.is_dir() {
             continue;
         }
-        let name = f.name().to_string();
+        let Ok(name) = f.name().map(|n| n.into_owned()) else {
+            continue;
+        };
         let base = Path::new(&name)
             .file_name()
             .and_then(|n| n.to_str())
@@ -429,7 +431,7 @@ pub fn try_import_theme_zip(
             if f.is_dir() {
                 return None;
             }
-            let name = f.name().to_string();
+            let name = f.name().ok()?.into_owned();
             let base = Path::new(&name)
                 .file_name()
                 .and_then(|n| n.to_str())

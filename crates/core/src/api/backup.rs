@@ -105,10 +105,12 @@ pub(super) fn zip_is_theme_package(bytes: &[u8]) -> bool {
     (0..archive.len()).any(|i| {
         archive.by_index_raw(i).is_ok_and(|f| {
             !f.is_dir()
-                && std::path::Path::new(f.name())
-                    .file_name()
-                    .and_then(|n| n.to_str())
-                    == Some("rekord-theme.json")
+                && f.name().is_ok_and(|name| {
+                    std::path::Path::new(name.as_ref())
+                        .file_name()
+                        .and_then(|n| n.to_str())
+                        == Some("rekord-theme.json")
+                })
         })
     })
 }

@@ -122,6 +122,13 @@ type checks.
   cargo clippy -p rekord-client --features hub --locked -- -D warnings
   ```
 
+- Dependency advisories: CI runs `cargo audit --deny warnings` and `pnpm audit --prod`
+  weekly and on every push (advisory job: it turns red without blocking). Advisories
+  that have no upgrade to apply are listed, each with its reason, in `.cargo/audit.toml`;
+  review that list at every release. Dependabot proposes patch and minor updates monthly
+  against `next/tauri-hub`; the Tauri crates and the `@tauri-apps/*` npm packages must
+  move to the same minor together (`cargo update` + `pnpm up -r`).
+
 ## Desktop shell
 
 `apps/client-shell/src-tauri` is a Tauri 2 app.
