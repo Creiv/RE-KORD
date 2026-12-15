@@ -187,7 +187,8 @@ The Kotlin side lives in `gen/android`, all of it in versioned files:
 Service lifecycle: it starts on the first track that plays or starts loading (Android 12+
 only allows a foreground service to start from the foreground, which is where that tap
 happens). It stays in the foreground while the page plays or means to play, and for
-**10 minutes after a pause** (the same default as Media3's `MediaSessionService`), or as
+**an hour after a pause** (5.3 used Media3's default of 10 minutes; a play from the car
+after a stop found the WebView asleep and on some phones never started), or as
 long as an interruption may still be resumed; then it leaves the foreground and keeps the
 notification. It stops when the queue empties, when the notification is dismissed or when
 the activity dies. That last one is not a detail: the audio lives in the WebView, so
@@ -300,7 +301,7 @@ to once a minute after five silent minutes), the CPU sleeps as soon as no audio 
   audio goes through the phone, and a session can last hours. `RekordCast` takes a 10 s
   wake lock instead on each event the page must answer (a player-state change such as
   the track finishing, session events, load results), not on the 1 Hz position ticks.
-- **WebView back to sleep.** When the service leaves the foreground 10 minutes after a
+- **WebView back to sleep.** When the service leaves the foreground an hour after a
   pause, or a Cast session ends with nothing playing, and the activity is not in front,
   the WebView is paused again (`RekordMediaBridge.sleepIfHidden`), as `WryActivity` would
   have done. Every command from the notification resumes it first.

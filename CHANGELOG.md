@@ -7,6 +7,14 @@ one version number covers the hub, the clients and the packages.
 
 ### Changed
 
+- **Hub lost: the connect screen opens after ten seconds** instead of two minutes (issue
+  #117). The banner with *Retry now* and *Change hub* stays for the first seconds, enough
+  for a network hiccup; then the connect screen comes up with the saved address, and can be
+  closed to keep waiting. Playback still resumes where it stopped when the hub answers.
+- **Android: the media service stays ready for an hour after a pause** instead of ten
+  minutes. A play from the car, a Bluetooth control or the lock screen within that hour
+  finds the page awake and starts at once; the known failure of plays sent later (the
+  WebView had been put to sleep) now needs a pause longer than an hour.
 - **Dependencies brought up to date** (every patch and minor release, the first pass of
   the new Dependabot setup): Tauri 2.12 (crates and npm packages together: the two halves
   must share a minor version, which is why Dependabot's separate pull requests #115 and

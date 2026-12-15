@@ -1124,8 +1124,14 @@ class RekordMediaService : MediaBrowserServiceCompat() {
         private const val CHANNEL_ID = "rekord.playback"
         private const val NOTIFICATION_ID = 1
 
-        /** In the foreground this long after a pause (Media3's default is the same). */
-        private const val PAUSE_GRACE_MS = 10 * 60_000L
+        /**
+         * In the foreground this long after a pause. Media3's default is 10 minutes; an
+         * hour covers the stop at the shop or the lunch break: a play from the car after
+         * it finds the page awake (past the grace the WebView sleeps, and on some phones a
+         * remote play then never reaches it, see docs/ANDROID.md). No locks are held while
+         * paused, so the cost is the notification and a process the system keeps around.
+         */
+        private const val PAUSE_GRACE_MS = 60 * 60_000L
         /** Page heartbeat while it means to play. */
         private const val WATCHDOG_MS = 10_000L
         /** "Playing" without a position update for this long goes in the log. */
