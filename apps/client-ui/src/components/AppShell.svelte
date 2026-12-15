@@ -14,7 +14,8 @@
   let offlineFor = $state(0);
   /** The connect flow was opened by this outage already: once is enough. */
   let autoConnectDone = false;
-  const OFFLINE_AUTO_CONNECT_S = 120;
+  /** Hub still unreachable after this: the connect flow opens by itself (issue #117). */
+  const OFFLINE_AUTO_CONNECT_S = 10;
   $effect(() => {
     const since = session.hubDownSince;
     if (since == null) {
@@ -255,8 +256,9 @@
         {#if session.error}
           {#if session.status === "offline" && session.hubDownSince != null}
             <!-- Hub unreachable: how long for, retry at once, or change hub (issue #100).
-                 After a couple of minutes the connect flow opens by itself: on the phone the
-                 hub changes address as soon as the router renumbers it. -->
+                 After ten seconds the connect flow opens by itself (issue #117): long enough
+                 to ride out a network hiccup, short enough that on the phone a hub whose
+                 address changed is reached again without hunting for the button. -->
             <Banner tone="error">
               {offlineFor < 5
                 ? session.error
