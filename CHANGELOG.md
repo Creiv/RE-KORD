@@ -3,7 +3,12 @@
 All notable changes to RE-KORD. Versions follow [semantic versioning](https://semver.org);
 one version number covers the hub, the clients and the packages.
 
-## Unreleased
+## 5.4.0 — 2026-12-15
+
+A maintenance release: the fixes reported against 5.3 (GitHub issues #117 and #121), a
+longer wait for the car on Android, and every dependency brought up to date with the
+security advisories cleared. Hubs and clients 5.0 to 5.4 work together; the database
+schema is unchanged (v8), nothing migrates.
 
 ### Changed
 
@@ -64,6 +69,14 @@ one version number covers the hub, the clients and the packages.
 - **"Copy report" in Settings › System worked only over HTTPS**: like the download id, it
   used an API browsers keep for secure contexts. It now falls back to the classic copy
   command, as the address "Copy" buttons already did.
+
+### Known issues
+
+- Android: a play from a car head unit or a Bluetooth control after the app has been
+  paused in the background for more than an hour may not start (the WebView was put to
+  sleep); open the app once and it works again. Within the hour it starts at once.
+- Linux: while a track plays, GNOME may list a second, bare "RE-KORD" media entry created
+  by WebKitGTK next to the native one.
 
 ## 5.3.0 — 2026-10-25
 

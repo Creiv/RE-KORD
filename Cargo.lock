@@ -3318,7 +3318,7 @@ checksum = "d902046e6a28a1e4c3cab97258a0ce11e994903f01c2d97a9447a0b3df85f4f6"
 
 [[package]]
 name = "rekord-client"
-version = "5.3.0"
+version = "5.4.0"
 dependencies = [
  "anyhow",
  "rekord-core",
@@ -3336,7 +3336,7 @@ dependencies = [
 
 [[package]]
 name = "rekord-core"
-version = "5.3.0"
+version = "5.4.0"
 dependencies = [
  "anyhow",
  "axum",
@@ -3376,7 +3376,7 @@ dependencies = [
 
 [[package]]
 name = "rekord-plugin-api"
-version = "5.3.0"
+version = "5.4.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -3384,7 +3384,7 @@ dependencies = [
 
 [[package]]
 name = "rekord-server"
-version = "5.3.0"
+version = "5.4.0"
 dependencies = [
  "anyhow",
  "clap",
