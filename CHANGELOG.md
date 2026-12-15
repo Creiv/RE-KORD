@@ -34,6 +34,14 @@ one version number covers the hub, the clients and the packages.
 
 ### Fixed
 
+- **Opening Studio no longer makes the music skip and change tone** (issue #117, on every
+  device). The visualizer used to take the sound by routing the playing element through
+  Web Audio, which moves it to another output path (on Android a low-latency track that
+  skips the system's effects and equalizer): a hiccup, then a different timbre and level
+  for the rest of the track. The analyser now listens to a copy of each deck
+  (`captureStream`) and playback is never touched; crossfades and the sleep fade keep
+  working on the element. Engines without that copy (none of the shipped ones) fall back
+  to the old routing.
 - **Linux AppImage blank window on Mesa 26** (Arch, CachyOS, EndeavourOS on Wayland; issue
   #121, fix by [@knoellix](https://github.com/knoellix), PR #122): the AppImage bundled an
   old `libwayland-client` that shadowed the system one, and WebKit aborted with

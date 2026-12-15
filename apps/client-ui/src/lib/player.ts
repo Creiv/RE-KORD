@@ -203,6 +203,36 @@ function elementVolumeWorks(): boolean {
   return volumeWorks;
 }
 
+/**
+ * Whether the engine can hand the analyser a copy of what a media element
+ * plays (`HTMLMediaElement.captureStream`, `mozCaptureStream` on Gecko). With
+ * it the graph only listens: the element keeps its own output path. Routing
+ * the element through the graph instead (`createMediaElementSource`) moves the
+ * sound to another output — on Android a low-latency track that skips the
+ * system's effects and equalizer — and the switch is heard as a skip and a
+ * change of timbre and level (issue #117).
+ */
+function captureStreamWorks(): boolean {
+  if (typeof HTMLMediaElement === "undefined") return false;
+  const proto = HTMLMediaElement.prototype as unknown as Record<string, unknown>;
+  return typeof proto.captureStream === "function" || typeof proto.mozCaptureStream === "function";
+}
+
+function captureStreamOf(el: HTMLAudioElement): MediaStream | null {
+  const any = el as unknown as {
+    captureStream?: () => MediaStream;
+    mozCaptureStream?: () => MediaStream;
+  };
+  try {
+    const stream = any.captureStream?.() ?? any.mozCaptureStream?.() ?? null;
+    return stream && stream.getAudioTracks().length > 0 ? stream : null;
+  } catch {
+    return null;
+  }
+}
+
+type DeckSource = MediaElementAudioSourceNode | MediaStreamAudioSourceNode;
+
 function isTrackLike(v: unknown): v is Track {
   if (!v || typeof v !== "object") return false;
   const t = v as Partial<Track>;
@@ -366,18 +396,24 @@ class PlayerController {
   private active: DeckIx = 0;
   /**
    * Web Audio graph, only while something needs the analyser (see
-   * `acquireAnalyser`). Routing the decks through it is expensive on some
-   * engines (WebKitGTK re-renders every decoded frame through a second
-   * pipeline), so plain playback, crossfades and fades never need it.
+   * `acquireAnalyser`). Feeding the decks into it costs on some engines
+   * (WebKitGTK re-renders every decoded frame through a second pipeline), so
+   * plain playback, crossfades and fades never need it.
    */
   private ctx: AudioContext | null = null;
-  /** Per-deck crossfade level while the deck is wired (element volume stays 1). */
+  /**
+   * How the decks reach the analyser. `capture`: a copy of each deck's output
+   * (`captureStream`) feeds the graph, which ends in silence; the element keeps
+   * playing by itself and its volume keeps applying the levels. `route`: the
+   * element itself is routed through the graph (`createMediaElementSource`,
+   * irreversible for that element) and the GainNodes carry its levels; only
+   * where capture is unavailable or element volume does not work (iOS).
+   */
+  private graphMode: "capture" | "route" = "route";
+  /** Per-deck crossfade level in the graph (in route mode the element volume stays 1). */
   private gains: [GainNode | null, GainNode | null] = [null, null];
-  /** Non-null = that deck element plays through the graph (irreversible for it). */
-  private sources: [MediaElementAudioSourceNode | null, MediaElementAudioSourceNode | null] = [
-    null,
-    null,
-  ];
+  /** Non-null = that deck feeds the graph (route mode: plays through it). */
+  private sources: [DeckSource | null, DeckSource | null] = [null, null];
   /** Master (sleep fade) level for wired decks. */
   private outputGain: GainNode | null = null;
   private analyser: AnalyserNode | null = null;
@@ -648,6 +684,7 @@ class PlayerController {
     });
     on("volumechange", () => this.onDeckVolumeEcho(audio));
     on("loadedmetadata", () => {
+      this.recaptureDeck(ix);
       // Decks are silent while a remote output plays: their events are stale.
       if (this.remote) return;
       if (ix !== this.active) return;
@@ -1930,7 +1967,8 @@ class PlayerController {
       const gain = this.gains[ix];
       if (ctx && gain && this.sources[ix]) {
         this.scheduleParam(ctx, gain.gain, this.deckLevels[ix], now);
-        this.setElementVolume(this.deckEl(ix), 1);
+        // Route mode: the GainNode carries the level, the element plays at 1.
+        if (!this.levelOnElement(ix)) this.setElementVolume(this.deckEl(ix), 1);
       }
     }
     if (ctx && this.outputGain) this.scheduleParam(ctx, this.outputGain.gain, this.masterLevel, now);
@@ -1941,7 +1979,7 @@ class PlayerController {
   private applyElementLevels(now = nowMs()) {
     const master = levelAt(this.masterLevel, now);
     for (const ix of [0, 1] as const) {
-      if (this.sources[ix]) continue;
+      if (!this.levelOnElement(ix)) continue;
       this.setElementVolume(this.deckEl(ix), elementVolume(levelAt(this.deckLevels[ix], now), master));
     }
     this.syncLevelTicker(now);
@@ -1988,8 +2026,16 @@ class PlayerController {
   }
 
   /** Keep the resampling timer alive only while an unwired deck has a moving level. */
+  /**
+   * Whether deck `ix` applies its level through `element.volume`: always,
+   * except for a deck routed through the graph, whose level is on its GainNode.
+   */
+  private levelOnElement(ix: DeckIx): boolean {
+    return !this.sources[ix] || this.graphMode !== "route";
+  }
+
   private syncLevelTicker(now: number) {
-    const unwired = !this.sources[0] || !this.sources[1];
+    const unwired = this.levelOnElement(0) || this.levelOnElement(1);
     const moving =
       rampActive(this.deckLevels[0], now) ||
       rampActive(this.deckLevels[1], now) ||
@@ -2022,10 +2068,10 @@ class PlayerController {
 
   /**
    * Take a lease on the analyser. The first lease builds the Web Audio graph
-   * and routes the decks through it (as soon as the context runs); the
-   * returned release is idempotent. While no lease is held the decks play
-   * directly, which is far cheaper on WebKitGTK. Read the node per frame with
-   * `getAnalyser()` — it is null until the decks are actually routed.
+   * and feeds the decks into it (as soon as the context runs; see `graphMode`
+   * for how); the returned release is idempotent. While no lease is held the
+   * graph goes away, which is far cheaper on WebKitGTK. Read the node per
+   * frame with `getAnalyser()` — it is null until a deck actually feeds it.
    */
   acquireAnalyser(): () => void {
     return this.analyserLeases.acquire();
@@ -2078,6 +2124,7 @@ class PlayerController {
       if (!Ctor) return;
       try {
         const ctx = new Ctor();
+        this.graphMode = elementVolumeWorks() && captureStreamWorks() ? "capture" : "route";
         const g0 = ctx.createGain();
         const g1 = ctx.createGain();
         const out = ctx.createGain();
@@ -2090,7 +2137,16 @@ class PlayerController {
         g1.connect(out);
         // Match legacy: output → analyser → destination
         out.connect(analyser);
-        analyser.connect(ctx.destination);
+        if (this.graphMode === "capture") {
+          // Listening only: the copy ends in silence (a node with no path to
+          // the destination is not rendered, so the analyser would stay empty).
+          const mute = ctx.createGain();
+          mute.gain.value = 0;
+          analyser.connect(mute);
+          mute.connect(ctx.destination);
+        } else {
+          analyser.connect(ctx.destination);
+        }
         ctx.onstatechange = () => {
           if (ctx === this.ctx) this.wireDecks();
         };
@@ -2129,7 +2185,8 @@ class PlayerController {
       if (this.sources[ix] || !gain) continue;
       this.scheduleParam(ctx, gain.gain, this.deckLevels[ix], now);
       try {
-        const src = ctx.createMediaElementSource(this.deckEl(ix));
+        const src = this.deckSource(ctx, this.deckEl(ix));
+        if (!src) continue;
         src.connect(gain);
         this.sources[ix] = src;
         changed = true;
@@ -2138,6 +2195,38 @@ class PlayerController {
       }
     }
     if (changed) this.applyLevels(now);
+  }
+
+  /**
+   * The graph's source for a deck: a copy of its output in capture mode (null
+   * while the element has no audio yet: wired on its `loadedmetadata`), the
+   * element itself in route mode.
+   */
+  private deckSource(ctx: AudioContext, el: HTMLAudioElement): DeckSource | null {
+    if (this.graphMode === "route") return ctx.createMediaElementSource(el);
+    const stream = captureStreamOf(el);
+    return stream ? ctx.createMediaStreamSource(stream) : null;
+  }
+
+  /**
+   * Capture mode, a deck loaded new media: the copy taken from the previous
+   * media may not follow it (engines differ), so take a fresh one. Nothing is
+   * heard: the element's own output is untouched.
+   */
+  private recaptureDeck(ix: DeckIx) {
+    const ctx = this.ctx;
+    if (!ctx || this.graphMode !== "capture") return;
+    const old = this.sources[ix];
+    if (old) {
+      try {
+        old.disconnect();
+      } catch {
+        /* ignore */
+      }
+      this.sources[ix] = null;
+    }
+    if (ctx.state === "running" && this.analyserLeases.count > 0) this.wireDecks();
+    else if (!this.graphWired() && this.analyserLeases.count === 0) this.maybeDropGraph();
   }
 
   /**
@@ -2183,6 +2272,17 @@ class PlayerController {
     if (!this.ctx || this.analyserLeases.count > 0) return;
     // Still inside the grace window: the timer retries when it ends.
     if (this.graphIdleTimer) return;
+    if (this.graphMode === "capture") {
+      // Only copies were taken: drop them now, nothing audible changes.
+      for (const ix of [0, 1] as const) {
+        try {
+          this.sources[ix]?.disconnect();
+        } catch {
+          /* ignore */
+        }
+        this.sources[ix] = null;
+      }
+    }
     if (!this.graphWired()) {
       this.closeGraph();
       return;
@@ -2241,7 +2341,8 @@ class PlayerController {
     const ctx = this.ctx;
     if (!ctx || ctx.state === "running" || ctx.state === "closed") return null;
     const p = ctx.resume().catch(() => {});
-    if (!this.graphWired()) return null;
+    // Capture mode: a suspended context only pauses the analyser, never the sound.
+    if (this.graphMode === "capture" || !this.graphWired()) return null;
     // Never wait on it unbounded: a resume that stays pending (seen on
     // WebKitGTK) would leave play/pause and the crossfade hanging on it.
     if (typeof window === "undefined") return p;
