@@ -34,6 +34,8 @@ type NativeMediaBridge = {
   stop: () => void;
   /** Diagnostics into the shell's logcat (`RekordMedia` tag). Older shells lack it. */
   log?: (message: string) => void;
+  /** The shell's kept log (5.5+): the last few hundred lines, oldest first. */
+  recentLog?: () => string;
 };
 
 /**
@@ -156,6 +158,21 @@ export function nativeLog(message: string): void {
     target.log(message);
   } catch {
     /* */
+  }
+}
+
+/**
+ * The Android shell's kept media log (survives the process), for the diagnostics
+ * report: the story of a play from the car without a cable. Null elsewhere.
+ */
+export function nativeRecentLog(): string | null {
+  const target = bridge();
+  if (!target || typeof target.recentLog !== "function") return null;
+  try {
+    const text = target.recentLog();
+    return text ? text : null;
+  } catch {
+    return null;
   }
 }
 

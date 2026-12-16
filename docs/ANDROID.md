@@ -406,6 +406,15 @@ What happens now (`RekordMediaService.requestPlay`):
   itself. Playing it is a remote play as above. No queue is listed: the queue lives in the
   page.
 
+**A page that stops answering.** `evaluateJavascript` normally answers within
+milliseconds. A renderer the system froze, or a page killed for memory with the WebView
+showing nothing, never answers: until 5.4 the command hung in silence and the music
+started only when the app was opened by hand. `RekordMediaBridge` now times every
+attempt (1.5 s); when a page that had answered before stays silent for 4 s, it is
+reloaded (`WebView.reload()`), the request gets the cold-start window again (45 s) and the
+command is delivered to the new page once it has restored its queue. Logged as `command
+play: no answer from the page for 4s (frozen or gone): reloading it`.
+
 **Limit: no page, no music.** The audio is an `<audio>` element in the WebView, and wry
 creates that WebView inside `MainActivity`; there is no WebView without the activity. When
 the activity is gone (app removed from Recents, process killed by the system) a car PLAY
@@ -467,6 +476,11 @@ adb logcat -s RekordMedia
 # media browser: com.google.android.projection.gearhead connected
 # interruption: PLAYING -> INTERRUPTED, interruption over (audio change): resuming
 ```
+
+The same lines are kept by the app itself (`RekordLog`, the last 400 in
+`files/rekord-media.log`, across restarts): the client's *Settings › System › Copy report*
+appends them as an "Android media log" section, so a play that did not start in the car
+can be read from the phone afterwards, without a cable.
 
 Lines starting with `page:` come from the player (`nativeLog` in `nativeMedia.ts`); only
 transitions are logged, never the 5 s position refreshes.

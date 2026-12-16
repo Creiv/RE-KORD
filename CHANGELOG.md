@@ -5,7 +5,22 @@ one version number covers the hub, the clients and the packages.
 
 ## Unreleased
 
+### Changed
+
+- **Android: the app keeps its own media log** (the last few hundred lines of what the
+  shell saw: plays from the car, commands handed to the page, locks, the service's
+  state), on disk, across restarts. *Settings › System › Copy report* appends it, so a
+  play that did not start in the car can be explained from the phone, without a cable.
+
 ### Fixed
+
+- **Android: a play from the car or a Bluetooth control that the page never executed**
+  until the app was opened by hand. The command was handed to the page and the shell
+  waited for an answer that a frozen or killed page never gives, so nothing happened
+  until the page came back to the screen. The shell now notices an unanswered command
+  within a couple of seconds and, when the page had answered before, reloads it after
+  four: the page restores its queue and the play goes through, with the cold-start
+  window (45 s) to do so.
 
 - **The visualizer froze on a track change** (also on a natural track end, or after a few
   skips) until the page was reloaded. The analyser listens to a copy of each deck's audio

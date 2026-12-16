@@ -12,6 +12,7 @@
     readKordAccountState,
     type KordAccountCandidate,
   } from "../../lib/legacyImport";
+  import { nativeRecentLog } from "../../lib/nativeMedia";
   import { session } from "../../lib/session.svelte";
   import { jsRuntimeLabel, jsRuntimeMissing, pickJsRuntime } from "../../lib/studio/jsRuntime";
   import { APP_VERSION } from "../../lib/version";
@@ -622,11 +623,15 @@
     <Button
       variant="ghost"
       onclick={() => {
-        const report = JSON.stringify(
+        let report = JSON.stringify(
           { app: APP_VERSION, diag, stats: session.stats, remote: ctx.remoteInfo },
           null,
           2,
         );
+        // Android: the shell's kept media log tells what happened to a play from
+        // the car or the lock screen while the phone was in a pocket.
+        const shellLog = nativeRecentLog();
+        if (shellLog) report += `\n\n--- Android media log ---\n${shellLog}\n`;
         void copyText(report);
       }}>{t("settings.copyReport")}</Button
     >

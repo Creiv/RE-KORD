@@ -176,4 +176,20 @@ class RemotePlayTest {
         ticket.issue(now = 1_000L)
         assertFalse("too late", ticket.take(now = 12_000L))
     }
+
+    @Test
+    fun aReloadedPageGetsTheColdStartWindowAgain() {
+        val r = RemotePlayRequest(windowMs = 10_000L, coldStartWindowMs = 45_000L)
+        r.begin(now = 0L, pageAlive = true)
+        // The page stopped answering 4 s in and is being reloaded.
+        assertEquals(45_000L, r.extend(now = 4_000L))
+        assertTrue(r.pending)
+        assertTrue(r.coldStart)
+        assertEquals(45_000L, r.remaining(4_000L))
+        assertEquals(1_000L, r.remaining(48_000L))
+        // Nothing pending: nothing to extend.
+        r.cancel()
+        assertEquals(0L, r.extend(now = 5_000L))
+        assertFalse(r.pending)
+    }
 }

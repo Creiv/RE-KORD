@@ -55,6 +55,18 @@ class RemotePlayRequest(
         return true
     }
 
+    /**
+     * The page is being reloaded under the command (it had stopped answering):
+     * it starts over like a cold start, with that window. Returns it, 0 if nothing
+     * was pending.
+     */
+    fun extend(now: Long): Long {
+        if (!pending) return 0L
+        coldStart = true
+        deadline = now + coldStartWindowMs
+        return coldStartWindowMs
+    }
+
     /** A pause or stop from anywhere: the play is no longer wanted. */
     fun cancel(): Boolean {
         val was = pending

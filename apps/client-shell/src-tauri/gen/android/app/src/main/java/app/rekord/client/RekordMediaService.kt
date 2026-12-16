@@ -248,6 +248,13 @@ class RekordMediaService : MediaBrowserServiceCompat() {
         createLocks()
         watchSystem()
         RekordMediaBridge.onDropped = { action -> if (action == "play") checkRemotePlay(dropped = true) }
+        RekordMediaBridge.onPageReload = {
+            val window = remotePlay.extend(SystemClock.elapsedRealtime())
+            if (window > 0) {
+                main.removeCallbacks(remotePlayCheck)
+                main.postDelayed(remotePlayCheck, window + 500L)
+            }
+        }
         applyCastTarget(rerender = false)
         // Recreated with no page state (media button, media browser after the system
         // stopped the service or the process): rebuild the session with the last track,
@@ -1101,6 +1108,7 @@ class RekordMediaService : MediaBrowserServiceCompat() {
         running = null
         RekordLog.i("service: stopped")
         RekordMediaBridge.onDropped = null
+        RekordMediaBridge.onPageReload = null
         releaseLocks()
         try {
             if (resumeWakeLock?.isHeld == true) resumeWakeLock?.release()
