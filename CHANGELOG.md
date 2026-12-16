@@ -3,6 +3,17 @@
 All notable changes to RE-KORD. Versions follow [semantic versioning](https://semver.org);
 one version number covers the hub, the clients and the packages.
 
+## Unreleased
+
+### Fixed
+
+- **The visualizer froze on a track change** (also on a natural track end, or after a few
+  skips) until the page was reloaded. The analyser listens to a copy of each deck's audio
+  (`captureStream`, since 5.4); Chromium ties the media loaded later to one of the copies
+  asked of that element, and the player asked for two while the deck was still empty, so
+  the copy taken when the next track arrived could stay silent. No copy is asked of an
+  empty deck any more, and the copy is taken again the moment the deck starts sounding.
+
 ## 5.4.0 — 2026-12-15
 
 A maintenance release: the fixes reported against 5.3 (GitHub issues #117 and #121), a

@@ -219,6 +219,12 @@ function captureStreamWorks(): boolean {
 }
 
 function captureStreamOf(el: HTMLAudioElement): MediaStream | null {
+  // Never on an element without media: Chromium remembers every capture asked
+  // of an element and hands the audio of the media loaded later to one of them,
+  // not necessarily to the copy taken when that media is ready. Two early, empty
+  // captures were enough to leave the real one silent (the visualizer froze on
+  // the next track).
+  if (el.readyState < HTMLMediaElement.HAVE_METADATA) return null;
   const any = el as unknown as {
     captureStream?: () => MediaStream;
     mozCaptureStream?: () => MediaStream;
@@ -683,8 +689,11 @@ class PlayerController {
       this.emitProgress();
     });
     on("volumechange", () => this.onDeckVolumeEcho(audio));
+    on("loadedmetadata", () => this.recaptureDeck(ix));
+    // Once the deck actually sounds, take the copy again: this is the one moment
+    // the engine is certain to have the media's audio path set up.
+    on("playing", () => this.recaptureDeck(ix));
     on("loadedmetadata", () => {
-      this.recaptureDeck(ix);
       // Decks are silent while a remote output plays: their events are stale.
       if (this.remote) return;
       if (ix !== this.active) return;
