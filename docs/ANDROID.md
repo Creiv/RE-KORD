@@ -208,7 +208,8 @@ about to show, never "is this LITE?". In a browser and in the Client the answers
 - `src/lib/lite/`: the start (`start.svelte.ts`), access and folder (`storage.svelte.ts`, and
   `phoneStorage.ts` for what follows from them), the files left to the shell (`trackFiles.ts`).
 - `src/components/lite/`: screens only LITE has, imported when they are shown, so the other
-  clients never download them.
+  clients never download them (their chunks are left out of the service worker's first cache too,
+  see `OPTIONAL_MODULE_RE` in `vite.config.ts`).
 - `src/locales/lite/`: its words. A key of another table repeated there replaces it in LITE. The
   words hub, server, account and network must not be read in LITE: `i18nTables.test.mjs` checks
   every string that can appear there, in the three languages.
