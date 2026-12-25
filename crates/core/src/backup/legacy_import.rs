@@ -396,7 +396,7 @@ pub fn import_sidecar_metadata(db: &Db, music_root: &Path) -> Result<(u32, u32)>
     import_sidecars_in(db, music_root, &[music_root.to_path_buf()])
 }
 
-/// Same, reading only the sidecars inside `folders` of the library.
+/// Same, reading only the sidecars inside `folders` of the library, or these files.
 pub fn import_sidecars_in(db: &Db, music_root: &Path, folders: &[PathBuf]) -> Result<(u32, u32)> {
     fill_from_sidecars(db, &read_sidecars(db, music_root, folders)?)
 }
@@ -440,7 +440,7 @@ fn read_sidecars(db: &Db, music_root: &Path, folders: &[PathBuf]) -> Result<Side
         )
     };
     for entry in folders
-        .filter(|dir| dir.is_dir())
+        .filter(|dir| dir.exists())
         .flat_map(|dir| WalkDir::new(dir).into_iter().filter_entry(wanted))
         .filter_map(|e| e.ok())
         .filter(|e| e.file_type().is_file())

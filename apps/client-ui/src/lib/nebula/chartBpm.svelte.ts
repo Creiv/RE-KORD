@@ -11,6 +11,7 @@
  * to tag BPM / the heuristic. `revision` bumps whenever the map changes so
  * models rebuild.
  */
+import { chartTrackKey, type ChartTrack } from "../plectr/cacheKey";
 import type { ChartSet } from "../plectr/types";
 
 class ChartBpmSource {
@@ -20,14 +21,15 @@ class ChartBpmSource {
 export const chartBpmSource = new ChartBpmSource();
 
 type AnalyzeModule = {
-  peekCachedChart: (relPath: string) => ChartSet | null;
+  peekCachedChart: (track: ChartTrack) => ChartSet | null;
   readAllCachedBpm: () => Promise<Map<string, number>>;
 };
 
 let mod: AnalyzeModule | null = null;
 let moduleLoad: Promise<AnalyzeModule | null> | null = null;
 let refreshing: Promise<void> | null = null;
-let bpmByPath = new Map<string, number>();
+/** By `chartTrackKey`. */
+let bpmByTrack = new Map<string, number>();
 
 function loadModule(): Promise<AnalyzeModule | null> {
   moduleLoad ??= import("../plectr/analyze")
@@ -54,10 +56,10 @@ export function ensureChartBpmSource(): Promise<void> {
     try {
       next = await m.readAllCachedBpm();
     } catch {
-      next = bpmByPath;
+      next = bpmByTrack;
     }
-    if (!sameMap(next, bpmByPath) || chartBpmSource.revision === 0) {
-      bpmByPath = next;
+    if (!sameMap(next, bpmByTrack) || chartBpmSource.revision === 0) {
+      bpmByTrack = next;
       chartBpmSource.revision += 1;
     }
   })().finally(() => {
@@ -70,10 +72,10 @@ function plausible(bpm: number | null | undefined): number | null {
   return bpm != null && bpm > 40 && bpm < 220 ? bpm : null;
 }
 
-export function chartBpm(relPath: string): number | null {
-  const cached = plausible(bpmByPath.get(relPath));
+export function chartBpm(track: ChartTrack): number | null {
+  const cached = plausible(bpmByTrack.get(chartTrackKey(track)));
   if (cached != null) return cached;
-  const set = mod?.peekCachedChart(relPath);
+  const set = mod?.peekCachedChart(track);
   return plausible(
     set?.charts.normal?.stats.bpm ?? set?.charts.hard?.stats.bpm ?? set?.charts.easy?.stats.bpm,
   );

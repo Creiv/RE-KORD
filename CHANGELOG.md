@@ -3,7 +3,13 @@
 All notable changes to RE-KORD. Versions follow [semantic versioning](https://semver.org);
 one version number covers the hub, the clients and the packages.
 
-## Unreleased
+## 6.0.0 — 2026-12-26
+
+RE-KORD LITE, a second Android app that needs no computer; *play* from the car that starts
+the music even with the app closed; music folders that can be renamed and moved without
+losing anything; and a long list of defects found by going through the whole program. Hubs
+and clients 5.0 to 6.0 work together; the database schema is unchanged (v8), nothing
+migrates. Only scripts written for the RE-KORD 4 API have to change (see *Changed*).
 
 ### New
 

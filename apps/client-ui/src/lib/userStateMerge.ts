@@ -138,15 +138,8 @@ export function rebaseRecent(
   // Plays started here since `base` are the newest this device knows about.
   const baseSet = new Set(base);
   const fresh = local.filter((p) => !baseSet.has(p) || local.indexOf(p) < base.indexOf(p));
-  const out: string[] = [];
-  const seen = new Set<string>();
-  for (const p of [...fresh, ...server, ...local]) {
-    if (seen.has(p)) continue;
-    seen.add(p);
-    out.push(p);
-    if (out.length >= cap) break;
-  }
-  return out;
+  // What only `local` still has went from the hub: cleared, or renamed there.
+  return [...new Set([...fresh, ...server])].slice(0, cap);
 }
 
 export function rebaseMoods(

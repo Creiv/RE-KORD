@@ -181,7 +181,7 @@ export function countPlectrTracksPlayed(
 }
 
 /** Better of two raw records; FC / AP flags stick to the slot either way. */
-function pickBetterRaw(a: PlectrBestScore, b: PlectrBestScore): PlectrBestScore {
+export function pickBetterRaw(a: PlectrBestScore, b: PlectrBestScore): PlectrBestScore {
   const better =
     a.score !== b.score ? (a.score > b.score ? a : b) : (a.accuracy ?? 0) >= (b.accuracy ?? 0) ? a : b;
   const fc = !!(a.fc || b.fc);
@@ -193,7 +193,7 @@ function pickBetterRaw(a: PlectrBestScore, b: PlectrBestScore): PlectrBestScore 
   return out;
 }
 
-function isDifficulty(raw: unknown): raw is DifficultyId {
+export function isDifficulty(raw: unknown): raw is DifficultyId {
   return typeof raw === "string" && (DIFFICULTY_IDS as readonly string[]).includes(raw);
 }
 
@@ -337,11 +337,11 @@ function latestIso(...values: (string | null | undefined)[]): string | null {
 }
 
 /**
- * Merge two stores (the synced one and this device's copy). Records are
- * monotonic — the better entry per track wins — so a run saved offline or
- * before the account state arrived is never lost. A reset on either side
- * (`resetAt`) drops whatever is older than it. Settings and difficulty come
- * from `primary`.
+ * Merge two stores (the synced one and what this device has not sent yet, see
+ * `recordSync.ts`). Records are monotonic — the better entry per track wins — so
+ * a run saved offline or before the account state arrived is never lost. A reset
+ * on either side (`resetAt`) drops whatever is older than it. Settings and
+ * difficulty come from `primary`.
  */
 export function mergePlectrStores(primary: PlectrStore, other: PlectrStore): PlectrStore {
   const resetAt = latestIso(primary.resetAt, other.resetAt);
@@ -374,7 +374,7 @@ export function mergePlectrStores(primary: PlectrStore, other: PlectrStore): Ple
     runs: Math.max(0, ...counted.map((s) => s.runs)),
     fullRuns: Math.max(0, ...counted.map((s) => s.fullRuns)),
     notesHit: Math.max(0, ...counted.map((s) => s.notesHit)),
-    lastRunAt: latestIso(primary.lastRunAt, other.lastRunAt),
+    lastRunAt: latestIso(...counted.map((s) => s.lastRunAt)),
     lowEnd: primary.lowEnd ?? other.lowEnd,
     resetAt,
   };

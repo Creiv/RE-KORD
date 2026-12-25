@@ -32,6 +32,10 @@ pub struct UserStateV1 {
     pub excluded_album_ids: Vec<i64>,
     #[serde(default)]
     pub settings: serde_json::Map<String, Value>,
+    /// The last round of moved files this file followed ([`crate::moves`]): written
+    /// with what it changed, or a hub stopped just after would change it twice.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub moves_followed: Option<String>,
 }
 
 impl Default for UserStateV1 {
@@ -45,6 +49,7 @@ impl Default for UserStateV1 {
             excluded_rel_paths: Vec::new(),
             excluded_album_ids: Vec::new(),
             settings: serde_json::Map::new(),
+            moves_followed: None,
         }
     }
 }
@@ -666,8 +671,10 @@ async fn put_user_state(
         Ok(a) => a,
         Err(r) => return r,
     };
-    let replacement = body.state;
+    let mut replacement = body.state;
     match run_update(data_dir, account, body.expected_revision, move |cur| {
+        // Ours to know, not the client's.
+        replacement.moves_followed = cur.moves_followed.take();
         *cur = replacement;
     })
     .await

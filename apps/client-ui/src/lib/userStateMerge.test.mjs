@@ -68,6 +68,13 @@ test("recenti: i nuovi ascolti locali in testa, poi quelli del server", () => {
   assert.deepEqual(rebaseRecent(base, ["c", "a", "b"], server), ["c", "y", "a", "b"]);
 });
 
+test("recenti: i nomi che l'hub ha cambiato (o tolto) non tornano con un ascolto fatto qui", () => {
+  // Disco rinumerato di uno mentre qui si ascoltava altro.
+  const base = ["01", "02"];
+  assert.deepEqual(rebaseRecent(base, ["05", "01", "02"], ["02", "03"]), ["05", "02", "03"]);
+  assert.deepEqual(rebaseRecent(base, ["05", "01", "02"], []), ["05"]);
+});
+
 test("recenti: tetto rispettato", () => {
   const out = rebaseRecent([], ["a", "b"], ["c", "d"], 3);
   assert.deepEqual(out, ["a", "b", "c"]);

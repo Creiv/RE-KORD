@@ -9,8 +9,9 @@
 //! ([`sidecars`]), whose rows go by file name.
 //!
 //! - same size, date and extension: the same file ([`match_same_file`]);
-//! - same title and length, or no other as long in the album, when the tags
-//!   were rewritten on the way ([`match_same_song`], [`match_same_length`]).
+//! - same title and length, when the tags were rewritten on the way
+//!   ([`match_same_song`]); or no other as long in the album and something else
+//!   that says so ([`match_same_length`], [`SongId::shares_a_sign`]).
 //!
 //! An ambiguous match is no match: the track is then new, as it always was.
 //!
@@ -37,6 +38,8 @@ mod sidecars;
 const MTIME_SLACK_SECS: i64 = 2;
 /// Tag editors leave the audio alone; another rip of the song differs a bit.
 pub(crate) const SONG_SLACK_MS: i64 = 1000;
+/// A shorter name inside a longer one is nobody's.
+const MIN_NAME: usize = 4;
 /// Files alike beyond this many are not worth comparing one by one.
 const MAX_ALIKE: usize = 200;
 
@@ -53,6 +56,21 @@ pub(crate) const BEHIND_KEY: &str = "sidecars_behind";
 pub(crate) const MOVED_KEY: &str = "moved_files";
 /// A library of this size can be moved as a whole and still be remembered.
 const MAX_REMEMBERED: usize = 20_000;
+
+/// The date written for a file whose row is to be read again: no file has it, and
+/// what the file was is still known. `-1`: its date is not.
+pub(crate) fn stale(mtime: i64) -> i64 {
+    -2 - mtime.max(-1)
+}
+
+/// The date of a file, also when it is a [`stale`] one.
+pub(crate) fn date_of(mtime: i64) -> i64 {
+    if mtime < -1 {
+        -2 - mtime
+    } else {
+        mtime
+    }
+}
 
 /// A file as the catalog last saw it, or as it is on disk now.
 #[derive(Debug, Clone)]
@@ -72,6 +90,7 @@ pub struct SongId {
     pub tag_artist: Option<String>,
     pub mb_recording_id: Option<String>,
     pub tag_album: Option<String>,
+    pub number: Option<i64>,
     /// `folder_key` of its album.
     pub folder: String,
 }
@@ -183,6 +202,36 @@ impl SongId {
         let tag = |s: &Self| s.tag_album.as_deref().map(fold).filter(|t| !t.is_empty());
         folder(self) == folder(other) || (tag(self).is_some() && tag(self) == tag(other))
     }
+
+    /// What it is called, without the number: by its title and by its file.
+    fn names(&self) -> Vec<String> {
+        use crate::db::text::{strip_number_prefix, track_display_title};
+        let stem = self.rel.rsplit('/').next().unwrap_or(&self.rel);
+        let stem = stem.rsplit_once('.').map_or(stem, |(stem, _)| stem);
+        let from_file = track_display_title(None, stem, &self.artist);
+        [&self.title, &from_file]
+            .into_iter()
+            .map(|name| fold(strip_number_prefix(name)))
+            .filter(|name| name.chars().any(char::is_alphabetic))
+            .collect()
+    }
+
+    /// The same number in the album, or a name of one in a name of the other.
+    pub(crate) fn shares_a_sign(&self, other: &Self) -> bool {
+        let theirs = other.names();
+        let meet = |a: &str, b: &str| {
+            let (long, short) = if a.len() < b.len() { (b, a) } else { (a, b) };
+            // Whole words, and enough of them to say something.
+            long == short
+                || (short.chars().count() >= MIN_NAME
+                    && format!(" {long} ").contains(&format!(" {short} ")))
+        };
+        (self.number.is_some() && self.number == other.number)
+            || self
+                .names()
+                .iter()
+                .any(|a| theirs.iter().any(|b| meet(a, b)))
+    }
 }
 
 /// `(vanished, appeared)` indexes of rows that are the same song: same title,
@@ -224,9 +273,10 @@ pub fn match_same_song(vanished: &[SongId], appeared: &[SongId]) -> Vec<(usize, 
 
 /// The same among those that have no pair in `known`, whatever their titles (one
 /// was typed, the other corrected or made of the file name): the only two in the
-/// album with the very same length. That no track besides them has it is for the
-/// caller to see. `homes`: album folders and those that files of theirs went to,
-/// which may be the same albums under other names.
+/// album with the very same length. That no track besides them has it, and that
+/// something else says so, is for the caller to see: a new track can last as long
+/// as one that was deleted. `homes`: album folders and those that files of theirs
+/// went to, which may be the same albums under other names.
 pub fn match_same_length(
     vanished: &[SongId],
     appeared: &[SongId],
@@ -562,6 +612,7 @@ pub fn follow_in_sidecars(db: &Db, music_root: &Path) -> bool {
             false
         }
     };
+    // Those that are behind are known, and not read.
     if news.is_empty() {
         return true;
     }
@@ -637,12 +688,12 @@ fn follow_in_accounts(db: &Db, data_dir: &Path, mut complete: bool) {
     let catalog = Catalog::new(&places);
     for account in &accounts {
         let seen = followed[&account.id];
-        let Some(news) = rounds.get(seen..).filter(|r| !r.is_empty()) else {
+        if seen >= rounds.len() {
             continue;
-        };
+        }
         // One account that cannot follow (its file is unreadable) does not
         // hold the others back.
-        if let Err(e) = follow(data_dir, &account.id, news, &catalog) {
+        if let Err(e) = follow(data_dir, &account.id, &rounds, seen, &catalog) {
             warn!(account = %account.id, error = %e, "account could not follow the moved files; will retry");
             complete = false;
             continue;
@@ -664,23 +715,45 @@ fn follow_in_accounts(db: &Db, data_dir: &Path, mut complete: bool) {
     }
 }
 
+/// `seen`: how many of the rounds are noted as followed. A hub stopped before it
+/// could note them finds in each file the last one it followed.
 fn follow(
     data_dir: &Path,
     account: &str,
     rounds: &[MovedFiles],
+    seen: usize,
     catalog: &Catalog<'_>,
 ) -> Result<()> {
+    let paths: Vec<Paths<'_>> = rounds.iter().map(Paths::new).collect();
+    let last = rounds.last().map(|round| round.scan.clone());
+    let from = |noted: &Option<String>| {
+        let at = |scan: &String| rounds.iter().rposition(|round| round.scan == *scan);
+        seen.max(noted.as_ref().and_then(at).map_or(0, |i| i + 1))
+    };
     // The selection first: it can be refused (an unreadable file) before
-    // anything is changed, and does no harm twice.
+    // anything is changed.
     let mut sel = crate::selection::read_library_selection(data_dir, account)?;
-    if follow_in_selection(&mut sel, rounds, catalog) {
+    let first = from(&sel.moves_followed);
+    let news = Moved::new(&rounds[first..]);
+    if !sel.include_all && move_in_selection(&mut sel, &paths[first..], &news, catalog) {
+        sel.moves_followed.clone_from(&last);
         crate::selection::write_library_selection(data_dir, account, &sel)?;
     }
+    // `fold`, not `any`: every round has its part.
+    let step = |state: &mut UserStateV1| {
+        let hit = paths[from(&state.moves_followed)..]
+            .iter()
+            .fold(false, |hit, round| move_in_state(state, round) | hit);
+        if hit {
+            state.moves_followed.clone_from(&last);
+        }
+        hit
+    };
     let mut state = crate::user_state::load_user_state(data_dir, account);
-    if follow_in_state(&mut state, rounds) {
+    if step(&mut state) {
         // Again under the file's lock: a play may have been saved since.
         crate::user_state::update_user_state(data_dir, account, None, |s| {
-            follow_in_state(s, rounds);
+            step(s);
         })?;
     }
     Ok(())

@@ -104,7 +104,7 @@ fn is_audio_file(name: &str) -> bool {
         .unwrap_or(false)
 }
 
-fn audio_files(dir: &Path) -> Vec<String> {
+pub(crate) fn audio_files(dir: &Path) -> Vec<String> {
     let mut out: Vec<String> = fs::read_dir(dir)
         .map(|rd| {
             rd.flatten()

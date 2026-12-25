@@ -1248,8 +1248,14 @@ pub async fn restore_backup(state: &AppState, zip: impl Read + Seek) -> Result<R
     };
 
     // The sidecars just written go by the names the catalog has now: to be read
-    // before the scan, which may find the files under others.
-    if let Err(e) = import_sidecar_metadata(&state.db, unpack.root()) {
+    // before the scan, which may find the files under others. Only those: the ones
+    // that were there may have moved with their files.
+    let brought: Vec<PathBuf> = unpack
+        .details
+        .iter()
+        .map(|rel| unpack.root().join(rel))
+        .collect();
+    if let Err(e) = import_sidecars_in(&state.db, unpack.root(), &brought) {
         warn!(error = %e, "restore: sidecars not read before the scan");
     }
 

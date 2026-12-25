@@ -1,11 +1,11 @@
 /**
  * Plectr records are kept by path: they go with a file renamed or moved on the
- * hub's disk, on every device, and none of them brings the old path back.
+ * hub's disk, once this device knows of the move.
  */
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { mergePlectrStores, normalizePlectrStore, resetPlectrStore } from "./records.ts";
-import { RecordMoves, joinPlectrStores, movePlectrRecords, recordsWithoutTrack } from "./recordMoves.ts";
+import { RecordMoves, movePlectrRecords, recordsWithoutTrack } from "./recordMoves.ts";
 
 const best = (score, day, extra = {}) => ({
   score,
@@ -75,26 +75,6 @@ test("a record from before a reset never hides one from after it", () => {
   }
   const both = { ...fresh, byDifficulty: { ...fresh.byDifficulty, "old.mp3": { easy: easy(900, 1) } } };
   assert.equal(movePlectrRecords(both, moves).byDifficulty["new.mp3"].easy.score, 5);
-});
-
-test("a device that was closed does not bring the old path back", () => {
-  const mirror = store({ "old.mp3": { easy: easy(10, 1) } });
-  const hub = JSON.parse(JSON.stringify(store({ "new.mp3": { easy: easy(10, 1) } })));
-  assert.equal(joinPlectrStores(hub, mirror, moves), hub, "nothing of its own: nothing to push");
-
-  const played = store({ "old.mp3": { easy: easy(30, 3) } });
-  const joined = joinPlectrStores(hub, played, moves);
-  assert.deepEqual(Object.keys(joined.bests), ["new.mp3"]);
-  assert.equal(joined.bests["new.mp3"].score, 30, "played offline, before it knew");
-});
-
-test("an older client that puts the old path back is not fought over it", () => {
-  const mirror = store({ "new.mp3": { easy: easy(10, 1) } });
-  const hub = JSON.parse(
-    JSON.stringify(store({ "new.mp3": { easy: easy(10, 1) }, "old.mp3": { easy: easy(10, 1) } })),
-  );
-  assert.equal(joinPlectrStores(hub, mirror, moves), hub, "pushed, it would come back for ever");
-  assert.deepEqual(Object.keys(movePlectrRecords(normalizePlectrStore(hub), moves).bests), ["new.mp3"]);
 });
 
 test("only records without a track are looked for", () => {

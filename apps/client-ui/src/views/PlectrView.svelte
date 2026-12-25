@@ -193,6 +193,8 @@
     else if (track.id != null) void session.playGlobalRadio(track as Track);
   }
 
+  const chartTrack = ({ rel_path, title, duration_ms }: PlectrTrack) => ({ rel_path, title, duration_ms });
+
   /* The chart follows the player's track. */
   $effect(() => {
     const tr = target;
@@ -202,7 +204,7 @@
         loader.load(null);
         return;
       }
-      loader.load({ rel_path: rel, title: tr.title });
+      loader.load(chartTrack(tr));
       // A new song: the last song's results stay a moment, then the new run takes over.
       if (results && results.relPath !== rel) {
         const shown = results;
@@ -222,7 +224,7 @@
       const idx = nextQueueIndex();
       const next = idx >= 0 ? session.queue[idx] : null;
       if (next && !isExternalTrack(next) && next.rel_path !== target?.rel_path) {
-        prefetchRhythmChart({ rel_path: next.rel_path, title: next.title });
+        prefetchRhythmChart(chartTrack(next));
       }
     });
   });
@@ -548,7 +550,7 @@
         <button
           type="button"
           class="rk-btn rk-btn--secondary"
-          onclick={() => target && loader.load({ rel_path: target.rel_path, title: target.title }, true)}
+          onclick={() => target && loader.load(chartTrack(target), true)}
         >
           <UiIcon name="sync" />
           {t("plectr.retry")}

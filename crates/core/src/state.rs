@@ -218,13 +218,13 @@ impl AppState {
             warn!(path = %root.display(), "music_root missing or not a directory; skip autoscan");
             return false;
         }
-        // A schema upgrade marks files stale (`mtime = -1`) so their tags and
+        // A schema upgrade marks files stale (a date below zero) so their tags and
         // durations are re-read: rescan at startup instead of waiting for a change.
         let stale = self
             .db
             .with_conn(|c| {
                 Ok(c.query_row(
-                    "SELECT EXISTS(SELECT 1 FROM files WHERE mtime = -1)",
+                    "SELECT EXISTS(SELECT 1 FROM files WHERE mtime < 0)",
                     [],
                     |r| r.get::<_, bool>(0),
                 )?)

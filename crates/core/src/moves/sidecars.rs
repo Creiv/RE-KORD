@@ -10,6 +10,7 @@
 use super::{folder_of, homes, Moved};
 use crate::backup::{curated_album_from_sidecar, curated_track_from_sidecar};
 use crate::db::{field, Curated, Db, FieldValues};
+use crate::metadata::audio_files;
 use crate::metadata::sidecar::{self, FIELDS};
 use anyhow::Result;
 use serde_json::{json, Map, Value};
@@ -50,8 +51,8 @@ fn split(rel: &str) -> Spot<'_> {
 pub(super) struct Followed {
     /// False: try again later, something could not be written.
     pub done: bool,
-    /// Folders that cannot be written, with rows under the names of before: not to
-    /// be read by name.
+    /// Folders that cannot be written or are away, with rows under the names of
+    /// before: not to be read by name.
     pub behind: BTreeSet<String>,
 }
 
@@ -140,11 +141,14 @@ pub(super) fn follow(
         .partition(|(_, folder)| !folder.arrived.is_empty());
     for (&at, folder) in arrivals.into_iter().chain(others) {
         let dir = root.join(at);
+        // The disk of this one is away, or its files have gone elsewhere again: the
+        // sidecar has to wait for whoever is there next.
+        let waits = !folder.arrived.is_empty() || behind.contains(at);
+        if waits && audio_files(&dir).is_empty() {
+            out.behind.insert(at.to_string());
+            continue;
+        }
         if !dir.is_dir() {
-            // One that is away for now is still to be brought up to date.
-            if behind.contains(at) && !db.curated_tracks_in(at)?.is_empty() {
-                out.behind.insert(at.to_string());
-            }
             continue;
         }
         let result = sidecar::mutate_tracks(&dir, |rows| {

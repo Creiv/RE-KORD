@@ -1,16 +1,10 @@
 /**
  * Plectr records and files renamed or moved on the hub's disk. Records are kept
- * by path, on the hub and on every device, and the copies are joined with
- * best-of semantics: one that still has the old path would bring it back as a
- * second track. So each device moves its own, with what the hub tells it.
+ * by path. The hub moves its own copy; a record it did not have then (made here
+ * while it was away, or during the move) still has the old path, and moves with
+ * what the hub tells of it.
  */
-import { sameJsonValue } from "../userStateMerge";
-import {
-  mergePlectrStores,
-  normalizePlectrStore,
-  relPathAliases,
-  type PlectrStore,
-} from "./records";
+import { mergePlectrStores, relPathAliases, type PlectrStore } from "./records";
 
 /** Old path → path of now. */
 export type PathMoves = ReadonlyMap<string, string>;
@@ -51,18 +45,6 @@ export function movePlectrRecords(store: PlectrStore, moves: PathMoves): PlectrS
     out = mergePlectrStores(out, layer(i));
   }
   return out;
-}
-
-/**
- * This device's records joined into the hub's copy (`hub`, as it came). The very
- * same value when they add nothing to it, even if it has old paths in it: a
- * client before 6.0 puts those back at each turn, and pushing against it would
- * never end. Who reads the store moves them.
- */
-export function joinPlectrStores(hub: unknown, mine: PlectrStore, moves: PathMoves): unknown {
-  const theirs = movePlectrRecords(normalizePlectrStore(hub), moves);
-  const joined = mergePlectrStores(theirs, movePlectrRecords(mine, moves));
-  return sameJsonValue(joined, theirs) ? hub : joined;
 }
 
 /** Paths with a record and no track in the catalog: renamed, deleted or hidden. */
