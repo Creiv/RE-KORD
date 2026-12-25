@@ -1,4 +1,8 @@
-//! Stopping yt-dlp for good.
+//! Starting the external programs, and stopping yt-dlp for good.
+//!
+//! Every program the hub runs (yt-dlp, ffmpeg, cloudflared) is started with
+//! [`command`] or [`blocking_command`]: the desktop app has no console, and
+//! Windows gives each console program it starts a window of its own.
 //!
 //! The yt-dlp release binaries are PyInstaller one-file executables: the
 //! process the hub spawns is a bootloader that runs the real yt-dlp as its
@@ -11,7 +15,33 @@
 //! [`GroupKill`] kills that whole group when dropped. [`signal_group`] sends a
 //! signal to the group (Cancel). Unix only: on Windows nothing changes.
 
+use std::ffi::OsStr;
 use tokio::process::{Child, Command};
+
+/// `CREATE_NO_WINDOW`: the program runs without a console window.
+#[cfg(windows)]
+const NO_WINDOW: u32 = 0x0800_0000;
+
+/// An external program, without a window of its own on Windows.
+pub fn command(program: impl AsRef<OsStr>) -> Command {
+    #[allow(unused_mut)]
+    let mut cmd = Command::new(program);
+    #[cfg(windows)]
+    cmd.creation_flags(NO_WINDOW);
+    cmd
+}
+
+/// [`command`] for code that runs on a blocking thread.
+pub fn blocking_command(program: impl AsRef<OsStr>) -> std::process::Command {
+    #[allow(unused_mut)]
+    let mut cmd = std::process::Command::new(program);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(NO_WINDOW);
+    }
+    cmd
+}
 
 /// Start the command in a new process group (its pid becomes the group id).
 pub fn isolate(cmd: &mut Command) {
@@ -87,6 +117,33 @@ mod tests {
                     != Some("Z")
             })
             .unwrap_or(false)
+    }
+
+    /// The window only shows on Windows, where no test runs: what can be
+    /// checked everywhere is that nothing is started another way.
+    #[test]
+    fn every_program_is_started_from_here() {
+        fn visit(dir: &std::path::Path, found: &mut Vec<String>) {
+            for entry in std::fs::read_dir(dir).unwrap().flatten() {
+                let path = entry.path();
+                if path.is_dir() {
+                    visit(&path, found);
+                } else if path.extension().is_some_and(|e| e == "rs") {
+                    let text = std::fs::read_to_string(&path).unwrap();
+                    if text.contains("Command::new(") {
+                        found.push(path.file_name().unwrap().to_string_lossy().into_owned());
+                    }
+                }
+            }
+        }
+        let mut found = Vec::new();
+        visit(
+            &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src"),
+            &mut found,
+        );
+        found.sort();
+        // `platform.rs`: the sleep helpers of Linux and macOS only.
+        assert_eq!(found, ["child_group.rs", "platform.rs"]);
     }
 
     #[tokio::test]

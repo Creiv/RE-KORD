@@ -356,7 +356,7 @@ pub(crate) mod ffmpeg {
     use super::{clean, parse_bpm, EmbeddedPicture, EmbeddedTags};
     use crate::db::text::{date_precision, normalize_date};
     use std::path::Path;
-    use std::process::{Command, Stdio};
+    use std::process::Stdio;
 
     pub struct Probe {
         pub duration_ms: i64,
@@ -375,7 +375,7 @@ pub(crate) mod ffmpeg {
 
     /// `ffmpeg -i <file>`: what it prints about the input.
     pub fn probe(path: &Path) -> Option<Probe> {
-        let out = Command::new(binary()?)
+        let out = crate::child_group::blocking_command(binary()?)
             .args(["-hide_banner", "-nostdin", "-i"])
             .arg(path)
             .stdin(Stdio::null())
@@ -387,7 +387,7 @@ pub(crate) mod ffmpeg {
 
     /// The first video stream (the attached picture) as stored.
     pub fn picture(path: &Path) -> Option<EmbeddedPicture> {
-        let out = Command::new(binary()?)
+        let out = crate::child_group::blocking_command(binary()?)
             .args(["-hide_banner", "-nostdin", "-v", "error", "-i"])
             .arg(path)
             .args([

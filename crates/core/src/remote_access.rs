@@ -17,7 +17,7 @@ use std::process::Stdio;
 use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncRead, BufReader};
-use tokio::process::{Child, Command};
+use tokio::process::Child;
 use tokio::sync::oneshot;
 use tracing::{info, warn};
 
@@ -649,7 +649,7 @@ fn start_tunnel(port: u16, data_dir: PathBuf, cloudflared: Option<PathBuf>) {
     let target = format!("http://127.0.0.1:{port}");
     info!(cloudflared = %path.display(), %target, "starting Cloudflare quick tunnel");
 
-    let mut cmd = Command::new(&path);
+    let mut cmd = crate::child_group::command(&path);
     cmd.args(["tunnel", "--url", &target, "--no-autoupdate"])
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())

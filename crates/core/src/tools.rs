@@ -383,17 +383,6 @@ pub fn ytdlp_age_days(version: &str, today: chrono::NaiveDate) -> Option<i64> {
     ytdlp_release_date(version).map(|d| (today - d).num_days())
 }
 
-fn hide_window(cmd: &mut std::process::Command) {
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        cmd.creation_flags(CREATE_NO_WINDOW);
-    }
-    #[cfg(not(windows))]
-    let _ = cmd;
-}
-
 /// Run `<path> --version` (blocking, with a timeout). `Some(text)` when the
 /// binary ran and exited successfully.
 pub fn probe_version_blocking(tool: Tool, path: &Path) -> Option<String> {
@@ -403,12 +392,11 @@ pub fn probe_version_blocking(tool: Tool, path: &Path) -> Option<String> {
 /// Run `<path> <args>` (blocking, with a timeout) and return the first output
 /// line when the program ran and exited successfully.
 pub(crate) fn probe_program_blocking(path: &Path, args: &[&str]) -> Option<String> {
-    let mut cmd = std::process::Command::new(path);
+    let mut cmd = crate::child_group::blocking_command(path);
     cmd.args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    hide_window(&mut cmd);
     let mut child = cmd.spawn().ok()?;
     let deadline = Instant::now() + PROBE_TIMEOUT;
     loop {

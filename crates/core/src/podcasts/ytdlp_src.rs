@@ -9,7 +9,6 @@ use serde_json::Value;
 use std::path::Path;
 use std::process::Stdio;
 use std::time::Duration;
-use tokio::process::Command;
 
 const LIST_TIMEOUT: Duration = Duration::from_secs(40);
 const RESOLVE_TIMEOUT: Duration = Duration::from_secs(40);
@@ -29,7 +28,7 @@ async fn run(
     // run, removed when `cookies` drops (after the process has exited).
     let cookies = crate::ytdlp_cookies::YtdlpCookies::prepare(cfg);
     let args = args_with_cookies(args, cookies.as_ref().map(|c| c.path()));
-    let mut cmd = Command::new(&program);
+    let mut cmd = crate::child_group::command(&program);
     cmd.args(&args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())

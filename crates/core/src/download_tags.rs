@@ -39,7 +39,7 @@ use serde::Serialize;
 use serde_json::Value;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 
 /// Marker of the per-item metadata line (`--print after_move:…`).
 pub const META_MARKER: &str = "[rekord-meta]";
@@ -679,7 +679,7 @@ pub fn remux_webm(ffmpeg: &Path, path: &Path) -> Result<PathBuf> {
             bail!("{} already exists", dest.display());
         }
         let tmp = path.with_extension(format!("{ext}.rekord-part"));
-        let status = Command::new(ffmpeg)
+        let status = crate::child_group::blocking_command(ffmpeg)
             .args(["-hide_banner", "-nostdin", "-v", "error", "-y", "-i"])
             .arg(path)
             .args(["-map", "0:a:0", "-c:a", "copy", "-f", muxer])
