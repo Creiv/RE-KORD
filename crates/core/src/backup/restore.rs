@@ -774,6 +774,12 @@ pub async fn restore_backup(state: &AppState, zip: impl Read + Seek) -> Result<R
         None => 0,
     };
 
+    // The sidecars just written go by the names the catalog has now: to be read
+    // before the scan, which may find the files under others.
+    if let Err(e) = import_sidecar_metadata(&state.db, &music_root) {
+        warn!(error = %e, "restore: sidecars not read before the scan");
+    }
+
     // Full library scan then re-link favorites/playlists
     info!(root = %music_root.display(), "restore: scanning library");
     let db = state.db.clone();
