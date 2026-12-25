@@ -52,7 +52,7 @@ const META_PREFIX = "rekord.next.plectr.meta.";
 
 type SyncedSettingsApi = {
   syncedSetting: (key: string) => unknown;
-  setSyncedSetting: (key: string, value: unknown) => void;
+  setSyncedSetting: (key: string, value: unknown, madeFrom?: number | null) => void;
 };
 
 type LocalMeta = { legacyImported?: boolean };
@@ -121,14 +121,16 @@ class PlectrPersistence {
    * (`left`): anything else there was written later, by another tab.
    */
   private unstored = new Map<string, { left: string | null; mirror: PlectrMirror }>();
+  /** Set while the hub was still scanning (`followMovedFiles`). */
+  private lookAgain: ReturnType<typeof setTimeout> | undefined;
 
   constructor() {
-    session.registerSyncedMerge(PLECTR_SETTING_KEY, (local, remote) => this.hubCopyIn(local, remote), {
+    session.registerSyncedMerge(PLECTR_SETTING_KEY, (local, remote, rev) => this.hubCopyIn(local, remote, rev), {
       always: true,
-      onPushed: (value, account) => this.noteSent(value, account),
+      onPushed: (value, account, from, now) => this.noteSent(value, account, from, now),
     });
     // Loaded after the account state came in.
-    if (session.userStateHydrated) this.hubCopyIn(readSyncedRaw(), readSyncedRaw());
+    if (session.userStateHydrated) this.hubCopyIn(readSyncedRaw(), readSyncedRaw(), session.revisionOfSettings);
     if (typeof window !== "undefined") {
       window.addEventListener("rekord-account-session-changed", () => {
         this.revision += 1;
@@ -159,17 +161,17 @@ class PlectrPersistence {
     const mirror = this.readMirror(account);
     if (mirror && !mirror.old) return mirror;
     const synced = normalizePlectrStore(readSyncedRaw());
-    if (!mirror) return { store: synced, unsent: null, old: false };
+    if (!mirror) return { store: synced, unsent: null, old: false, rev: session.revisionOfSettings };
     return { ...mirror, store: mergePlectrStores(synced, mirror.store) };
   }
 
   /** Pull / 409 rebase: what goes on in the synced setting, the hub's own value if we add nothing. */
-  private hubCopyIn(synced: unknown, hub: unknown): unknown {
+  private hubCopyIn(synced: unknown, hub: unknown, rev: number | null): unknown {
     const account = accountKey();
     const mirror = this.readMirror(account);
     // Nothing was ever saved here: the synced setting is all there is to know.
     if (!mirror) return hub;
-    const next = takeHubCopy(mirror, synced, hub, this.moves.all);
+    const next = { ...takeHubCopy(mirror, synced, hub, this.moves.all), rev };
     if (!sameJsonValue(next, mirror)) {
       this.writeMirror(account, next);
       this.revision += 1;
@@ -178,12 +180,15 @@ class PlectrPersistence {
   }
 
   /** The hub took `value`, sent for `account` (maybe not the one in use any more). */
-  private noteSent(value: unknown, account: string) {
+  private noteSent(value: unknown, account: string, from: number | null, now: number | null) {
     // Read again: another tab may have added a run meanwhile.
     const mirror = this.readMirror(account);
-    if (!mirror?.unsent) return;
-    const unsent = stillUnsent(mirror.unsent, normalizePlectrStore(value));
-    if (!sameJsonValue(unsent, mirror.unsent)) this.writeMirror(account, { ...mirror, unsent });
+    if (!mirror || mirror.old) return;
+    const sent = value !== undefined;
+    const unsent = sent ? stillUnsent(mirror.unsent, normalizePlectrStore(value)) : mirror.unsent;
+    // Only other things sent: the records there are still those of `from`, if it was checked.
+    const rev = mirror.rev === from && (sent || from != null) ? now : mirror.rev;
+    this.writeMirror(account, { ...mirror, unsent, rev });
   }
 
   /** Every change made here: noted as unsent, then handed to the session to be sent. */
@@ -199,7 +204,7 @@ class PlectrPersistence {
 
   private save(account: string, mirror: PlectrMirror) {
     this.writeMirror(account, mirror);
-    syncedApi()?.setSyncedSetting(PLECTR_SETTING_KEY, mirror.store);
+    syncedApi()?.setSyncedSetting(PLECTR_SETTING_KEY, mirror.store, mirror.rev);
     this.revision += 1;
   }
 
@@ -356,7 +361,7 @@ class PlectrPersistence {
     const account = accountKey();
     const mirror = this.readMirror(account);
     if (session.userStateHydrated && mirror?.unsent) {
-      syncedApi()?.setSyncedSetting(PLECTR_SETTING_KEY, mirror.store);
+      syncedApi()?.setSyncedSetting(PLECTR_SETTING_KEY, mirror.store, mirror.rev);
     }
 
     const metaKey = META_PREFIX + account;

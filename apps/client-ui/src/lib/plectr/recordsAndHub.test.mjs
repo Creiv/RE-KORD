@@ -356,6 +356,71 @@ scenarios["two tabs: a run of the other one is shown here and is not undone by t
   assert.equal(stored().unsent, null);
 };
 
+/** The other tab saved and sent a run, and this one has not heard of it from the hub. */
+function savedByOtherTab(hub, map) {
+  const { publish } = hub;
+  hub.publish = () => {};
+  const plectr = records(map);
+  const revision = hub.write("default", { settings: { plectr } });
+  hub.publish = publish;
+  const base = readJson("rekord.next.userStateSync.default");
+  otherTabWrites("rekord.next.userStateSync.default", JSON.stringify({ ...base, revision }));
+  otherTabWrites(MIRROR, JSON.stringify({ ...plectr, unsent: null, rev: revision }));
+}
+
+scenarios["two tabs: an answer from before the other one's run does not take it away"] = async () => {
+  const hub = newHub({ n: 5 });
+  leftBy("6.0");
+  const { plectrRecords, shown } = await app();
+  const { fetch } = globalThis;
+  globalThis.fetch = async (input, init) => {
+    const answer = await fetch(input, init);
+    if (String(input).includes("/user-state")) await new Promise((r) => setTimeout(r, 3000));
+    return answer;
+  };
+  await tick(20_000);
+  hub.calls = [];
+  window.dispatchEvent(new Event("focus"));
+  await tick(1000);
+  assert.equal(hub.count("GET /api/v1/user-state"), 1);
+  const after = { ...BEFORE, [p(3)]: [300, 9] };
+  savedByOtherTab(hub, after);
+  await tick(2500);
+  assert.deepEqual(scores(stored()), scores(records(after)));
+  await tick(5000);
+  assert.deepEqual(shown(), scores(records(after)));
+  plectrRecords.setDifficulty("hard");
+  await tick(9000);
+  assert.deepEqual(hub.scores(), scores(records(after)));
+  assert.equal(hub.state().settings.plectr.difficulty, "hard");
+};
+
+scenarios["two tabs: records the other one had from before meet the hub's first"] = async () => {
+  const hub = newHub({ n: 5 });
+  leftBy("6.0");
+  const { plectrRecords, shown } = await app();
+  const { rev } = stored();
+  plectrRecords.recordRun(p(3), run(300), "easy");
+  await tick(3000);
+  // It started its run before that, and noted it on top of what it had.
+  const mine = records({ [p(4)]: [200, 9] }, { runs: 1 });
+  otherTabWrites(MIRROR, JSON.stringify({ ...records({ ...BEFORE, [p(4)]: [200, 9] }), unsent: { records: mine }, rev }));
+  plectrRecords.recordRun(p(5), run(50), "easy");
+  await tick(3000);
+  assert.deepEqual(hub.scores(), { [p(1)]: 100, [p(2)]: 900, [p(3)]: 300, [p(4)]: 200, [p(5)]: 50 });
+  assert.deepEqual(shown(), hub.scores());
+  assert.equal(stored().unsent, null);
+  // Anything else sent from here leaves them as they are: no doubt at the next run.
+  hub.calls = [];
+  const { patchUserPrefs } = await import("../userPrefs.ts");
+  patchUserPrefs({ playCounts: { [p(1)]: 1 } });
+  await tick(3000);
+  plectrRecords.recordRun(p(5), run(60), "easy");
+  await tick(3000);
+  assert.equal(hub.scores()[p(5)], 60);
+  assert.equal(hub.count(PATCH), 2);
+};
+
 scenarios["another tab adds a run while this one's push is out: it stays unsent"] = async () => {
   const hub = newHub({ n: 5 });
   leftBy("6.0");

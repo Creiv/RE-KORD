@@ -39,19 +39,26 @@ export type PlectrMirror = {
   unsent: PlectrUnsent | null;
   /** Written by a version before 6.0, which did not note what was sent. */
   old: boolean;
+  /** Revision of the account on the hub that the store was made from. */
+  rev?: number | null;
 };
 
 /* ── Storage ── */
 
 /** In the storage it is a store like before 6.0, with `unsent` next to the rest. */
-export function mirrorJson({ store, unsent, old }: PlectrMirror): unknown {
-  return old ? store : { ...store, unsent };
+export function mirrorJson({ store, unsent, old, rev }: PlectrMirror): unknown {
+  return old ? store : { ...store, unsent, rev: rev ?? null };
 }
 
 export function parseMirror(raw: unknown): PlectrMirror | null {
   if (!raw || typeof raw !== "object") return null;
-  const { unsent } = raw as { unsent?: unknown };
-  return { store: normalizePlectrStore(raw), unsent: parseUnsent(unsent), old: unsent === undefined };
+  const { unsent, rev } = raw as { unsent?: unknown; rev?: unknown };
+  return {
+    store: normalizePlectrStore(raw),
+    unsent: parseUnsent(unsent),
+    old: unsent === undefined,
+    rev: typeof rev === "number" ? rev : null,
+  };
 }
 
 function parseUnsent(raw: unknown): PlectrUnsent | null {
