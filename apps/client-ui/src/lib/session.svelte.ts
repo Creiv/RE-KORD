@@ -24,6 +24,7 @@ import {
 } from "./api";
 import { getServerBaseUrl, hubIsOnThisDevice, setServerBaseUrl } from "./config";
 import { connectGate, probeHub } from "./connect.svelte";
+import { edition } from "./edition";
 import { hubModules } from "./hubModules.svelte";
 import { cleanHubId, hubScope, localAccountId, noteHub } from "./hubScope";
 import { isExternalTrack } from "./externalItems";
@@ -132,6 +133,10 @@ const BOOT_PROBE_REUSE_MS = 15_000;
 /** Scan progress poll while the hub indexes during bootstrap. */
 const SCAN_POLL_MIN_MS = 800;
 const SCAN_POLL_MAX_MS = 3000;
+/** RE-KORD LITE: lists refreshed during the first scan, this long after the last time… */
+const SCAN_SHOW_MIN_MS = 2500;
+/** …and how long the scan of a large card on a slow phone may take. */
+const FIRST_SCAN_MAX_MS = 60 * 60_000;
 
 class ClientSession {
   view = $state<ViewId>("dashboard");
@@ -493,6 +498,7 @@ class ClientSession {
     }
     this.hubProbing = true;
     try {
+      if (!edition.remoteHub) await (await import("./lite/start.svelte")).findHubAgain();
       await api.health({ timeoutMs: 5000 });
       // `noteHubReachable` (via the reachability hook) takes it from here.
     } catch (e) {
@@ -1714,8 +1720,9 @@ class ClientSession {
           const lists = selectionEdited;
           selectionEdited = false;
           void this.syncCatalogDelta().then((changed) => {
-            // Nothing left to load when the edit was made in this window.
-            if (changed && lists) return this.loadSelectionLists();
+            // Nothing left to load when the edit was made in this window. New music
+            // copied to the phone is on Home without asking for it.
+            if (changed && (lists || edition.musicFolder)) return this.loadSelectionLists();
           }, () => {});
         }, 1500);
       }
@@ -1802,8 +1809,9 @@ class ClientSession {
    * The listening session is there already (`restoreOnDevice`) and meets the
    * hub's data as soon as it is in (`runRefresh`).
    */
-  async bootstrap(maxWaitMs = 90_000) {
+  async bootstrap(maxWaitMs = edition.musicFolder ? FIRST_SCAN_MAX_MS : 90_000) {
     this.ensurePrefsSync();
+    if (!edition.remoteHub) hubEvents.rebind();
     this.restoreOnDevice(true);
     // OS "like" button → favourites, which only this store can reach.
     player.setFavoriteToggle(() => void this.toggleFavoriteCurrent());
@@ -1855,12 +1863,24 @@ class ClientSession {
   }
 
   /**
+   * RE-KORD LITE: the music is in another folder, or can be read again. The hub is
+   * looking at it: what it finds shows up as it goes.
+   */
+  async musicFolderChanged() {
+    await this.refreshAll();
+    if (!this.stats?.scanning) return;
+    await this.waitForScanIdle(FIRST_SCAN_MAX_MS);
+    await this.refreshAll();
+  }
+
+  /**
    * Cheap wait for a running scan: only `library/stats`, no list reloads.
    * Returns when the hub is idle, unreachable or the budget is spent.
    */
   private async waitForScanIdle(budgetMs: number) {
     const until = Date.now() + Math.max(0, budgetMs);
     let wait = SCAN_POLL_MIN_MS;
+    let shown = Date.now();
     while (Date.now() < until) {
       this.status = "indexing";
       await sleep(wait);
@@ -1870,6 +1890,16 @@ class ClientSession {
         return;
       }
       if (!this.stats.scanning) return;
+      // Somebody is in front of the first look at their phone: what is there already
+      // can be played. Less and less often: each time the lists are longer.
+      if (
+        edition.musicFolder &&
+        this.stats.track_count > this.catalogTracks.length &&
+        Date.now() - shown > SCAN_SHOW_MIN_MS + this.catalogTracks.length
+      ) {
+        await Promise.allSettled([this.syncCatalogDelta(), this.loadArtists(), this.loadAllAlbums()]);
+        shown = Date.now();
+      }
       wait = Math.min(Math.round(wait * 1.25), SCAN_POLL_MAX_MS);
     }
   }

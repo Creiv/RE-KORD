@@ -23,6 +23,7 @@ import { cleanHubId } from "./hubScope";
 import { getSelectedAccountId, type Account, type AccountsResponse } from "./account";
 import { isProxyStatus } from "./api/http";
 import { getServerBaseUrl, setServerBaseUrl } from "./config";
+import { edition } from "./edition";
 import { i18n } from "./i18n.svelte";
 import { checkHubCompat, compat } from "./platform/compatState.svelte";
 import { isTauri } from "./platform/env";
@@ -33,6 +34,8 @@ export type ConnectPhase =
   | "connect"
   /** The hub wants an access key this device does not have (or a new one). */
   | "access-key"
+  /** RE-KORD LITE: where the music is, or why the app could not start. */
+  | "first-start"
   | "app";
 
 export type ProbeFailure =
@@ -230,6 +233,11 @@ class ConnectGate {
 
   /** Show the access-key screen for `base` (empty = the page's own hub). */
   requireKey(base: string, reason: AccessKeyReason, noticeKey = "") {
+    if (!edition.remoteHub) {
+      // Nobody types the key of the hub inside the app: the shell has the one in force.
+      void import("./lite/start.svelte").then((m) => m.findHubAgain());
+      return;
+    }
     // Already asking (a refused call got here first): only say why.
     if (this.phase === "access-key" && noticeKey) this.keyNotice = noticeKey;
     if (this.phase === "access-key" || this.phase === "connect") return;
@@ -306,6 +314,12 @@ class ConnectGate {
    * the UI served by the hub.
    */
   async decideOnStart(): Promise<boolean> {
+    if (!edition.remoteHub) {
+      const { liteStart } = await import("./lite/start.svelte");
+      const [ready] = await Promise.all([liteStart.open(), i18n.ready]);
+      this.phase = ready ? "app" : "first-start";
+      return ready;
+    }
     // The boot splash has no text: wait there for the user's language, so
     // nothing is ever painted in the fallback language first.
     const ready = await this.decide();
