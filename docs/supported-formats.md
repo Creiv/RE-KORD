@@ -123,7 +123,11 @@ from: `curated_fields` and `embedded_fields` on tracks and albums.
 A title cannot be empty: emptied, it goes back to the file's own (the title tag, else the
 file name; for an album its tag, else the folder name). In the sidecars an emptied field is
 `null` and is listed in `userEdited`; an empty text from an older version means nothing.
-When files are renamed or moved outside RE-KORD their sidecar rows follow them.
+The rows go by file name, for the files right in that folder. When files are renamed or
+moved outside RE-KORD, the scan that finds them makes the sidecars of those folders say what
+the catalog says: a row that belongs to another file is replaced, and one that a file left
+behind is removed. So a sidecar edited by hand is read by a scan of its own, before the files
+next to it are renamed.
 
 A value that came from the tags follows the file: when the tag changes the value changes,
 when the tag is removed the file-name fallback (or nothing) takes its place. Lyrics stored

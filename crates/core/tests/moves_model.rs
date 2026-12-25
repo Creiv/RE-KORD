@@ -445,7 +445,7 @@ impl World {
                     mine.genre = Some(genre);
                 }
                 4 => {
-                    db.merge_favorites_by_rel_paths(ACCOUNT, &[rel.clone()])
+                    db.merge_favorites_by_rel_paths(ACCOUNT, std::slice::from_ref(&rel))
                         .unwrap();
                     mine.favorite = true;
                 }

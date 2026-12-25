@@ -34,7 +34,8 @@ struct Folder<'a> {
     /// the one they have: their sidecar may have come along, and have taken the
     /// place of the one that was here.
     sources: BTreeSet<&'a str>,
-    /// Files went from here to another folder, or the other way round.
+    /// Files went from here to another folder, or the other way round: the
+    /// rows of those that stayed are looked at too.
     mixed: bool,
 }
 
@@ -62,10 +63,11 @@ pub(super) fn follow(db: &Db, root: &Path, moved: &Moved<'_>) -> Result<bool> {
         let at = moved.place(from);
         let here = folders.entry(to).or_default();
         here.arrived.insert(new, (at, old));
-        here.sources.extend([from, at].iter().filter(|s| **s != to));
-        if at != to {
-            here.mixed = true;
-            folders.entry(at).or_default().mixed = true;
+        if from != to {
+            here.sources.extend([from, at].iter().filter(|s| **s != to));
+            for folder in [from, at, to] {
+                folders.entry(folder).or_default().mixed = true;
+            }
         }
     }
     if is_away(db, root, &folders)? {
