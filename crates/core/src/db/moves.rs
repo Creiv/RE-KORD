@@ -124,6 +124,19 @@ fn between(id: i64) -> String {
     format!("//moving/{id}")
 }
 
+/// The key of an album whose folder is another's now, while its files are still
+/// looked for: it may be the same one under another name.
+fn aside(id: i64, key: &str) -> String {
+    format!("{}/{key}", between(id))
+}
+
+/// The key an album had before it was put [`aside`].
+fn own_key(key: &str) -> &str {
+    let rest = key.strip_prefix("//moving/");
+    rest.and_then(|rest| rest.split_once('/'))
+        .map_or(key, |(_, own)| own)
+}
+
 /// The old path is free, for another row of the same round too (01 becomes 02
 /// while 02 becomes 03). Clients key their copy of the catalog by path.
 fn leave(conn: &Connection, id: i64, old: &str) -> Result<()> {
@@ -201,7 +214,11 @@ fn move_albums(
         if stay || lost > arrived {
             continue;
         }
-        let old_key: Option<String> = key.query_row(params![id], |r| r.get(0)).optional()?;
+        let old_key: Option<String> = key
+            .query_row(params![id], |r| {
+                Ok(own_key(r.get_ref(0)?.as_str()?).to_string())
+            })
+            .optional()?;
         // Where most of them are; its own folder before another.
         let at_home = |folder: &str| old_key.as_deref() == Some(folder);
         let main = folders
@@ -261,17 +278,28 @@ fn move_albums(
     for a in &going {
         rename.execute(params![a.id, between(a.id)])?;
     }
+    let mut place = conn.prepare("UPDATE tracks SET album_id = ?2 WHERE id = ?1")?;
     for a in &going {
-        // Its missing tracks may be kept, should their disk come back.
-        conn.execute(
-            "UPDATE tracks SET album_id = ?2
-             WHERE album_id = (SELECT id FROM albums WHERE folder_key = ?1)",
-            params![a.folder, a.id],
-        )?;
-        conn.execute(
-            "DELETE FROM albums WHERE folder_key = ?1",
-            params![a.folder],
-        )?;
+        let there: Option<i64> = holder
+            .query_row(params![a.folder], |r| r.get(0))
+            .optional()?;
+        if let Some(there) = there {
+            let mut missing = false;
+            let mut rows = tracks.query(params![there])?;
+            while let Some(r) = rows.next()? {
+                let id: i64 = r.get(0)?;
+                if !moved.contains(&id) && gone.contains(r.get_ref(1)?.as_str()?) {
+                    missing = true;
+                } else {
+                    place.execute(params![id, a.id])?;
+                }
+            }
+            if missing {
+                rename.execute(params![there, aside(there, a.folder)])?;
+            } else {
+                conn.execute("DELETE FROM albums WHERE id = ?1", params![there])?;
+            }
+        }
         rename.execute(params![a.id, a.folder])?;
     }
     Ok(going
@@ -338,7 +366,7 @@ impl Db {
                 let found = row
                     .query_row(params![mv.old_rel], |r| {
                         let mut from = Place {
-                            album: r.get(2)?,
+                            album: own_key(r.get_ref(2)?.as_str()?).to_string(),
                             artist: r.get(3)?,
                         };
                         let before = album_before(&earlier.albums, &mv.old_rel, &from.album);
@@ -431,6 +459,47 @@ impl Db {
         put_meta(&tx, PENDING_KEY, &pending)?;
         tx.commit()?;
         Ok((count, albums))
+    }
+
+    /// The scan has looked everywhere: what is left of the albums that were put
+    /// aside goes to the one that has the folder. Its missing tracks may be
+    /// kept, should their disk come back.
+    pub fn settle_albums(&self) -> Result<()> {
+        let mut conn = self.lock();
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let waiting: Vec<(i64, String)> = {
+            let mut stmt = tx.prepare(
+                "SELECT id, folder_key FROM albums WHERE folder_key > '//' AND folder_key < '/0'",
+            )?;
+            let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
+            rows.collect::<rusqlite::Result<_>>()?
+        };
+        if waiting.is_empty() {
+            return Ok(());
+        }
+        for (id, key) in &waiting {
+            let own = own_key(key);
+            let there: Option<i64> = tx
+                .query_row(
+                    "SELECT id FROM albums WHERE folder_key = ?1",
+                    params![own],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            let Some(there) = there else {
+                tx.execute(
+                    "UPDATE albums SET folder_key = ?2 WHERE id = ?1",
+                    params![id, own],
+                )?;
+                continue;
+            };
+            tx.execute(
+                "UPDATE tracks SET album_id = ?2 WHERE album_id = ?1",
+                params![id, there],
+            )?;
+            tx.execute("DELETE FROM albums WHERE id = ?1", params![id])?;
+        }
+        Ok(tx.commit()?)
     }
 
     /// The paths, among these, that were a track's and are not any more.
@@ -581,7 +650,7 @@ pub(super) fn song_id(conn: &Connection, rel: &str) -> Result<Option<SongId>> {
             tag_artist: r.get(4)?,
             mb_recording_id: r.get(5)?,
             tag_album: r.get(6)?,
-            folder: r.get::<_, Option<String>>(7)?.unwrap_or_default(),
+            folder: own_key(r.get_ref(7)?.as_str_or_null()?.unwrap_or_default()).to_string(),
         })
     });
     Ok(row.optional()?)

@@ -512,6 +512,49 @@ async fn folders_swapped_over_a_deleted_file_with_a_retagged_one() {
     assert_eq!(album_label(&hub.root, "ArtA/Two"), None);
 }
 
+/// An album gets another name and all its files other tags, as a tag editor does,
+/// and another album takes the name it had.
+#[tokio::test]
+async fn an_album_tagged_again_whose_name_another_one_took() {
+    let hub = Hub::new("name-taken");
+    for i in 1..=3 {
+        put(&hub.root, &format!("ArtA/One/0{i}.wav"), 1500 * i);
+        put(&hub.root, &format!("ArtA/Two/1{i}.wav"), 1500 * i + 6000);
+    }
+    album_typed(&hub.root, "ArtA/One", "Label of One");
+    album_typed(&hub.root, "ArtA/Two", "Label of Two");
+    scan(&hub).await;
+    mv(&hub.root, "ArtA/One", "ArtA/Uno");
+    mv(&hub.root, "ArtA/Two", "ArtA/One");
+    for i in 1..=3 {
+        retag(&hub.root, &format!("ArtA/Uno/0{i}.wav"));
+    }
+    scan(&hub).await;
+    let now = ["ArtA/One = Label of Two", "ArtA/Uno = Label of One"];
+    assert_eq!(labels(&hub), now);
+    let one = album_label(&hub.root, "ArtA/Uno");
+    assert_eq!(one.as_deref(), Some("Label of One"));
+    let two = album_label(&hub.root, "ArtA/One");
+    assert_eq!(two.as_deref(), Some("Label of Two"));
+}
+
+/// The same when its files are not found: the album goes with them.
+#[tokio::test]
+async fn an_album_that_is_gone_and_whose_name_another_one_took() {
+    let hub = Hub::new("name-taken-gone");
+    for i in 1..=3 {
+        put(&hub.root, &format!("ArtA/One/0{i}.wav"), 1500 * i);
+        put(&hub.root, &format!("ArtA/Two/1{i}.wav"), 1500 * i + 6000);
+    }
+    album_typed(&hub.root, "ArtA/One", "Label of One");
+    album_typed(&hub.root, "ArtA/Two", "Label of Two");
+    scan(&hub).await;
+    fs::remove_dir_all(hub.root.join("ArtA/One")).unwrap();
+    mv(&hub.root, "ArtA/Two", "ArtA/One");
+    scan(&hub).await;
+    assert_eq!(labels(&hub), ["ArtA/One = Label of Two"]);
+}
+
 /// The hub was stopped after a scan, and the files changed again: a sidecar that
 /// was put over another says nothing to the files that come later.
 #[tokio::test]

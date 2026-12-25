@@ -203,7 +203,7 @@ pub fn scan_library_opts(db: &Db, music_root: &Path, opts: ScanOptions) -> Resul
         }
     }
     moves.follow_same_songs(db, &legacy_art, &opts.embedded, &mut stats)?;
-    moves.settle_new_files(db)?;
+    moves.settle(db)?;
     let moved_tracks = moves.moved;
 
     // Whatever lives under a folder we could not list is "seen": we simply
@@ -439,7 +439,7 @@ pub fn scan_folders(
         if !left_to_library {
             moves.follow_same_songs(db, &legacy_art, embedded, &mut stats)?;
         }
-        moves.settle_new_files(db)?;
+        moves.settle(db)?;
         moved_tracks = moves.moved;
         for rel in &indexed {
             if !seen.contains(rel)
@@ -757,9 +757,10 @@ impl<'a> Moves<'a> {
         (gone, kept)
     }
 
-    /// Where a track that left one of these paths went is no longer to be
-    /// told: the path is another file's now.
-    fn settle_new_files(&self, db: &Db) -> Result<()> {
+    /// Nothing more is to be found. Where a track that left one of the paths of
+    /// new files went is no longer to be told: the path is another file's now.
+    fn settle(&self, db: &Db) -> Result<()> {
+        db.settle_albums()?;
         if self.new.is_empty() {
             return Ok(());
         }
