@@ -653,12 +653,12 @@ fn follow_in_accounts(db: &Db, data_dir: &Path, mut complete: bool) {
     let catalog = Catalog::new(&places);
     for account in &accounts {
         let seen = followed[&account.id];
-        let Some(news) = rounds.get(seen..).filter(|r| !r.is_empty()) else {
+        if seen >= rounds.len() {
             continue;
-        };
+        }
         // One account that cannot follow (its file is unreadable) does not
         // hold the others back.
-        if let Err(e) = follow(data_dir, &account.id, news, &catalog) {
+        if let Err(e) = follow(data_dir, &account.id, &rounds, seen, &catalog) {
             warn!(account = %account.id, error = %e, "account could not follow the moved files; will retry");
             complete = false;
             continue;
@@ -688,19 +688,34 @@ fn follow(
 ) -> Result<()> {
     let paths: Vec<Paths<'_>> = rounds.iter().map(Paths::new).collect();
     // The selection first: it can be refused (an unreadable file) before
-    // anything is changed, and does no harm twice.
+    // anything is changed.
     let mut sel = crate::selection::read_library_selection(data_dir, account)?;
-    if !sel.include_all && move_in_selection(&mut sel, &paths, &Moved::new(rounds), catalog) {
+    let first = from(&sel.moves_followed);
+    let news = Moved::new(&rounds[first..]);
+    if !sel.include_all && move_in_selection(&mut sel, &paths[first..], &news, catalog) {
+        sel.moves_followed.clone_from(&last);
         crate::selection::write_library_selection(data_dir, account, &sel)?;
     }
     // `fold`, not `any`: every round has its part.
+/// `seen`: how many of the rounds are noted as followed. A hub stopped before it
+/// could note them finds in each file the last one it followed.
     let step = |state: &mut UserStateV1| {
-        paths
+        let hit = paths[from(&state.moves_followed)..]
             .iter()
-            .fold(false, |hit, round| move_in_state(state, round) | hit)
+            .fold(false, |hit, round| move_in_state(state, round) | hit);
+        if hit {
+            state.moves_followed.clone_from(&last);
+        }
+        hit
+    seen: usize,
     };
     let mut state = crate::user_state::load_user_state(data_dir, account);
     if step(&mut state) {
+    let last = rounds.last().map(|round| round.scan.clone());
+    let from = |noted: &Option<String>| {
+        let at = |scan: &String| rounds.iter().rposition(|round| round.scan == *scan);
+        seen.max(noted.as_ref().and_then(at).map_or(0, |i| i + 1))
+    };
         // Again under the file's lock: a play may have been saved since.
         crate::user_state::update_user_state(data_dir, account, None, |s| {
             step(s);

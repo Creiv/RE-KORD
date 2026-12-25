@@ -19,6 +19,9 @@ pub struct LibrarySelection {
     pub artists: Vec<String>,
     pub albums: Vec<String>,
     pub tracks: Vec<String>,
+    /// As in [`crate::user_state::UserStateV1::moves_followed`].
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub moves_followed: Option<String>,
 }
 
 impl Default for LibrarySelection {
@@ -29,6 +32,7 @@ impl Default for LibrarySelection {
             artists: Vec::new(),
             albums: Vec::new(),
             tracks: Vec::new(),
+            moves_followed: None,
         }
     }
 }
@@ -103,6 +107,7 @@ pub fn sanitize_library_selection(input: &LibrarySelection) -> LibrarySelection 
             .filter_map(|t| sanitize_rel_path_for_selection(&t))
             .take(500_000)
             .collect(),
+        moves_followed: input.moves_followed.clone(),
     }
 }
 
@@ -128,6 +133,7 @@ fn default_account_selection() -> LibrarySelection {
         artists: Vec::new(),
         albums: Vec::new(),
         tracks: Vec::new(),
+        moves_followed: None,
     }
 }
 
@@ -399,6 +405,7 @@ pub fn merge_selection_patch(
             artists: Vec::new(),
             albums: Vec::new(),
             tracks: Vec::new(),
+            moves_followed: cur.moves_followed,
         });
     } else if patch.include_all == Some(false) {
         cur.include_all = false;
@@ -461,6 +468,7 @@ pub fn merge_selection_patch(
         artists: artists.into_iter().collect(),
         albums: albums.into_iter().collect(),
         tracks: tracks.into_iter().collect(),
+        moves_followed: cur.moves_followed,
     })
 }
 
