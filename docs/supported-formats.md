@@ -126,7 +126,8 @@ file name; for an album its tag, else the folder name). In the sidecars an empti
 The rows go by file name, for the files right in that folder. When files are renamed or
 moved outside RE-KORD, the scan that finds them makes the sidecars of those folders say what
 the catalog says: a row that belongs to another file is replaced, and one that a file left
-behind is removed. So a sidecar edited by hand is read by a scan of its own, before the files
+behind is removed. Where files came from another folder, rows of no file are removed too:
+they could be of any of them. So a sidecar edited by hand is read by a scan of its own, before the files
 next to it are renamed.
 
 A value that came from the tags follows the file: when the tag changes the value changes,

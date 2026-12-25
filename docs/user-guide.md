@@ -212,8 +212,10 @@ You can rename or move files and folders in the music folder with a file manager
 editor. At the next scan RE-KORD recognises the same files under the new name, and
 favourites, playlists, play counts, moods, shuffle exclusions, Plectr records and the details
 you typed (or emptied) stay with them, also when names are swapped, tracks are renumbered or
-two folders are put together. A file changed in every respect at once (name, title and
-length), or one that cannot be told apart from another, counts as new.
+two folders are put together. Files whose tags were rewritten at the same time are recognised
+by title and length, or by their exact length alone if they stay in the same album. One that
+goes to another album with another title and other tags, or that cannot be told apart from
+another, counts as new.
 
 A new file with the very same path as one you deleted takes its place, and finds what was kept
 for it. A file you moved there does not: it brings its own.
