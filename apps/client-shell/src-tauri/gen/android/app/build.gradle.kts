@@ -99,6 +99,7 @@ android {
             res.srcDir("src/$rekordApp/res")
         }
     }
+    if (lite) sourceSets.getByName("test").java.srcDir("src/testLite/java")
     kotlinOptions {
         jvmTarget = "1.8"
     }
