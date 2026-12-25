@@ -1179,9 +1179,14 @@ pub fn track_info_save(
         had(|t| has_text(t.track.lyrics.as_deref())),
     );
     // Editors up to 5.4 send the words back with every save: the file's own
-    // are not typed for that.
+    // are not typed for that. Nor is a blank a removal: the queue of the last
+    // session is kept without the words, and in those editors they are emptied
+    // in a dialog of their own, which sends nothing else.
     let words = track.as_ref().and_then(|t| t.track.lyrics.as_deref());
-    if words.is_some_and(|w| lyrics.as_text().as_deref() == Some(w.trim())) {
+    let old_form = has_text(patch.title.as_deref()) && patch.genre.is_some();
+    if words.is_some_and(|w| lyrics.as_text().as_deref() == Some(w.trim()))
+        || (lyrics == FieldEdit::Clear && old_form)
+    {
         lyrics = FieldEdit::Keep;
     }
     let track_no = FieldEdit::number(patch.track_number, had(|t| t.track.track_number.is_some()));

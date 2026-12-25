@@ -353,6 +353,28 @@ async fn a_fetch_fills_it_only_when_asked_to() {
     assert!(t["lyrics"].is_null() && t["genre"].is_null());
 }
 
+/// Only what a person typed is theirs: the rest of the row is still a fetch's
+/// to correct, also after a scan has read the sidecar again.
+#[tokio::test]
+async fn a_typed_title_does_not_lock_the_fetched_date() {
+    let hub = hub("emptied-title-only").await;
+    let two = "Art/Alb/02 - two.mp3";
+    let row = json!({ "02 - two.mp3": { "releaseDate": "1998", "source": "discogs" }});
+    hub.file("Art/Alb/kord-trackinfo.json", row.to_string().as_bytes());
+    scan(&hub).await;
+    save(&hub, two, json!({ "title": "Typed" })).await;
+    scan(&hub).await;
+    let list = json!({
+        "releaseDate": "1998-05-04", "source": "discogs",
+        "expectedTracks": [{ "disc": 1, "position": 2, "title": "Two" }],
+    });
+    hub.file("Art/Alb/kord-albuminfo.json", list.to_string().as_bytes());
+    post(&hub, "/api/v1/track-info/fetch", json!({ "relPath": two })).await;
+    let t = track(&hub, two).await;
+    assert_eq!(t["title"], "Typed");
+    assert_eq!(t["release_date"], "1998-05-04");
+}
+
 #[tokio::test]
 async fn an_emptied_title_is_the_files_own() {
     let hub = hub("emptied-title").await;
@@ -478,6 +500,43 @@ async fn an_empty_text_in_an_old_sidecar_removes_nothing() {
     assert_eq!(t["lyrics"], "words in the file");
 }
 
+/// The form of the clients up to 5.4 sends every box with each save, and its
+/// tracks may come from the queue of the last session, kept without the words.
+#[tokio::test]
+async fn blank_words_in_the_whole_form_of_an_old_client_remove_nothing() {
+    let hub = hub("emptied-old-form").await;
+    let form = json!({
+        "title": "Typed", "genre": "Zydeco", "releaseDate": "1994", "lyrics": "",
+    });
+    save(&hub, SONG, form).await;
+    let t = track(&hub, SONG).await;
+    assert_eq!(t["title"], "Typed");
+    assert_eq!(t["lyrics"], "words in the file");
+    // Their words are emptied in a dialog of their own.
+    save(&hub, SONG, json!({ "lyrics": "" })).await;
+    assert!(track(&hub, SONG).await["lyrics"].is_null());
+}
+
+/// 5.x listed the words as typed whenever another field was: the copy it left
+/// does not come back over the ones the file has got since.
+#[tokio::test]
+async fn an_old_copy_of_the_words_does_not_replace_the_files() {
+    let hub = hub("emptied-old-copy").await;
+    save(&hub, SONG, json!({ "title": "Typed", "genre": "Polka" })).await;
+    let old = json!({ "01 - one.mp3": {
+        "title": "Typed", "genre": "Polka", "lyrics": "older words", "source": "manual",
+        "userEdited": ["title", "genre", "lyrics"],
+    }});
+    hub.file("Art/Alb/kord-trackinfo.json", old.to_string().as_bytes());
+    scan(&hub).await;
+    let t = track(&hub, SONG).await;
+    assert_eq!(t["title"], "Typed");
+    assert_eq!(t["lyrics"], "words in the file");
+    // A new catalog has only the folder to go by.
+    let other = newcomer(&hub, "emptied-old-copy-new").await;
+    assert_eq!(track(&other, SONG).await["lyrics"], "older words");
+}
+
 /// Legacy sidecars and the legacy database still have the old values.
 #[tokio::test]
 async fn a_legacy_library_does_not_bring_it_back() {
@@ -555,6 +614,36 @@ async fn an_album_moved_file_by_file_takes_its_values_along() {
         assert_eq!(list.as_array().unwrap().len(), 1, "{when}: {list}");
         assert_eq!(list[0]["name"], "Typed Album", "{when}");
         assert!(list[0]["release_date"].is_null(), "{when}: {list}");
+    }
+}
+
+/// The same file name in two folders: each row goes with its own track.
+#[tokio::test]
+async fn two_discs_put_together_keep_their_own_values() {
+    let hub = Hub::new("emptied-discs");
+    let (one, two) = ("Art/Alb CD1/01.mp3", "Art/Alb CD2/01.mp3");
+    let song = |title: &str, n: usize| mp3(&[("TIT2", title), ("TALB", "Alb")], None, n);
+    hub.file(one, &song("One", 8));
+    hub.file(two, &song("Two", 12));
+    scan(&hub).await;
+    save(&hub, one, json!({ "title": "Typed", "genre": "Polka" })).await;
+    let (new_one, new_two) = ("Art/Alb CD1/01 - One.mp3", "Art/Alb CD1/11 - Two.mp3");
+    for (from, to) in [(one, new_one), (two, new_two)] {
+        fs::rename(hub.root.join(from), hub.root.join(to)).unwrap();
+    }
+    fs::remove_dir(hub.root.join("Art/Alb CD2")).unwrap();
+    scan(&hub).await;
+    let other = newcomer(&hub, "emptied-discs-new").await;
+    for hub in [&hub, &other] {
+        let (one, two) = (track(hub, new_one).await, track(hub, new_two).await);
+        assert_eq!(
+            (&one["title"], &one["genre"]),
+            (&json!("Typed"), &json!("Polka"))
+        );
+        assert_eq!(
+            (&two["title"], &two["genre"]),
+            (&json!("Two"), &Value::Null)
+        );
     }
 }
 

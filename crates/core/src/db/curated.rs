@@ -603,7 +603,14 @@ pub(super) fn apply_curated_track(
         meta.disc_number,
     );
     let new_lyrics = clean(&meta.lyrics);
-    if mode == CuratedWrite::User || meta.user_mask & field::LYRICS != 0 {
+    // Editors up to 5.4 sent the words back with every save: a sidecar may have
+    // a copy of the file's among the typed values. When this catalog has the
+    // others as typed, typed words would be too: the file's own may be newer.
+    // Nor do they replace words that are not the file's (a legacy library's).
+    let typed_words = meta.user_mask & field::LYRICS != 0
+        && user & meta.user_mask & !field::LYRICS == 0
+        && (embedded & field::LYRICS != 0 || clean(&lyrics).is_none());
+    if mode == CuratedWrite::User || typed_words {
         w.curated_text(
             mode,
             true,
