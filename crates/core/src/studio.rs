@@ -2,6 +2,7 @@
 
 use crate::accounts::{self, DEFAULT_ACCOUNT_ID};
 use crate::catalog_preview;
+use crate::config::AppConfig;
 use crate::entity_info::{self, EntityInfoSaveRequest};
 use crate::metadata::entity_search::EntitySearchOptions;
 use crate::metadata::{self, AlbumMetaPatch, TrackMetaPatch};
@@ -1011,6 +1012,54 @@ struct ReleasesBody {
     enrich_counts: Option<bool>,
 }
 
+/// The list of releases as NDJSON lines, then (`enrich`) the track count of
+/// each one: a yt-dlp run per release, one after the other.
+async fn stream_releases(cfg: &AppConfig, url: &str, enrich: bool, tx: &mpsc::Sender<String>) {
+    let list = match youtube_music::releases_list_for_url(cfg, url).await {
+        Ok(list) => list,
+        Err(e) => {
+            let (_, code) = upstream_code(&e, "youtube_releases_failed");
+            let _ = tx
+                .send(
+                    json!({ "type": "error", "error": code, "message": e.to_string() }).to_string(),
+                )
+                .await;
+            return;
+        }
+    };
+    let _ = tx
+        .send(
+            json!({
+                "type": "meta",
+                "listTitle": list.list_title,
+                "uploader": list.uploader,
+                "channelUrl": list.channel_url,
+                "total": list.entries.len(),
+            })
+            .to_string(),
+        )
+        .await;
+    for e in &list.entries {
+        let _ = tx
+            .send(json!({ "type": "entry", "entry": e }).to_string())
+            .await;
+    }
+    let _ = tx.send(r#"{"type":"list_ready"}"#.into()).await;
+    if enrich {
+        for e in list.entries {
+            let count = youtube_music::enrich_track_count(cfg, &e.url).await;
+            let patched = ReleaseEntry {
+                track_count: count,
+                ..e
+            };
+            let _ = tx
+                .send(json!({ "type": "entry_patch", "entry": patched }).to_string())
+                .await;
+        }
+    }
+    let _ = tx.send(r#"{"type":"done"}"#.into()).await;
+}
+
 async fn youtube_releases(
     State(state): State<AppState>,
     Json(body): Json<ReleasesBody>,
@@ -1031,51 +1080,10 @@ async fn youtube_releases(
     if stream {
         let (tx, rx) = mpsc::channel::<String>(64);
         tokio::spawn(async move {
-            match youtube_music::releases_list_for_url(&cfg, &url).await {
-                Ok(list) => {
-                    let _ = tx
-                        .send(
-                            json!({
-                                "type": "meta",
-                                "listTitle": list.list_title,
-                                "uploader": list.uploader,
-                                "channelUrl": list.channel_url,
-                                "total": list.entries.len(),
-                            })
-                            .to_string(),
-                        )
-                        .await;
-                    for e in &list.entries {
-                        let _ = tx
-                            .send(json!({ "type": "entry", "entry": e }).to_string())
-                            .await;
-                    }
-                    let _ = tx.send(r#"{"type":"list_ready"}"#.into()).await;
-                    if enrich {
-                        for e in list.entries {
-                            let count = youtube_music::enrich_track_count(&cfg, &e.url).await;
-                            let patched = ReleaseEntry {
-                                track_count: count,
-                                ..e
-                            };
-                            let _ = tx
-                                .send(
-                                    json!({ "type": "entry_patch", "entry": patched }).to_string(),
-                                )
-                                .await;
-                        }
-                    }
-                    let _ = tx.send(r#"{"type":"done"}"#.into()).await;
-                }
-                Err(e) => {
-                    let (_, code) = upstream_code(&e, "youtube_releases_failed");
-                    let _ = tx
-                        .send(
-                            json!({ "type": "error", "error": code, "message": e.to_string() })
-                                .to_string(),
-                        )
-                        .await;
-                }
+            // The page left: dropping the work also kills the yt-dlp under way.
+            tokio::select! {
+                () = tx.closed() => {}
+                () = stream_releases(&cfg, &url, enrich, &tx) => {}
             }
         });
         let stream = ReceiverStream::new(rx).map(|line| {

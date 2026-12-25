@@ -5,11 +5,14 @@
 #[path = "http_support/mod.rs"]
 mod support;
 
-use axum::http::Method;
+use axum::http::{Method, StatusCode};
+use futures::StreamExt;
 use serde_json::json;
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
+use std::time::Duration;
 use support::{req, Hub};
+use tower::ServiceExt;
 
 /// A yt-dlp that writes the arguments of every run, one line each, to the file
 /// returned here. The far-future version makes it win over an installed one.
@@ -37,6 +40,51 @@ fn lines(runs: &PathBuf) -> Vec<String> {
         .lines()
         .map(String::from)
         .collect()
+}
+
+/// A page of 20 releases at once; the count of each one takes a while.
+const RELEASES: &str = r#"
+case "$*" in
+  */releases)
+    printf '{"title":"Artist","entries":['
+    i=0
+    while [ $i -lt 20 ]; do
+      [ $i -gt 0 ] && printf ','
+      printf '{"id":"PLrelease%02d","title":"Release %s","url":"https://www.youtube.com/playlist?list=PLrelease%02d"}' $i $i $i
+      i=$((i+1))
+    done
+    printf ']}' ;;
+  *) sleep 0.3; echo '{"title":"Release","entries":[{"id":"a"},{"id":"b"}]}' ;;
+esac
+"#;
+
+#[tokio::test]
+async fn leaving_the_releases_page_stops_the_track_counts() {
+    let hub = Hub::new("releases-left");
+    let runs = install_fake_ytdlp(&hub, RELEASES);
+    let ask = req(Method::POST, "/api/v1/youtube-releases-list")
+        .json(json!({
+            "url": "https://www.youtube.com/@artist/releases",
+            "stream": true,
+            "enrichCounts": true,
+        }))
+        .build();
+    let res = hub.app.clone().oneshot(ask).await.unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let mut body = res.into_body().into_data_stream();
+    let mut seen = String::new();
+    while !seen.contains("entry_patch") {
+        let chunk = body.next().await.expect("stream ended").unwrap();
+        seen.push_str(&String::from_utf8_lossy(&chunk));
+    }
+    assert_eq!(seen.matches(r#""type":"entry""#).count(), 20, "{seen}");
+    drop(body);
+
+    // The run under way may just have been written down.
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let left = lines(&runs).len();
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    assert_eq!(lines(&runs).len(), left, "yt-dlp still runs for nobody");
 }
 
 /// `-P` in the yt-dlp settings of whoever runs the hub sent the files elsewhere.
