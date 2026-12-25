@@ -106,8 +106,10 @@
     {:else}
       <p class="hint hint--none">{t("lite.podcasts.none")}</p>
     {/if}
+    <!-- The browser's own check would refuse an address without https://. -->
     <form
       class="add"
+      novalidate
       onsubmit={(e) => {
         e.preventDefault();
         void add();
@@ -120,6 +122,7 @@
         inputmode="url"
         autocomplete="off"
         bind:value={address}
+        oninput={() => (error = "")}
         placeholder="https://"
       />
       <Button type="submit" disabled={busy || !address.trim()}>
