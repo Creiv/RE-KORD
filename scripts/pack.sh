@@ -166,20 +166,20 @@ trap 'rm -f "$MARKER"' EXIT
 
 tauri() { pnpm --filter @rekord/client-shell exec tauri "$@"; }
 
-# copy_bundles <bundle dir> <final name without extension> <extensions...>
+# copy_bundles <product name> <final name without extension>
+# By name and version: the bundle folder also has the packages of before and the tools
+# of linuxdeploy, which are AppImages themselves.
 copy_bundles() {
-  local dir="$1" base="$2"; shift 2
-  local ext f dest found=0
-  for ext in "$@"; do
-    f="$(find "$dir" -type f -name "*.$ext" -newer "$MARKER" 2>/dev/null | head -n1)"
-    [[ -n "$f" ]] || continue
+  local product="$1" base="$2" ext f dest
+  for ext in AppImage deb; do
+    f="$TARGET_DIR/release/bundle/${ext,,}/${product}_${VERSION}_amd64.$ext"
+    [[ -f "$f" && "$f" -nt "$MARKER" ]] || die "package not produced: $f"
     dest="$OUT/$base.$ext"
-    [[ "$ext" == exe ]] && dest="$OUT/$base-setup.exe"
-    cp -f "$f" "$dest"
+    rm -f "$dest"
+    cp "$f" "$dest"
+    cmp "$f" "$dest" || die "not copied whole: $dest"
     echo "  $dest"
-    found=1
   done
-  (( found )) || die "no package produced in $dir"
 }
 
 server_flavor_args() {
@@ -230,15 +230,15 @@ curate_gstreamer_plugins() {
 # AppImages must not ship libwayland-client: on Mesa 26 hosts it shadows the system
 # library and WebKit aborts with EGL_BAD_PARAMETER (blank window, issue #121). linuxdeploy
 # from @tauri-apps/cli 2.12 leaves it out by itself; this is the safety net, and
-# gate_appimage_libs fails the build if it ever comes back.
+# gate_appimages fails the build if it ever comes back.
 export LINUXDEPLOY_EXCLUDED_LIBRARIES="${LINUXDEPLOY_EXCLUDED_LIBRARIES:+$LINUXDEPLOY_EXCLUDED_LIBRARIES,}libwayland-client.so.0"
 
-gate_appimage_libs() {
+gate_appimages() {
   local img
   for img in "$OUT"/RE-KORD-*-linux-x64.AppImage; do
     [[ -f "$img" ]] || continue
     [[ "$img" -nt "$MARKER" ]] || continue
-    bash "$ROOT/scripts/check-appimage-libs.sh" "$img"
+    bash "$ROOT/scripts/check-appimage.sh" "$img"
   done
 }
 
@@ -247,8 +247,8 @@ linux_client() {
   touch "$MARKER"
   curate_gstreamer_plugins
   tauri build --bundles deb,appimage
-  copy_bundles "$TARGET_DIR/release/bundle" "RE-KORD-Client-$VERSION-linux-x64" AppImage deb
-  gate_appimage_libs
+  copy_bundles "RE-KORD" "RE-KORD-Client-$VERSION-linux-x64"
+  gate_appimages
 }
 
 linux_server() {
@@ -258,8 +258,8 @@ linux_server() {
   mapfile -t flavor < <(server_flavor_args)
   curate_gstreamer_plugins
   tauri build --bundles deb,appimage "${flavor[@]}"
-  copy_bundles "$TARGET_DIR/release/bundle" "RE-KORD-Server-$VERSION-linux-x64" AppImage deb
-  gate_appimage_libs
+  copy_bundles "RE-KORD Server" "RE-KORD-Server-$VERSION-linux-x64"
+  gate_appimages
 
   step "Linux headless hub (tarball + systemd)"
   pnpm build:ui

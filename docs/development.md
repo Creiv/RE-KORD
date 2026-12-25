@@ -216,8 +216,9 @@ How it works:
   driver then misses symbols of the newer system library and WebKit aborts with
   `EGL_BAD_PARAMETER` (issue #121). linuxdeploy from `@tauri-apps/cli` 2.12 excludes it;
   `pack.sh` also sets `LINUXDEPLOY_EXCLUDED_LIBRARIES` and runs
-  `scripts/check-appimage-libs.sh` on every AppImage it produces, which fails the build
-  if the library is back.
+  `scripts/check-appimage.sh` on every AppImage it produces, which fails the build if the
+  library is back, or if what was packaged is not RE-KORD (the tools of linuxdeploy are
+  AppImages in the same folder).
 - **Android** uses the local SDK/NDK, not Docker.
 
 ## Versioning

@@ -225,6 +225,8 @@ migrates. Only scripts written for the RE-KORD 4 API have to change (see *Change
 - **Android packages are signed with the same key whatever the environment of the build.**
   With `XDG_CONFIG_HOME` set, Gradle used another debug key and phones refused the update.
   `pack:android` now stops if the signature is not the one of the published packages.
+- **The packages for Linux are checked for having RE-KORD in them**: the tools that make an
+  AppImage are AppImages too, and one of them could be taken for the package.
 - **The visualizer froze on a track change** (also on a natural track end, or after a few
   skips) until the page was reloaded. The analyser listens to a copy of each deck's audio
   (`captureStream`, since 5.4); Chromium ties the media loaded later to one of the copies
