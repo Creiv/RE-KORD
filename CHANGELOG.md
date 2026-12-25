@@ -7,6 +7,21 @@ one version number covers the hub, the clients and the packages.
 
 ### New
 
+- **RE-KORD LITE for Android**: a second app that plays the music on the phone, with no
+  computer and nothing to connect to. Library, playlists, favourites, karaoke, visualizers,
+  Plectr, statistics and achievements are those of RE-KORD; it installs next to the Client.
+  - One page at the first start: where the music is (the *Music* folder is proposed) and the
+    access to the files. With *Listen only* RE-KORD cannot change or delete anything.
+  - Artists and albums come from the songs' tags, wherever the files are in the folder. New
+    songs are found when the app comes back to the front.
+  - With the access taken back, the memory card out or the folder moved, a notice has the
+    button that fixes it; library, favourites and playlists stay. When many files disappear
+    at once they stay in the library until you confirm that you deleted them.
+  - *Play* from the car or a headset with the app closed plays the files on the phone.
+  - A backup made on a computer can be restored on the phone; if it holds several people,
+    the app asks which is yours.
+  - WMA, AIFF and ALAC songs are listed but cannot be played on the phone, and shuffle leaves
+    them out. Podcasts and radio are off at first (*Settings › Library*).
 - **Android: the music starts from the car even if the phone has closed the app.** A small
   standby player in the media service plays the queue the app left behind (title, cover,
   next, previous, pause, calls and navigation prompts) and gives the track back, at the
@@ -65,7 +80,8 @@ one version number covers the hub, the clients and the packages.
 - **Studio: yt-dlp no longer reads the personal configuration** of the user running the hub,
   which could send downloads to another folder or format. If you set a proxy there, set
   `HTTPS_PROXY` for the hub instead.
-- **The hub's program is about a quarter smaller** (22.1 MB on Linux).
+- **The hub's program is about a quarter smaller** (22.1 MB on Linux), and so is the Android
+  Client.
 - **Docker: `latest` moves only when a release is published**; an image built by hand no
   longer replaces it.
 - **Android: the app keeps its own media log** (the last few hundred lines of what the
@@ -109,9 +125,15 @@ one version number covers the hub, the clients and the packages.
   of at some later restart, and says so. Remote administration also stays as it is on this
   hub: it went off without a word. Settings that cannot be read back are ignored instead of
   emptying the hub's.
-- **A refused restore left the other computer's settings behind**: when the music folder of
-  the backup does not exist on this machine nothing is changed any more. And a restore on
-  a hub that already had the library no longer says "0 tracks".
+- **A backup of another computer was refused, after leaving its settings behind**, when its
+  music folder did not exist on this one. The hub now keeps the folder it has and says which
+  one it is; when both are there, the one that has the songs is used. Favourites, playlists,
+  play counts, moods and library selections find their songs in other folders too, by
+  artist, album, title and length; those of songs that are not here wait for them. A music
+  folder that cannot be written no longer stops a restore half way, and a restore on a hub
+  that already had the library no longer says "0 tracks".
+- **A music folder that can only be read** is now named as the reason when an edit, a cover,
+  lyrics or a deletion cannot be saved, instead of a generic error.
 - **The track editor lost what was being typed** when the lyrics were saved or fetched from
   within it: title, date, genres and moods went back to the old values, and *Save* stored
   those. The same happened to the album editor when a change arrived from the hub.
@@ -215,6 +237,15 @@ one version number covers the hub, the clients and the packages.
 - **With the browser's storage full**, play counts kept growing by themselves and nothing
   synced any more.
 - **The album order *Added*** was forgotten at every restart.
+- **After deleting tracks**, the open album still counted them and *Home › Quick listen* went
+  on offering them. On a phone the question before deleting could open below the edge of the
+  dialog, with its buttons out of sight.
+- **A podcast feed or a lyrics site that did not answer** was taken for the hub being gone, and
+  every list was loaded again.
+- **A scan that failed** no longer ends with *Library synced*, and the *More* menu of a phone
+  held on its side fits the screen.
+- **An album or artist page left open** closes when a scan or another music folder takes it out
+  of the library, instead of showing what is no longer there.
 - **Album pages lead to the right place.** From an album found by search or opened from
   another section, the arrow could lead to the list of all artists or to an artist visited
   earlier. The artist's name now opens that album's artist, and the arrow returns to the
