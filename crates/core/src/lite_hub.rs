@@ -6,14 +6,16 @@
 use crate::access_key::SessionKey;
 use crate::desktop_hub::StartError;
 use crate::edition::Edition;
+use crate::sync::LockRecover;
 use crate::{prepare_hub_state, run_prepared_hub, AppState, HubOptions};
 use serde::Serialize;
 use std::future::Future;
 use std::io;
 use std::net::{Ipv4Addr, SocketAddr, TcpListener};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{mpsc, Arc, Mutex};
 use std::time::Duration;
+use tokio::sync::{oneshot, watch};
 
 /// Written and deleted at every start: what a small settings file and the first
 /// pages of the database need.
@@ -93,6 +95,105 @@ pub fn runtime() -> io::Result<tokio::runtime::Runtime> {
         .thread_keep_alive(Duration::from_secs(5))
         .thread_name("rekord-hub")
         .build()
+}
+
+/// `None`: still starting.
+type Outcome = Option<Result<Address, StartError>>;
+
+/// The one hub of a process. The activity may be destroyed and created again while
+/// the process lives, and its page asks again: it gets the same hub, with the same
+/// address and key.
+pub struct Owner {
+    runtime: tokio::runtime::Runtime,
+    outcome: watch::Sender<Outcome>,
+    running: Mutex<Option<Running>>,
+}
+
+struct Running {
+    stop: oneshot::Sender<()>,
+    stopped: mpsc::Receiver<()>,
+}
+
+impl Owner {
+    pub fn new() -> io::Result<Self> {
+        Ok(Self {
+            runtime: runtime()?,
+            outcome: watch::Sender::new(None),
+            running: Mutex::new(None),
+        })
+    }
+
+    /// The hub's threads, for the rest of the app to use instead of its own.
+    pub fn handle(&self) -> &tokio::runtime::Handle {
+        self.runtime.handle()
+    }
+
+    /// Start the hub, unless there is one already. `folders` is asked for on a
+    /// thread that may wait.
+    pub fn start(
+        self: &Arc<Self>,
+        folders: impl FnOnce() -> Result<Folders, StartError> + Send + 'static,
+    ) {
+        let (stop, stopping) = oneshot::channel::<()>();
+        let (tell, stopped) = mpsc::channel::<()>();
+        {
+            let mut running = self.running.lock_or_recover();
+            if running.is_some() {
+                return;
+            }
+            *running = Some(Running { stop, stopped });
+            self.outcome.send_replace(None);
+        }
+        let owner = self.clone();
+        self.runtime.spawn(async move {
+            if let Err(e) = owner.run(folders, stopping).await {
+                // In this order: whoever hears of the error may start it again.
+                owner.running.lock_or_recover().take();
+                owner.outcome.send_replace(Some(Err(e)));
+            }
+            let _ = tell.send(());
+        });
+    }
+
+    async fn run(
+        &self,
+        folders: impl FnOnce() -> Result<Folders, StartError> + Send + 'static,
+        stopping: oneshot::Receiver<()>,
+    ) -> Result<(), StartError> {
+        let open = move || LiteHub::open(&folders()?, 0);
+        let hub = tokio::task::spawn_blocking(open)
+            .await
+            .map_err(|e| StartError::new(StartError::OTHER, e.to_string()))??;
+        self.outcome.send_replace(Some(Ok(hub.address().clone())));
+        let stop = async {
+            let _ = stopping.await;
+        };
+        hub.run(stop).await
+    }
+
+    /// Where the hub is, once it is there; or why there is none.
+    pub async fn address(&self) -> Result<Address, StartError> {
+        let mut outcome = self.outcome.subscribe();
+        let known = outcome.wait_for(Option::is_some).await;
+        match known.as_deref() {
+            Ok(Some(known)) => known.clone(),
+            _ => Err(StartError::new(StartError::OTHER, "the app is closing")),
+        }
+    }
+
+    /// Whether the last start failed: worth another try.
+    pub fn failed(&self) -> bool {
+        matches!(*self.outcome.borrow(), Some(Err(_)))
+    }
+
+    /// Orderly stop, waiting for `patience` at most.
+    pub fn stop(&self, patience: Duration) {
+        let Some(running) = self.running.lock_or_recover().take() else {
+            return;
+        };
+        let _ = running.stop.send(());
+        let _ = running.stopped.recv_timeout(patience);
+    }
 }
 
 fn options(folders: &Folders, port: u16) -> Result<(HubOptions, Address), StartError> {
@@ -181,6 +282,46 @@ mod tests {
         ] {
             assert_eq!(not_prepared(&error).code, code, "{error:#}");
         }
+    }
+
+    /// Two pages in one process, a start that fails and is tried again, the end.
+    #[test]
+    fn a_process_has_one_hub_and_a_failed_start_can_be_tried_again() {
+        let dir = std::env::temp_dir().join(format!("rk-lite-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let in_the_way = dir.join("data");
+        std::fs::write(&in_the_way, b"x").unwrap();
+        let folders = {
+            let dir = dir.clone();
+            move || {
+                Ok(Folders {
+                    data: dir.join("data"),
+                    cache: dir.join("cache"),
+                })
+            }
+        };
+        let owner = Arc::new(Owner::new().unwrap());
+        let ask = || owner.handle().block_on(owner.address());
+
+        owner.start(folders.clone());
+        assert_eq!(ask().unwrap_err().code, StartError::DATA);
+        assert!(owner.failed());
+
+        std::fs::remove_file(&in_the_way).unwrap();
+        owner.start(folders.clone());
+        let first = ask().unwrap();
+        assert!(!owner.failed());
+        owner.start(folders);
+        let second = ask().unwrap();
+        assert_eq!(first.base, second.base);
+        assert_eq!(first.access_key, second.access_key);
+
+        let port = first.base.trim_start_matches("http://").to_string();
+        assert!(std::net::TcpStream::connect(&port).is_ok());
+        owner.stop(Duration::from_secs(20));
+        assert!(std::net::TcpStream::connect(&port).is_err());
+        owner.stop(Duration::from_secs(20));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
