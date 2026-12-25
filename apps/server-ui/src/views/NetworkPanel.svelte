@@ -144,7 +144,7 @@
       <Banner tone="error"
         >{remote.errorCode && t(`network.remote.errorCode.${remote.errorCode}`) !== `network.remote.errorCode.${remote.errorCode}`
           ? t(`network.remote.errorCode.${remote.errorCode}`)
-          : remote.error}</Banner
+          : remote.error}{remote.errorDetail ? ` (cloudflared: ${remote.errorDetail})` : ""}</Banner
       >
     {/if}
     {#if !remote.cloudflaredAvailable}

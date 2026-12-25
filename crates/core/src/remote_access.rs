@@ -14,9 +14,9 @@ use serde_json::json;
 use std::net::UdpSocket;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::Duration;
-use tokio::io::{AsyncBufReadExt, AsyncRead, BufReader};
+use tokio::io::{AsyncBufRead, AsyncBufReadExt, BufReader};
 use tokio::process::Child;
 use tokio::sync::oneshot;
 use tracing::{info, warn};
@@ -52,6 +52,8 @@ struct RemoteInner {
     error: Option<String>,
     /// Stable code for `error`, translated by the clients.
     error_code: Option<&'static str>,
+    /// What cloudflared itself said about it, in its words.
+    error_detail: Option<String>,
     started_at: Option<String>,
     cloudflared_path: Option<PathBuf>,
     cloudflare_logged_in: bool,
@@ -70,6 +72,7 @@ impl Default for RemoteInner {
             public_url: None,
             error: None,
             error_code: None,
+            error_detail: None,
             started_at: None,
             cloudflared_path: None,
             cloudflare_logged_in: false,
@@ -331,6 +334,7 @@ pub async fn resolve_public_ip() -> Option<String> {
 }
 
 /// Extract trycloudflare URL from cloudflared stdout/stderr (may be split across chunks).
+/// `api.trycloudflare.com` is where it asks for one: printed when that fails.
 pub fn extract_cloudflare_tunnel_url(buffer: &str) -> Option<String> {
     let lower = buffer.to_ascii_lowercase();
     let mut search_from = 0usize;
@@ -341,7 +345,9 @@ pub fn extract_cloudflare_tunnel_url(buffer: &str) -> Option<String> {
             let url = &buffer[start..end];
             let host = &url["https://".len()..];
             if let Some(label) = host.strip_suffix(".trycloudflare.com") {
-                if !label.is_empty() && label.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+                if !label.is_empty()
+                    && !label.eq_ignore_ascii_case("api")
+                    && label.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
                 {
                     return Some(url.to_string());
                 }
@@ -350,6 +356,50 @@ pub fn extract_cloudflare_tunnel_url(buffer: &str) -> Option<String> {
         search_from = end;
     }
     None
+}
+
+/// Longest cloudflared line shown to the user.
+const FAILURE_LINE_MAX: usize = 300;
+
+/// A line of cloudflared's log that says what went wrong, without its timestamp
+/// and level (`2026-01-31T10:00:00Z ERR Failed to …`, `failed to request …`).
+fn failure_line(line: &str) -> Option<String> {
+    let line = line.trim();
+    let text = match line
+        .split_once(" ERR ")
+        .or_else(|| line.split_once(" FTL "))
+    {
+        Some((_, text)) => text.trim(),
+        None if line.to_ascii_lowercase().contains("failed to ") => line,
+        None => return None,
+    };
+    let end = crate::ytdlp::floor_char_boundary(text, FAILURE_LINE_MAX);
+    (!text.is_empty()).then(|| text[..end].to_string())
+}
+
+/// The last [`failure_line`] seen, shared by the readers of the two pipes.
+#[derive(Clone, Default)]
+struct LastFailure(Arc<Mutex<Option<String>>>);
+
+impl LastFailure {
+    fn note(&self, line: &str) {
+        if let Some(text) = failure_line(line) {
+            *self.0.lock().unwrap_or_else(PoisonError::into_inner) = Some(text);
+        }
+    }
+
+    fn take(&self) -> Option<String> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner).take()
+    }
+}
+
+/// Read a pipe of cloudflared to its end, for the sake of [`LastFailure`].
+async fn drain(mut pipe: impl AsyncBufRead + Unpin, failure: LastFailure) {
+    let mut line = Vec::new();
+    while matches!(pipe.read_until(b'\n', &mut line).await, Ok(n) if n > 0) {
+        failure.note(&String::from_utf8_lossy(&line));
+        line.clear();
+    }
 }
 
 fn normalize_url_simple(input: &str) -> Option<String> {
@@ -474,6 +524,7 @@ fn snapshot_json(inner: &RemoteInner, lan_urls: Vec<String>, bind: String) -> se
         "publicUrl": public_url,
         "error": inner.error.clone(),
         "errorCode": inner.error_code,
+        "errorDetail": inner.error_code.and(inner.error_detail.as_ref()),
         "startedAt": inner.started_at.clone(),
         "cloudflaredPath": inner.cloudflared_path.as_ref().map(|p| p.display().to_string()),
         "cloudflareLoggedIn": inner.cloudflare_logged_in,
@@ -505,12 +556,18 @@ fn publish_status(status: &str) {
     crate::events::publish("remoteAccess", serde_json::json!({ "status": status }));
 }
 
-fn mark_error(inner: &mut RemoteInner, code: &'static str, msg: impl Into<String>) {
+fn mark_error(
+    inner: &mut RemoteInner,
+    code: &'static str,
+    msg: impl Into<String>,
+    detail: Option<String>,
+) {
     let msg = msg.into();
     inner.enabled = false;
     inner.status = RemoteStatus::Error;
     publish_status("error");
     inner.public_url = None;
+    inner.error_detail = detail.clone();
     if msg.contains("ENOENT") || msg.contains("No such file") {
         inner.error_code = Some("cloudflared_not_found");
         inner.error = Some(format!(
@@ -519,7 +576,10 @@ fn mark_error(inner: &mut RemoteInner, code: &'static str, msg: impl Into<String
         ));
     } else {
         inner.error_code = Some(code);
-        inner.error = Some(msg);
+        inner.error = Some(match &detail {
+            Some(detail) => format!("{msg}: {detail}"),
+            None => msg,
+        });
     }
 }
 
@@ -577,7 +637,7 @@ fn append_output(buffer: &mut String, line: &str) {
     buffer.push_str(line);
     buffer.push('\n');
     if buffer.len() > OUTPUT_BUFFER_MAX {
-        *buffer = buffer[buffer.len() - OUTPUT_BUFFER_MAX..].to_string();
+        *buffer = crate::ytdlp::tail_bytes(buffer, OUTPUT_BUFFER_MAX).to_string();
     }
 }
 
@@ -619,6 +679,7 @@ fn start_tunnel(port: u16, data_dir: PathBuf, cloudflared: Option<PathBuf>) {
                 "cloudflared not found (expected in {}). Reinstall RE-KORD Server.",
                 expected_cloudflared_install_path()
             ),
+            None,
         );
         return;
     };
@@ -631,6 +692,7 @@ fn start_tunnel(port: u16, data_dir: PathBuf, cloudflared: Option<PathBuf>) {
                 "cloudflared not found (expected in {}). Reinstall RE-KORD Server.",
                 expected_cloudflared_install_path()
             ),
+            None,
         );
         return;
     }
@@ -658,7 +720,7 @@ fn start_tunnel(port: u16, data_dir: PathBuf, cloudflared: Option<PathBuf>) {
     let mut child = match cmd.spawn() {
         Ok(c) => c,
         Err(e) => {
-            mark_error(&mut inner, "tunnel_failed", e.to_string());
+            mark_error(&mut inner, "tunnel_failed", e.to_string(), None);
             return;
         }
     };
@@ -686,6 +748,7 @@ fn start_tunnel(port: u16, data_dir: PathBuf, cloudflared: Option<PathBuf>) {
         let mut stderr_lines = stderr.map(|s| BufReader::new(s).lines());
         let deadline = tokio::time::Instant::now() + Duration::from_millis(TUNNEL_START_TIMEOUT_MS);
         let mut url_found = false;
+        let failure = LastFailure::default();
 
         while !url_found {
             if tokio::time::Instant::now() >= deadline {
@@ -694,7 +757,8 @@ fn start_tunnel(port: u16, data_dir: PathBuf, cloudflared: Option<PathBuf>) {
                     mark_error(
                         &mut inner,
                         "tunnel_start_timeout",
-                        "Tunnel start timed out: cloudflared did not return a public URL.",
+                        "Tunnel start timed out: cloudflared did not return a public URL",
+                        failure.take(),
                     );
                     kill_child(&mut inner);
                 }
@@ -710,6 +774,7 @@ fn start_tunnel(port: u16, data_dir: PathBuf, cloudflared: Option<PathBuf>) {
                         &mut inner,
                         "tunnel_exited_early",
                         "Tunnel exited before it was ready",
+                        failure.take(),
                     );
                     kill_child(&mut inner);
                 }
@@ -726,6 +791,7 @@ fn start_tunnel(port: u16, data_dir: PathBuf, cloudflared: Option<PathBuf>) {
                 }, if !stdout_done => {
                     match res {
                         Ok(Some(line)) => {
+                            failure.note(&line);
                             append_output(&mut buffer, &line);
                             if let Some(url) = extract_cloudflare_tunnel_url(&buffer) {
                                 url_found = apply_found_url(generation, url, &data_dir);
@@ -746,6 +812,7 @@ fn start_tunnel(port: u16, data_dir: PathBuf, cloudflared: Option<PathBuf>) {
                 }, if !stderr_done => {
                     match res {
                         Ok(Some(line)) => {
+                            failure.note(&line);
                             append_output(&mut buffer, &line);
                             if let Some(url) = extract_cloudflare_tunnel_url(&buffer) {
                                 url_found = apply_found_url(generation, url, &data_dir);
@@ -764,18 +831,10 @@ fn start_tunnel(port: u16, data_dir: PathBuf, cloudflared: Option<PathBuf>) {
         // cloudflared logs for as long as it runs. Somebody must keep reading: with the
         // pipe full it blocks on the next line, and the tunnel hangs while the hub still
         // shows it as up. The tasks end with the process (end of file).
-        for lines in [
-            stdout_lines.map(|l| Box::new(l.into_inner()) as Box<dyn AsyncRead + Send + Unpin>),
-            stderr_lines.map(|l| Box::new(l.into_inner()) as Box<dyn AsyncRead + Send + Unpin>),
-        ]
-        .into_iter()
-        .flatten()
-        {
-            tokio::spawn(async move {
-                let mut lines = lines;
-                let _ = tokio::io::copy(&mut lines, &mut tokio::io::sink()).await;
-            });
-        }
+        let readers = [
+            stdout_lines.map(|l| tokio::spawn(drain(l.into_inner(), failure.clone()))),
+            stderr_lines.map(|l| tokio::spawn(drain(l.into_inner(), failure.clone()))),
+        ];
 
         // Wait until stop signal or process exit (never hold MutexGuard across await).
         let child_wait = async {
@@ -798,14 +857,22 @@ fn start_tunnel(port: u16, data_dir: PathBuf, cloudflared: Option<PathBuf>) {
                 let mut child = child;
                 child.wait().await
             };
+            // Its last words may still be in the pipes.
+            let _ = tokio::time::timeout(
+                Duration::from_secs(1),
+                futures::future::join_all(readers.into_iter().flatten()),
+            )
+            .await;
             let mut guard = manager().lock();
             if guard.generation != generation {
                 return;
             }
             if guard.enabled {
                 match status {
-                    Ok(_) => mark_error(&mut guard, "tunnel_exited", "Tunnel exited"),
-                    Err(e) => mark_error(&mut guard, "tunnel_failed", e.to_string()),
+                    Ok(_) => {
+                        mark_error(&mut guard, "tunnel_exited", "Tunnel exited", failure.take())
+                    }
+                    Err(e) => mark_error(&mut guard, "tunnel_failed", e.to_string(), None),
                 }
             } else {
                 guard.status = RemoteStatus::Stopped;
@@ -1081,6 +1148,108 @@ mod tests {
         );
     }
 
+    #[test]
+    fn the_address_that_hands_out_tunnels_is_not_one() {
+        let refused = "failed to request quick Tunnel: Post \"https://api.trycloudflare.com/tunnel\": dial tcp: lookup api.trycloudflare.com: no such host";
+        assert_eq!(extract_cloudflare_tunnel_url(refused), None);
+        let both = format!("{refused}\nINF |  https://made-up-words.trycloudflare.com  |");
+        assert_eq!(
+            extract_cloudflare_tunnel_url(&both).as_deref(),
+            Some("https://made-up-words.trycloudflare.com")
+        );
+    }
+
+    #[test]
+    fn what_went_wrong_is_found_in_the_log() {
+        assert_eq!(
+            failure_line("2026-01-31T10:00:00Z ERR Failed to dial a quic connection error=\"timeout\" connIndex=0\n").as_deref(),
+            Some("Failed to dial a quic connection error=\"timeout\" connIndex=0")
+        );
+        assert_eq!(
+            failure_line("failed to request quick Tunnel: no such host").as_deref(),
+            Some("failed to request quick Tunnel: no such host")
+        );
+        assert_eq!(
+            failure_line("2026-01-31T10:00:00Z INF Registered tunnel connection"),
+            None
+        );
+        let long = format!("x ERR {}", "è".repeat(400));
+        assert_eq!(failure_line(&long).unwrap().len(), FAILURE_LINE_MAX);
+    }
+
+    #[test]
+    fn the_kept_output_is_cut_between_characters() {
+        let mut buffer = "x".to_string();
+        append_output(&mut buffer, &"è".repeat(OUTPUT_BUFFER_MAX));
+        assert!(buffer.len() <= OUTPUT_BUFFER_MAX);
+    }
+
+    /// The tunnel is one per process: the tests that start it take turns.
+    #[cfg(unix)]
+    static ONE_TUNNEL: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+    /// Runs `script` as cloudflared until the hub reports an error; returns the
+    /// public address seen on the way and what the hub answers at the end.
+    #[cfg(unix)]
+    async fn tunnel_until_it_fails(script: &str) -> (Option<String>, serde_json::Value) {
+        use std::os::unix::fs::PermissionsExt;
+        let _turn = ONE_TUNNEL.lock().await;
+        let dir = std::env::temp_dir().join(format!("rk-tunnel-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let fake = dir.join("stand-in");
+        std::fs::write(&fake, format!("#!/bin/sh\n{script}\n")).unwrap();
+        std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        start_tunnel(1, dir.clone(), Some(fake));
+        let since = std::time::Instant::now();
+        let mut announced = None;
+        while manager().lock().status != RemoteStatus::Error
+            && since.elapsed() < Duration::from_secs(8)
+        {
+            let url = manager().lock().public_url.clone();
+            announced = announced.or(url);
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let shown = snapshot_json(&manager().lock(), vec![], String::new());
+        stop_inner();
+        let _ = std::fs::remove_dir_all(&dir);
+        (announced, shown)
+    }
+
+    /// Without a connection cloudflared names the address it could not reach and gives up.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_tunnel_refused_says_why() {
+        let why = "failed to request quick Tunnel: Post \"https://api.trycloudflare.com/tunnel\": dial tcp: no such host";
+        let (announced, shown) = tunnel_until_it_fails(&format!(
+            "echo '2026-01-31T10:00:00Z INF Requesting new quick Tunnel' >&2\necho '{why}' >&2\nsleep 0.5\nexit 1"
+        ))
+        .await;
+        assert_eq!(announced, None);
+        assert_eq!(shown["errorCode"], "tunnel_exited_early");
+        assert_eq!(shown["errorDetail"], why);
+        assert!(shown["error"].as_str().unwrap().ends_with(why), "{shown}");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_tunnel_lost_says_why() {
+        let (announced, shown) = tunnel_until_it_fails(
+            "echo 'INF |  https://made-up-words.trycloudflare.com  |' >&2\nsleep 0.5\n\
+             echo '2026-01-31T10:00:00Z ERR Connection terminated error=\"timeout\"' >&2\nexit 1",
+        )
+        .await;
+        assert_eq!(
+            announced.as_deref(),
+            Some("https://made-up-words.trycloudflare.com")
+        );
+        assert_eq!(shown["errorCode"], "tunnel_exited");
+        assert_eq!(
+            shown["errorDetail"],
+            "Connection terminated error=\"timeout\""
+        );
+    }
+
     /// cloudflared logs for as long as the tunnel is up. If nobody reads, the pipe fills
     /// (64 KiB on Linux), it blocks on its next line and the tunnel hangs: up for the
     /// hub, unreachable from outside. Started with a stand-in, never the real program.
@@ -1088,6 +1257,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn the_tunnel_can_log_for_ever() {
         use std::os::unix::fs::PermissionsExt;
+        let _turn = ONE_TUNNEL.lock().await;
         let dir = std::env::temp_dir().join(format!("rk-tunnel-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let marker = dir.join("logged-it-all");
@@ -1110,7 +1280,7 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
         let logged = marker.exists();
-        kill_child(&mut manager().lock());
+        stop_inner();
         let _ = std::fs::remove_dir_all(&dir);
         assert!(logged, "blocked on its own log: nobody reads the pipe");
     }

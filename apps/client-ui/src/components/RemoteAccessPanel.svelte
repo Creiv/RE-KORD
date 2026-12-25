@@ -51,7 +51,8 @@
   const errText = $derived(
     error ||
       (remote?.error || remote?.errorCode
-        ? translateHubError(remote?.errorCode, remote?.error)
+        ? translateHubError(remote?.errorCode, remote?.error) +
+          (remote?.errorDetail ? ` (cloudflared: ${remote.errorDetail})` : "")
         : ""),
   );
   const cloudflaredOk = $derived(remote?.cloudflaredAvailable !== false);

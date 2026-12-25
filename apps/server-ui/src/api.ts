@@ -556,6 +556,8 @@ export type RemoteAccessState = {
   error: string | null;
   /** Stable code for `error`, translated by the panel. */
   errorCode?: string | null;
+  /** cloudflared's own words about it (hub ≥ 6.0). */
+  errorDetail?: string | null;
   startedAt: string | null;
   cloudflaredPath: string | null;
   cloudflareLoggedIn: boolean;

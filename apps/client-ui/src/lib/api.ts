@@ -1392,6 +1392,8 @@ export type RemoteAccessState = {
   error: string | null;
   /** Stable code for `error` (cloudflared_not_found, tunnel_start_timeout, …). */
   errorCode?: string | null;
+  /** cloudflared's own words about it (hub ≥ 6.0). */
+  errorDetail?: string | null;
   startedAt: string | null;
   cloudflaredPath: string | null;
   cloudflareLoggedIn: boolean;
