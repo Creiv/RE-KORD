@@ -137,9 +137,17 @@ Every desktop download comes in two flavors:
 | **Linux** x64 | `RE-KORD-Server-<v>-linux-x64.AppImage` or `.deb` | `RE-KORD-Client-<v>-linux-x64.AppImage` or `.deb` |
 | **Linux** headless (NAS, home server) | `RE-KORD-Server-<v>-linux-x64-headless.tar.gz` (with systemd service) | any browser |
 | **Windows** 10/11 x64 | `RE-KORD-Server-<v>-windows-x64.zip` (portable folder) | `RE-KORD-Client-<v>-windows-x64.exe` (single portable exe) |
-| **Android** 8+ arm64 | | `RE-KORD-Client-<v>-android-arm64.apk` |
+| **Android** 8+ arm64 | *RE-KORD LITE*, for the music on the phone (below) | `RE-KORD-Client-<v>-android-arm64.apk` |
 | **Docker** amd64/arm64 | `docker compose up` (below) | any browser |
 | **Any device** | | open `http://<hub>:7420` in a browser |
+
+### RE-KORD LITE
+
+`RE-KORD-LITE-<v>-android-arm64.apk` plays the music that is **on the phone**, with no
+computer and nothing to connect to: library, playlists, karaoke, visualizers and Plectr in an
+app of its own, next to the Client. It does not download music and shares nothing with other
+devices; for that, use a hub. See the
+[user guide](docs/user-guide.md#re-kord-lite).
 
 ### Docker
 

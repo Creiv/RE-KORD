@@ -171,8 +171,12 @@ current phone and most tablets and TV boxes).
 3. Start RE-KORD, then type the hub address or scan its QR code (see
    [Quick start](../README.md#quick-start)).
 
-The Android app is a client only. It needs a hub on your network, or a hub reachable
-through the remote-access tunnel.
+This app is a client only. It needs a hub on your network, or a hub reachable through the
+remote-access tunnel.
+
+**No hub, only the music on the phone?** Install `RE-KORD-LITE-<v>-android-arm64.apk` instead,
+the same way. It asks where the music is and for the access to the files, and that is all. The
+two apps can be on the same phone: see the [user guide](user-guide.md#re-kord-lite).
 
 > **Coming from the legacy Android app?** The legacy APK was signed with a different key,
 > so Android refuses to update it. Uninstall the old RE-KORD first, then install the new
