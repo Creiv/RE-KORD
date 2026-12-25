@@ -960,7 +960,7 @@ pub struct Mp3SeekHeaderRow {
 impl Db {
     /// The synthetic Xing frame stored for `rel_path`, if any.
     pub fn mp3_seek_header(&self, rel_path: &str) -> Result<Option<Mp3SeekHeaderRow>> {
-        let conn = self.lock();
+        let conn = self.read();
         Ok(conn
             .query_row(
                 "SELECT size, mtime, insert_at, frame FROM mp3_seek_headers WHERE rel_path = ?1",
@@ -1062,12 +1062,12 @@ impl Db {
     }
 
     pub fn track_id_by_rel(&self, rel: &str) -> Result<Option<i64>> {
-        track_id_by_rel(&self.lock(), rel)
+        track_id_by_rel(&self.read(), rel)
     }
 
     /// `rel_path -> (size, mtime)` for every indexed file, to skip unchanged files.
     pub fn file_states(&self) -> Result<HashMap<String, (i64, i64)>> {
-        let conn = self.lock();
+        let conn = self.read();
         let mut stmt = conn.prepare(
             r#"
             SELECT f.rel_path, f.size, f.mtime
@@ -1126,7 +1126,7 @@ impl Db {
 
     /// Every indexed rel_path.
     pub fn all_track_rel_paths(&self) -> Result<Vec<String>> {
-        let conn = self.lock();
+        let conn = self.read();
         let mut stmt = conn.prepare("SELECT rel_path FROM tracks")?;
         let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
         Ok(rows.flatten().collect())
@@ -1135,7 +1135,7 @@ impl Db {
     /// Indexed rel_paths under `prefix/` (used to protect unreadable folders
     /// from being pruned).
     pub fn track_rel_paths_under(&self, prefix: &str) -> Result<Vec<String>> {
-        let conn = self.lock();
+        let conn = self.read();
         let prefix = prefix.trim_end_matches('/');
         let mut stmt =
             conn.prepare("SELECT rel_path FROM tracks WHERE substr(rel_path, 1, ?2) = ?1")?;

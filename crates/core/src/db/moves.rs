@@ -268,7 +268,7 @@ impl Db {
 
     /// Was `copy` indexed after `original` (by another scan), and lately?
     pub fn is_recent_copy(&self, original: &str, copy: &str) -> Result<bool> {
-        Ok(self.lock().query_row(
+        Ok(self.read().query_row(
             "SELECT EXISTS (
                SELECT 1 FROM tracks o JOIN tracks c ON c.rel_path = ?2
                WHERE o.rel_path = ?1
@@ -281,7 +281,7 @@ impl Db {
 
     /// What [`crate::moves::match_same_song`] compares, for the given paths.
     pub fn song_ids<'a>(&self, rels: impl IntoIterator<Item = &'a str>) -> Result<Vec<SongId>> {
-        let conn = self.lock();
+        let conn = self.read();
         let mut stmt = conn.prepare(
             "SELECT rel_path, title, duration_ms, artist_name, tag_artist, mb_recording_id
              FROM tracks WHERE rel_path = ?1",
