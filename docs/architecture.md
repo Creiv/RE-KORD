@@ -130,13 +130,14 @@ its own page only: `lite_hub.rs` starts it, `edition.rs` says what is different 
 
 ## The shells
 
-`apps/client-shell/src-tauri` builds three products from one crate:
+`apps/client-shell/src-tauri` builds four products from one crate:
 
 | Product | Identifier | Build |
 |---|---|---|
 | RE-KORD (desktop client) | `app.rekord.client` | `pnpm build:client` |
 | RE-KORD Server (client + embedded hub) | `app.rekord.server` | `pnpm build:client:server-flavor` (`--features hub`) |
 | RE-KORD for Android | `app.rekord.client` | `pnpm android:build` / `pnpm pack:android` |
+| RE-KORD LITE (Android, client + hub for the music on the phone) | `app.rekord.lite` | `scripts/android-build.sh --app lite` / `pnpm pack:android:lite` (`--features lite`) |
 
 The desktop shell adds a strict CSP, a single-instance lock, native save dialogs for
 backups and theme exports, and opens external links in the system browser. The Android

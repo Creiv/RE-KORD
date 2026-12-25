@@ -2,7 +2,8 @@
 
 RE-KORD 5 (version 5.0 and later) replaces the **legacy RE-KORD**: the React / Node / Electron /
 Capacitor app, released up to 4.4 and a final version also numbered 5.0. Both carry the
-number 5.0, so this guide says "legacy" for the old app and "RE-KORD 5" for the new one.
+number 5.0, so this guide says "legacy" for the old app and "RE-KORD 5" for the new one,
+up to today's 6.0: nothing here changes with it.
 The legacy source is kept in the repository at the tag `legacy-5.0`.
 
 Your music files are not touched. Your personal data (favorites, playlists, moods, tracks
@@ -23,7 +24,7 @@ Read the whole page once before you start.
 | Hub settings | Inside the app | Admin panel at `http://<hub>:7420/admin` |
 | Web client | Served by the hub | Still served by the hub at `/`; installable as a PWA over HTTPS or on `localhost` |
 | Desktop client | Electron, loaded the UI from the hub | Tauri; **the UI is bundled in the app** and updates with the app |
-| Android | Capacitor APK, debug-signed | Tauri APK, new signing key: **uninstall the old app first** |
+| Android | Capacitor APK | Tauri APK, another signing key: **uninstall the old app first** |
 | Docker | `/config` and `/music`, port 3001 | `/data` and `/music`, port 7420 |
 | Languages | Italian, English | Italian, English, German |
 
@@ -190,8 +191,8 @@ Updates are published on [GitHub Releases](https://github.com/Creiv/RE-KORD/rele
 
 ### Android
 
-The legacy APK was signed with a debug key and the new one with the release key. Android
-refuses to update an app across signing keys (`INSTALL_FAILED_UPDATE_INCOMPATIBLE`, or just
+The legacy APK and the new one are signed with different keys. Android refuses to update an
+app across signing keys (`INSTALL_FAILED_UPDATE_INCOMPATIBLE`, or just
 "App not installed").
 
 1. **Uninstall the legacy RE-KORD** from the launcher (or `adb uninstall app.rekord.client`).

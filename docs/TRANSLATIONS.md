@@ -19,7 +19,7 @@ conventions (below). Thank you, knoellix!
 
 | Surface | Tables | Loader |
 | --- | --- | --- |
-| Client (`apps/client-ui`) | `src/locales/{it,en,de}.json` (base) plus `src/locales/<area>/{it,en,de}.json` (fragments: `core`, `ui`, `plectr`, `nebula`, `cast`, `platform`, `studio`, `hub`, `i18n-sweep`, …) | `src/lib/i18n.svelte.ts` |
+| Client (`apps/client-ui`) | `src/locales/{it,en,de}.json` (base) plus `src/locales/<area>/{it,en,de}.json` (fragments: `core`, `ui`, `plectr`, `nebula`, `cast`, `platform`, `studio`, `hub`, `i18n-sweep`, …; `lite`, whose keys replace those of the other tables in RE-KORD LITE) | `src/lib/i18n.svelte.ts` |
 | Hub panel (`apps/server-ui`) | `src/locales/{it,en,de}.json` | `src/lib/i18n.svelte.ts`, locale helpers in `src/lib/locale.ts` |
 | Android notification (`apps/client-shell/src-tauri/gen/android/…/res`) | `values/strings.xml` (English), `values-it/`, `values-de/` | Android picks the system language |
 
