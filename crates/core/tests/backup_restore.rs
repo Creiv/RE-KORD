@@ -13,6 +13,7 @@ use rekord_core::backup::{
 };
 use rekord_core::jobs::JobStatus;
 use rekord_core::podcasts::store::{self, NewSource, SourceKind};
+use rekord_core::user_state;
 use serde_json::json;
 use std::io::{Cursor, Read, Write};
 use std::path::Path;
@@ -114,6 +115,24 @@ async fn what_was_removed_does_not_come_back_after_a_restore() {
         .unwrap();
     assert_eq!(default.status, LegacyAccountStatus::Unchanged);
     assert_eq!(favorites(&new), [ONE]);
+}
+
+/// A background removed since is not in the backup: the old file next to the
+/// music does not take its place.
+#[tokio::test]
+async fn a_removed_background_does_not_come_back_after_a_restore() {
+    let old = legacy_library("bk-background");
+    let legacy = old.root.join(".kord/default_info/theme-bg.jpg");
+    std::fs::write(&legacy, b"\xff\xd8\xff old").unwrap();
+    old.state.run_scan_blocking().await.unwrap();
+    assert!(user_state::find_theme_bg_path(&old.data, "default").is_some());
+    assert!(user_state::delete_theme_bg(&old.data, "default"));
+    let (zip, _) = build_backup_zip(&old.state).unwrap();
+
+    let new = Hub::new("bk-background-new");
+    restore_backup_zip(&new.state, zip).await.unwrap();
+    new.state.run_scan_blocking().await.unwrap();
+    assert_eq!(user_state::find_theme_bg_path(&new.data, "default"), None);
 }
 
 fn add_source(hub: &Hub, url: &str, name: &str, count: u32) {
