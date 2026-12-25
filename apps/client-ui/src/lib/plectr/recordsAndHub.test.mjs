@@ -62,6 +62,7 @@ class Hub extends FakeHub {
     const from = new Set(a.tracks.map((t) => t.rel_path));
     a.tracks = a.tracks.map((t) => ({ ...t, rel_path: moves[t.rel_path] ?? t.rel_path }));
     const now = new Set(a.tracks.map((t) => t.rel_path));
+    for (const [old, path] of Object.entries(this.log)) this.log[old] = moves[path] ?? path;
     Object.assign(this.log, moves);
     this.delta = {
       revision: `r${Date.now()}`, full: false,
@@ -301,9 +302,85 @@ scenarios["a run saved under the old name during the scan is moved, once the hub
   assert.deepEqual(shown(), { "B/New.mp3": 500 });
   assert.equal(hub.scores()[p(1)], 500, "not yet");
   hub.scanning = false;
-  await settle();
+  // Nothing in the catalog changes any more: it looks again by itself.
+  await tick(15_000);
   assert.deepEqual(hub.scores(), { "B/New.mp3": 500 });
   assert.deepEqual(scores(stored()), { "B/New.mp3": 500 });
+};
+
+scenarios["a name learnt is asked again once the files have moved on"] = async () => {
+  const hub = newHub();
+  leftBy("6.0");
+  const { settle, shown } = await app();
+  // Another device, away until now, sends what it has.
+  const late = (map) => {
+    const { plectr } = hub.state().settings;
+    const more = records(map);
+    hub.write("default", {
+      settings: {
+        plectr: {
+          ...plectr,
+          bests: { ...plectr.bests, ...more.bests },
+          byDifficulty: { ...plectr.byDifficulty, ...more.byDifficulty },
+        },
+      },
+    });
+  };
+  hub.rename({ [p(2)]: p(7) });
+  await tick(4000);
+  late({ [p(2)]: [950, 9] });
+  await tick(1000);
+  await settle();
+  assert.deepEqual(hub.scores(), { [p(1)]: 100, [p(7)]: 950 });
+  hub.rename({ [p(7)]: p(1), [p(1)]: p(7) });
+  await tick(4000);
+  late({ [p(2)]: [600, 9] });
+  await tick(1000);
+  await settle();
+  assert.deepEqual(hub.scores(), { [p(1)]: 950, [p(7)]: 100 }, "not to the song that is there now");
+  assert.deepEqual(shown(), hub.scores());
+};
+
+scenarios["a run on a file that took a name left by another is its own"] = async () => {
+  const hub = newHub({ n: 5 });
+  leftBy("6.0");
+  hub.down = true;
+  const { session, plectrRecords, settle, shown } = await app();
+  const back = async () => {
+    hub.down = false;
+    await tick(20_000);
+    await session.refreshAll();
+    await tick(5000);
+    await settle();
+  };
+  plectrRecords.recordRun(p(4), run(200), "easy");
+  hub.rename({ [p(4)]: p(7) });
+  await back();
+  assert.deepEqual(hub.scores(), { [p(1)]: 100, [p(2)]: 900, [p(7)]: 200 });
+  plectrRecords.resetRecords();
+  await tick(3000);
+  hub.rename({ [p(5)]: p(4) });
+  await tick(4000);
+  await settle();
+  hub.down = true;
+  plectrRecords.recordRun(p(4), run(300), "easy");
+  assert.deepEqual(shown(), { [p(4)]: 300 });
+  await back();
+  assert.deepEqual(hub.scores(), { [p(4)]: 300 });
+};
+
+scenarios["names swapped in the last seconds of a run: it goes to the song that was played"] = async () => {
+  const hub = newHub({ n: 3, plectr: records({}) });
+  leftBy("6.0", records({}));
+  const { session, plectrRecords } = await app();
+  const [song, , other] = session.catalogTracks;
+  hub.rename(SWAP);
+  await tick(4000);
+  plectrRecords.recordRun(p(1), run(400), "easy", { song });
+  // An id given out again after its track was deleted is no proof.
+  plectrRecords.recordRun(p(3), run(70), "easy", { song: { ...other, id: 2, title: "Gone", duration_ms: 9000 } });
+  await tick(3000);
+  assert.deepEqual(hub.scores(), { [p(2)]: 400, [p(3)]: 70 });
 };
 
 scenarios["records reset here with the hub away: the hub's go, a run after it stays"] = async () => {

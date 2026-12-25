@@ -49,6 +49,8 @@ import type { DifficultyId, GameResult } from "./types";
 export const PLECTR_SETTING_KEY = "plectr";
 const LOCAL_PREFIX = "rekord.next.plectr.";
 const META_PREFIX = "rekord.next.plectr.meta.";
+/** First wait for a scan of the hub to end; each one after it is twice as long. */
+const FOLLOW_RETRY_MS = 15_000;
 
 type SyncedSettingsApi = {
   syncedSetting: (key: string) => unknown;
@@ -210,11 +212,13 @@ class PlectrPersistence {
 
   /* ── Reading ── */
 
-  /** Moves of files the hub told of; they are of this hub and account only. */
+  /** Moves of files the hub told of; they are of this hub, account and catalog only. */
   private get moves(): RecordMoves {
     const scope = accountKey();
     if (this.known?.scope !== scope) this.known = { scope, moves: new RecordMoves(askMoves) };
-    return this.known.moves;
+    const { moves } = this.known;
+    if (moves.startOver(session.catalogTracks)) this.cache = null;
+    return moves;
   }
 
   /** Current records for the active account (reactive). */
@@ -222,9 +226,10 @@ class PlectrPersistence {
     const rev = this.revision;
     const account = accountKey();
     const syncedRaw = readSyncedRaw();
+    const moves = this.moves;
     const c = this.cache;
     if (c && c.rev === rev && c.account === account && c.synced === syncedRaw) return c.store;
-    const store = movePlectrRecords(this.mirrorOf(account).store, this.moves.all);
+    const store = movePlectrRecords(this.mirrorOf(account).store, moves.all);
     this.cache = { rev, account, synced: syncedRaw, store };
     return store;
   }
@@ -313,12 +318,13 @@ class PlectrPersistence {
    * whether the file was renamed or moved, and then they show under the new
    * path. To be called when the catalog changes.
    */
-  async followMovedFiles(): Promise<void> {
-    const store = this.store;
-    if (!countPlectrTracksPlayed(store.bests) && !Object.keys(store.byDifficulty).length) return;
+  async followMovedFiles(retryMs = FOLLOW_RETRY_MS): Promise<void> {
+    clearTimeout(this.lookAgain);
     const moves = this.moves;
     const account = accountKey();
     const tracks = session.catalogTracks;
+    const store = this.store;
+    if (!countPlectrTracksPlayed(store.bests) && !Object.keys(store.byDifficulty).length) return;
     const catalog = new Set(tracks.map((track) => track.rel_path));
     const hasTrack = (relPath: string) => catalog.has(relPath);
     const before = moves.all.size;
@@ -338,9 +344,16 @@ class PlectrPersistence {
       // put back by a client before 6.0.
       await session.pullUserState();
       if (this.moves !== moves || !behind()) return;
-      if ((await api.stats()).scanning || this.moves !== moves) return;
+      const { scanning } = await api.stats();
+      if (this.moves !== moves) return;
       // Changed again meanwhile: an old name may be in use by now. Called for that too.
       if (session.catalogTracks !== tracks) return;
+      if (scanning) {
+        // It may change nothing more, and then nobody would call.
+        clearTimeout(this.lookAgain);
+        this.lookAgain = setTimeout(() => void this.followMovedFiles(retryMs * 2), retryMs);
+        return;
+      }
     } catch {
       // Hub away: at the next change.
       return;
