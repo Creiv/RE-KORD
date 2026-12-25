@@ -21,6 +21,11 @@ pub const COVER_BASENAMES: &[&str] = &[
     "Folder.jpg",
 ];
 
+/// A name the folder's cover is looked for under.
+pub fn is_cover_name(name: &str) -> bool {
+    COVER_BASENAMES.iter().any(|c| c.eq_ignore_ascii_case(name))
+}
+
 pub fn find_cover_in_dir(dir: &FsPath) -> Option<PathBuf> {
     for name in COVER_BASENAMES {
         let candidate = dir.join(name);

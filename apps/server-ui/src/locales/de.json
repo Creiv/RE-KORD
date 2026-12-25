@@ -109,6 +109,7 @@
   "library.watch.off": "aus",
   "library.watch.starting": "startet",
   "library.watch.waitingRoot": "wartet auf den Ordner",
+  "library.watch.rootMissing": "Der Musikordner wurde nicht gefunden (Laufwerk getrennt oder Ordner umbenannt). Die Bibliothek bleibt, wie sie ist; sobald der Ordner wieder da ist, prüft ihn der Hub und macht von selbst weiter.",
   "library.watch.events": "Erkannte Änderungen",
   "library.watch.lastEvent": "Letzte Änderung",
   "library.watch.lastScan": "Letzte Aktualisierung",

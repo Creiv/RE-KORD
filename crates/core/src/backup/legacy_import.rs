@@ -382,19 +382,23 @@ pub(super) fn curated_track_from_sidecar(
 /// Only fields nobody curated yet are written, so this is cheap and safe
 /// after every scan, and never undoes a Studio edit or the legacy import.
 pub fn import_sidecar_metadata(db: &Db, music_root: &Path) -> Result<(u32, u32)> {
-    if !music_root.is_dir() {
-        return Ok((0, 0));
-    }
+    import_sidecars_in(db, music_root, &[music_root.to_path_buf()])
+}
+
+/// Same, reading only the sidecars inside `folders` of the library.
+pub fn import_sidecars_in(db: &Db, music_root: &Path, folders: &[PathBuf]) -> Result<(u32, u32)> {
     let mut albums: Vec<(String, CuratedAlbumMeta)> = Vec::new();
     let mut tracks: Vec<(String, CuratedTrackMeta)> = Vec::new();
-    for entry in WalkDir::new(music_root)
-        .into_iter()
-        .filter_entry(|e| {
-            !matches!(
-                e.file_name().to_str(),
-                Some(".kord" | ".rekord" | ".wpp" | "node_modules" | ".git")
-            )
-        })
+    let wanted = |e: &walkdir::DirEntry| {
+        !matches!(
+            e.file_name().to_str(),
+            Some(".kord" | ".rekord" | ".wpp" | "node_modules" | ".git")
+        )
+    };
+    for entry in folders
+        .iter()
+        .filter(|dir| dir.is_dir())
+        .flat_map(|dir| WalkDir::new(dir).into_iter().filter_entry(wanted))
         .filter_map(|e| e.ok())
         .filter(|e| e.file_type().is_file())
     {

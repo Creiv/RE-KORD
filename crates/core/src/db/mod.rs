@@ -6,6 +6,7 @@
 //! - `user_data`: favorites and playlists
 //! - `curated`: curated (sidecar / legacy / Studio) metadata writes
 //! - `genres`: genre tokens and canonical labels
+//! - `keys`: light rows for the per-account selection
 //! - `quality`: the library quality checks (dashboard alerts)
 //! - `text`: display titles, dates, genre parsing, search folding
 //! - this file: connection, read queries, studio metadata writes
@@ -14,16 +15,19 @@ mod catalog;
 mod curated;
 mod embedded;
 mod genres;
+mod keys;
 mod migrations;
 mod moves;
 pub mod quality;
 pub mod text;
 mod user_data;
 
+pub(crate) use catalog::cover_version_of;
 pub use catalog::{CatalogBatch, Mp3SeekHeaderRow, PruneOutcome, TrackRow};
 pub use curated::{CuratedAlbumMeta, CuratedTrackMeta, CuratedWrite};
 pub use embedded::{PendingCoverAlbum, PendingTrack};
 pub use genres::{count_genres, GenreCount};
+pub use keys::{AlbumKey, TrackKey};
 
 pub use migrations::SCHEMA_VERSION;
 pub use moves::TrackMove;
@@ -704,6 +708,11 @@ impl Db {
     }
 
     /// Bump and return the library index epoch (after a scan).
+    pub fn index_epoch(&self) -> Result<u64> {
+        let epoch = self.get_meta("index_epoch")?;
+        Ok(epoch.and_then(|v| v.parse().ok()).unwrap_or(0))
+    }
+
     pub fn bump_index_epoch(&self) -> Result<u64> {
         let conn = self.lock();
         let cur: u64 = conn
@@ -832,11 +841,16 @@ impl Db {
         Ok(rows.filter_map(|r| r.ok()).collect())
     }
 
-    /// Library order (artist, album, track number, title), for the API.
+    /// Library order: artist, album, disc, track number, title. The id keeps
+    /// equal tracks in the same place from one page to the next.
+    const LIBRARY_ORDER: &'static str =
+        "t.artist_name COLLATE NOCASE, t.album_name COLLATE NOCASE, \
+         t.disc_number, t.track_number, t.title COLLATE NOCASE, t.id";
+
+    /// In library order, for the API.
     pub fn list_library_tracks(&self, limit: i64, offset: i64) -> Result<Vec<LibraryTrack>> {
         self.query_library_tracks(
-            "ORDER BY t.artist_name COLLATE NOCASE, t.album_name COLLATE NOCASE, \
-             t.disc_number, t.track_number, t.title COLLATE NOCASE LIMIT ?1 OFFSET ?2",
+            &format!("ORDER BY {} LIMIT ?1 OFFSET ?2", Self::LIBRARY_ORDER),
             params![limit, offset],
         )
     }

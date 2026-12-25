@@ -283,6 +283,8 @@ pub(super) async fn upload_restore(
     .unwrap_or_else(|e| Err(anyhow::anyhow!(e.to_string())));
     match restored {
         Ok(report) => {
+            // The backup can have brought another music folder.
+            crate::watcher::start(&state);
             job.finish_coded(
                 "restore.done",
                 json!({

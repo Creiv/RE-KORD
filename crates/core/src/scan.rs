@@ -11,6 +11,10 @@ use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 use tracing::{info, warn};
 
+mod check;
+
+pub use check::finds_changes;
+
 const LOOSE_ALBUM: &str = LOOSE_ALBUM_FOLDER;
 /// Guard against pathological trees / symlink loops while collecting album files.
 const MAX_ALBUM_DEPTH: usize = 6;
@@ -189,7 +193,15 @@ pub fn scan_library_opts(db: &Db, music_root: &Path, opts: ScanOptions) -> Resul
 
     let scanned_files = stats.scanned;
     let trigger = opts.trigger;
+    // Another music folder was chosen: tracks that are not in it are expected
+    // to go, whatever their share. An empty one still keeps everything.
+    let root_changed = db
+        .get_meta("music_root")?
+        .is_some_and(|old| !old.is_empty() && Path::new(&old) != root);
     let outcome = db.prune_tracks_outside_guarded(&seen, |indexed, missing| {
+        if root_changed && scanned_files > 0 {
+            return Ok(());
+        }
         prune_guard(mode, trigger, scanned_files, indexed, missing)
     })?;
     let removed_tracks = outcome.removed;
@@ -222,7 +234,9 @@ pub fn scan_library_opts(db: &Db, music_root: &Path, opts: ScanOptions) -> Resul
 
     let now = chrono::Utc::now().to_rfc3339();
     db.set_meta("last_scan_at", &now)?;
-    db.set_meta("music_root", &root.to_string_lossy())?;
+    if !(root_changed && outcome.skipped.is_some()) {
+        db.set_meta("music_root", &root.to_string_lossy())?;
+    }
     db.set_meta("schema_scan", "folder-first-v4")?;
     db.set_meta("last_scan_mode", mode.as_str())?;
     let index_epoch = db.bump_index_epoch()?;
@@ -265,101 +279,149 @@ pub fn scan_library_opts(db: &Db, music_root: &Path, opts: ScanOptions) -> Resul
     })
 }
 
-/// Re-index one folder of the library (`artist` or `artist/album[/…]`), e.g.
-/// right after a download into it. Only tracks under that folder can be
-/// pruned; the rest of the catalog is untouched.
+/// Re-index one folder, see [`scan_folders`].
 pub fn scan_subtree(
     db: &Db,
     music_root: &Path,
     rel_dir: &str,
     embedded: &EmbeddedOptions,
 ) -> Result<ScanReport> {
-    let rel_dir = rel_dir.replace('\\', "/");
-    let rel_dir = rel_dir.trim_matches('/');
-    let parts: Vec<&str> = rel_dir.split('/').filter(|p| !p.is_empty()).collect();
-    if parts.is_empty() || parts.iter().any(|p| *p == ".." || *p == ".") {
-        bail!("invalid folder: {rel_dir}");
+    scan_folders(db, music_root, &[rel_dir.to_string()], embedded)
+}
+
+/// The folders a folder scan is responsible for: `artist` or `artist/album`,
+/// none inside another.
+fn folder_prefixes(rel_dirs: &[String]) -> Result<Vec<String>> {
+    let mut out: Vec<String> = Vec::new();
+    for rel_dir in rel_dirs {
+        let rel_dir = rel_dir.replace('\\', "/");
+        let parts: Vec<&str> = rel_dir.split('/').filter(|p| !p.is_empty()).collect();
+        if parts.is_empty() || parts.iter().any(|p| *p == ".." || *p == ".") {
+            bail!("invalid folder: {rel_dir}");
+        }
+        out.push(match parts[..] {
+            // A folder with this name shares its paths with the artist's loose
+            // tracks: only the whole artist tells them apart.
+            [artist, album, ..] if album != LOOSE_ALBUM => format!("{artist}/{album}"),
+            [artist, ..] => artist.to_string(),
+            [] => continue,
+        });
     }
+    // A parent comes right before what is inside it, once `/` sorts first.
+    out.sort_by_key(|p| p.replace('/', "\0"));
+    out.dedup_by(|b, a| is_under(b, a));
+    Ok(out)
+}
+
+/// `rel` is `prefix` or lies inside it.
+fn is_under(rel: &str, prefix: &str) -> bool {
+    rel.strip_prefix(prefix)
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+}
+
+/// Re-index some folders of the library (`artist` or `artist/album[/…]`): the
+/// one of a download, or where the watcher saw something change. The rest of
+/// the catalog is untouched.
+///
+/// Nothing is dropped here: a file that is gone from these folders may be in
+/// one that was not looked at. `missing_tracks` tells how many there are, and
+/// a scan of the whole library decides (see [`crate::moves`]).
+pub fn scan_folders(
+    db: &Db,
+    music_root: &Path,
+    rel_dirs: &[String],
+    embedded: &EmbeddedOptions,
+) -> Result<ScanReport> {
+    let prefixes = folder_prefixes(rel_dirs)?;
     let root = music_root
         .canonicalize()
         .with_context(|| format!("canonicalize {}", music_root.display()))?;
     let layout = layout::load_layout(&root);
     let mut collected = Collected::default();
-    let artist = parts[0];
-    // The prefix whose tracks this scan is responsible for.
-    let prefix = if parts.len() == 1 {
-        artist.to_string()
-    } else {
-        format!("{artist}/{}", parts[1])
-    };
-    let dir = root.join(&prefix);
-    if dir.is_dir() {
-        if parts.len() == 1 {
-            collect_artist_dir(&dir, artist, &layout, &mut collected);
-        } else {
-            collect_album_dir(&dir, artist, parts[1], &layout, &mut collected);
+    // Tracks of the catalog whose file is (or was) in these folders. Files in
+    // the root also have a path under their artist: those are not here.
+    let mut indexed: Vec<String> = Vec::new();
+    let mut elsewhere: HashSet<String> = HashSet::new();
+    for prefix in &prefixes {
+        let dir = root.join(prefix);
+        for (rel, file) in db.track_files_under(prefix)? {
+            if file.starts_with(&dir) {
+                indexed.push(rel);
+            } else {
+                elsewhere.insert(rel);
+            }
+        }
+        if !dir.is_dir() {
+            continue;
+        }
+        match prefix.split_once('/') {
+            None => collect_artist_dir(&dir, prefix, &layout, &mut collected),
+            Some((artist, album)) => {
+                collect_album_dir(&dir, artist, album, &layout, &mut collected)
+            }
         }
     }
-    let mut known_files = db.file_states()?;
-    let legacy_art = legacy_artwork_map(&root);
     let mut stats = Stats::default();
-    let mut seen: HashSet<String> = HashSet::new();
-    let mut moves = Moves::find(&collected, &known_files, Some((&prefix, db)));
-    moves.follow_same_files(db, &mut known_files)?;
-    moves.follow_copies(db, &collected, &mut known_files)?;
-    for group in &collected.groups {
-        if let Err(err) = index_group(
-            db,
-            group,
-            &known_files,
-            false,
-            &legacy_art,
-            embedded,
-            &mut seen,
-            &mut stats,
-        ) {
-            stats.errors += 1;
-            warn!(album = %group.folder_key, error = %err, "album index failed");
-        }
-    }
-    moves.follow_same_songs(db, &collected, &legacy_art, embedded, &mut stats)?;
-    for p in &collected.unreadable {
-        seen.insert(p.clone());
-        for rel in db.track_rel_paths_under(p)? {
-            seen.insert(rel);
-        }
-    }
-    // Everything indexed outside the folder counts as seen.
-    let mut keep: HashSet<String> = db.all_track_rel_paths()?.into_iter().collect();
-    let under: HashSet<String> = db.track_rel_paths_under(&prefix)?.into_iter().collect();
-    keep.retain(|rel| !under.contains(rel));
-    let missing = under.iter().filter(|r| !seen.contains(*r)).count() as u64;
-    keep.extend(seen);
-    let outcome = db.prune_tracks_outside_guarded(&keep, |indexed, _| {
-        prune_guard(
-            ScanMode::Incremental,
-            ScanTrigger::Automatic,
-            stats.scanned.max(1),
-            indexed,
-            missing,
-        )
-    })?;
+    let mut moved_tracks = 0;
+    let mut missing = 0;
     let (mut removed_albums, mut removed_artists) = (0, 0);
-    if outcome.skipped.is_none() {
+    let nothing = collected.groups.is_empty() && indexed.is_empty();
+    let index_epoch = if nothing {
+        // A file no scan cares about, a folder without music.
+        db.index_epoch()?
+    } else {
+        let mut known_files = db.file_states()?;
+        for group in &collected.groups {
+            for (_, rel) in &group.files {
+                elsewhere.remove(rel);
+            }
+        }
+        known_files.retain(|rel, _| !elsewhere.contains(rel));
+        let legacy_art = legacy_artwork_map(&root);
+        let mut seen: HashSet<String> = HashSet::new();
+        let mut moves = Moves::find(&collected, &known_files, Some((&prefixes, db)));
+        moves.follow_same_files(db, &mut known_files)?;
+        moves.follow_copies(db, &collected, &mut known_files)?;
+        for group in &collected.groups {
+            if let Err(err) = index_group(
+                db,
+                group,
+                &known_files,
+                false,
+                &legacy_art,
+                embedded,
+                &mut seen,
+                &mut stats,
+            ) {
+                stats.errors += 1;
+                warn!(album = %group.folder_key, error = %err, "album index failed");
+            }
+        }
+        moves.follow_same_songs(db, &collected, &legacy_art, embedded, &mut stats)?;
+        moved_tracks = moves.moved;
+        for rel in &indexed {
+            if !seen.contains(rel)
+                && !collected.unreadable.iter().any(|p| is_under(rel, p))
+                && db.track_id_by_rel(rel)?.is_some()
+            {
+                missing += 1;
+            }
+        }
         removed_albums = db.prune_empty_albums()?;
         removed_artists = db.prune_empty_artists()?;
-    }
-    db.rebuild_fts()?;
-    db.refresh_counts()?;
-    db.rebuild_genres()?;
-    let index_epoch = db.bump_index_epoch()?;
-    crate::events::publish("library", serde_json::json!({ "indexEpoch": index_epoch }));
+        db.rebuild_fts()?;
+        db.refresh_counts()?;
+        db.rebuild_genres()?;
+        let epoch = db.bump_index_epoch()?;
+        crate::events::publish("library", serde_json::json!({ "indexEpoch": epoch }));
+        epoch
+    };
     info!(
-        folder = %prefix,
+        folders = ?prefixes,
         scanned_files = stats.scanned,
         indexed_tracks = stats.indexed,
-        removed_tracks = outcome.removed,
-        moved_tracks = moves.moved,
+        moved_tracks,
+        missing,
         index_epoch,
         "folder rescan complete"
     );
@@ -369,14 +431,14 @@ pub fn scan_subtree(
         unchanged: stats.unchanged,
         skipped: stats.skipped,
         errors: stats.errors,
-        removed_tracks: outcome.removed,
+        removed_tracks: 0,
         removed_albums,
         removed_artists,
-        moved_tracks: moves.moved,
+        moved_tracks,
         mode: "folder".to_string(),
         music_root: root.to_string_lossy().into_owned(),
         missing_tracks: missing,
-        prune_skipped: outcome.skipped,
+        prune_skipped: None,
         unreadable_dirs: collected.unreadable,
         index_epoch,
     })
@@ -411,12 +473,12 @@ struct Moves<'a> {
 }
 
 impl<'a> Moves<'a> {
-    /// `folder`: only this prefix was listed. What is missing elsewhere is
-    /// then looked up file by file, and only for likely matches.
+    /// `folders`: only these prefixes were listed. What is missing elsewhere
+    /// is then looked up file by file, and only for likely matches.
     fn find(
         collected: &'a Collected,
         known: &HashMap<String, (i64, i64)>,
-        folder: Option<(&str, &Db)>,
+        folders: Option<(&[String], &Db)>,
     ) -> Self {
         let mut out = Self {
             gone: Vec::new(),
@@ -431,18 +493,17 @@ impl<'a> Moves<'a> {
             .iter()
             .flat_map(|g| g.files.iter().map(|(_, rel)| rel.as_str()))
             .collect();
-        let under = |rel: &str, prefix: &str| {
-            rel.strip_prefix(prefix)
-                .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+        let listed = |rel: &str| {
+            folders.is_none_or(|(prefixes, _)| prefixes.iter().any(|p| is_under(rel, p)))
         };
         let mut gone: Vec<(String, i64, i64)> = known
             .iter()
             .filter(|(rel, _)| !on_disk.contains(rel.as_str()))
-            .filter(|(rel, _)| folder.is_none_or(|(prefix, _)| under(rel, prefix)))
-            .filter(|(rel, _)| !collected.unreadable.iter().any(|p| under(rel, p)))
+            .filter(|(rel, _)| listed(rel))
+            .filter(|(rel, _)| !collected.unreadable.iter().any(|p| is_under(rel, p)))
             .map(|(rel, (size, mtime))| (rel.clone(), *size, *mtime))
             .collect();
-        if gone.is_empty() && folder.is_none() {
+        if gone.is_empty() && folders.is_none() {
             return out;
         }
         for group in &collected.groups {
@@ -463,11 +524,11 @@ impl<'a> Moves<'a> {
                 });
             }
         }
-        if let Some((prefix, db)) = folder {
+        if let Some((_, db)) = folders {
             let sizes: HashSet<i64> = out.new.iter().map(|f| f.size).collect();
             let elsewhere = known
                 .iter()
-                .filter(|(rel, (size, _))| sizes.contains(size) && !under(rel, prefix))
+                .filter(|(rel, (size, _))| sizes.contains(size) && !listed(rel))
                 .filter(|(rel, _)| {
                     matches!(db.track_file_path_by_rel(rel), Ok(Some(p))
                         if matches!(p.try_exists(), Ok(false)))
@@ -1232,7 +1293,14 @@ fn index_group(
                 // Unchanged on disk: keep DB row (and any Studio edits) untouched,
                 // just make sure it points at the current album/artist rows.
                 FileWork::Relink => {
-                    batch.relink_track(rel, album_id, artist_id, &group.artist, &album_name)?;
+                    batch.relink_track(
+                        rel,
+                        path,
+                        album_id,
+                        artist_id,
+                        &group.artist,
+                        &album_name,
+                    )?;
                     unchanged += 1;
                 }
                 FileWork::Index { meta, size, mtime } => {

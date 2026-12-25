@@ -47,7 +47,7 @@
               : t("status.watcherActive")
             : !diag.watcher.enabled
               ? t("status.watcherOff")
-              : diag.musicRoot
+              : diag.musicRoot && !diag.watcher.rootMissing
                 ? t("status.watcherStarting")
                 : t("status.watcherWaiting")}
         </span>

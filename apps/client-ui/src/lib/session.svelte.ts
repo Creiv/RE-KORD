@@ -1500,6 +1500,8 @@ class ClientSession {
       USER_STATE_POLL_MS,
     );
     let deltaTimer: ReturnType<typeof setTimeout> | null = null;
+    /** Among the pending events there is an edit of this account's selection. */
+    let selectionEdited = false;
     const offEvents = hubEvents.on((kind, data) => {
       if (kind === "userState") {
         const account = getSelectedAccountId() || "default";
@@ -1508,12 +1510,23 @@ class ClientSession {
         if (stored?.revision != null && data.revision === stored.revision) return;
         this.pullIfStale(0);
       } else if (kind === "library") {
+        // An account edited what its library shows: only its own clients care.
+        if (data.accountId != null) {
+          if (data.accountId !== (getSelectedAccountId() || "default")) return;
+          selectionEdited = true;
+        }
         // A scan finished (or the stream lagged): apply the catalog delta once
         // things settle, not for every one of a burst.
         if (deltaTimer != null) clearTimeout(deltaTimer);
         deltaTimer = setTimeout(() => {
           deltaTimer = null;
-          if (!this.hubDown && document.visibilityState === "visible") void this.syncCatalogDelta();
+          if (this.hubDown || document.visibilityState !== "visible") return;
+          const lists = selectionEdited;
+          selectionEdited = false;
+          void this.syncCatalogDelta().then((changed) => {
+            // Nothing left to load when the edit was made in this window.
+            if (changed && lists) return this.loadSelectionLists();
+          }, () => {});
         }, 1500);
       }
     });
@@ -1751,6 +1764,9 @@ class ClientSession {
 
   private async pageCatalogTracks() {
     const pageSize = 1000;
+    // Asked before the pages: what changes while they load comes with the next
+    // delta. It is an optimisation only, so a failure is no error.
+    const cursor = api.libraryChanges(null).catch(() => null);
     const first = await api.tracksPage(pageSize, 0);
     let items = first.items.slice();
     this.catalogTracks = items;
@@ -1762,12 +1778,27 @@ class ClientSession {
       this.catalogTracks = items;
     }
     this.catalogLoaded = true;
-    try {
-      const cursor = await api.libraryChanges(null);
-      this.catalogRevision = cursor.revision ?? null;
-    } catch {
-      /* delta sync is an optimisation only */
-    }
+    this.catalogRevision = (await cursor)?.revision ?? null;
+  }
+
+  private async loadSelectionLists(): Promise<void> {
+    await Promise.allSettled([this.loadArtists(), this.loadAllAlbums(), this.loadStats()]);
+  }
+
+  /**
+   * The account's library selection was just edited here: the lists, then the
+   * catalog that search, shuffle, radio and genres read. Forced, because no
+   * track changed and the delta of an older hub would say nothing.
+   */
+  async librarySelectionChanged(): Promise<void> {
+    const running = this.catalogLoad;
+    this.catalogRevision = null;
+    void (async () => {
+      // A load already on its way may have read the old selection.
+      await running?.catch(() => {});
+      await this.loadCatalogTracks();
+    })().catch(() => {});
+    await this.loadSelectionLists();
   }
 
   /**

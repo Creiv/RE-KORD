@@ -306,7 +306,7 @@ macro_rules! library_op_or_return {
 }
 
 /// Run blocking filesystem work off the async workers.
-async fn blocking<T: Send + 'static>(
+pub(crate) async fn blocking<T: Send + 'static>(
     f: impl FnOnce() -> anyhow::Result<T> + Send + 'static,
 ) -> anyhow::Result<T> {
     tokio::task::spawn_blocking(f)
@@ -597,7 +597,12 @@ async fn fs_delete_audio_rel_paths(
         return err(StatusCode::BAD_REQUEST, "rel_paths_required");
     }
     let rels = body.rel_paths;
-    let report = match blocking(move || Ok(studio_fs::delete_audio_files(&root, &rels))).await {
+    let db = state.db.clone();
+    let delete = move || {
+        let file_of = |rel: &str| db.track_file_path_by_rel(rel).ok().flatten();
+        Ok(studio_fs::delete_tracks(&root, &rels, file_of))
+    };
+    let report = match blocking(delete).await {
         Ok(r) => r,
         Err(e) => return err_detail(StatusCode::INTERNAL_SERVER_ERROR, "delete_failed", e),
     };
