@@ -131,9 +131,6 @@ impl Phone {
         std::fs::rename(&self.hub.root, &hub.root).unwrap();
         let other = Phone { hub, key };
         other.scan().await;
-        other
-            .save("/api/v1/library/sync-legacy-meta", json!({}))
-            .await;
         assert_eq!(other.known(), want, "in a new catalog");
     }
 }
@@ -312,4 +309,122 @@ async fn an_album_is_split_in_two_discs() {
         ("Low/Trust/CD2/01.mp3", "Tonight"),
     ];
     phone.says("lite-mv-discs", &LABELS, &titles).await;
+}
+
+struct Dice(u64);
+
+impl Dice {
+    fn roll(&mut self, sides: usize) -> usize {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        (self.0 >> 11) as usize % sides
+    }
+}
+
+const FOLDERS: [&str; 7] = [
+    "",
+    "Download",
+    "Trust",
+    "Low/Trust",
+    "Low/Trust/CD1",
+    "Low/Trust/CD2",
+    "Music/Hits",
+];
+const NAMES: [&str; 4] = ["01.mp3", "02.mp3", "03.mp3", "04.mp3"];
+
+/// Songs of three albums thrown around at random, with details typed in between:
+/// each says at every step what was typed for it, and so does a new catalog.
+async fn thrown_around(seed: u64) {
+    let tag = format!("lite-mv-dice-{seed}");
+    let mut dice = Dice(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
+    let (hub, key) = Hub::lite(&tag);
+    let phone = Phone { hub, key };
+    // Path → album and title.
+    let mut songs: BTreeMap<String, (String, String)> = BTreeMap::new();
+    let free = |songs: &BTreeMap<String, (String, String)>, dice: &mut Dice| loop {
+        let (folder, name) = (FOLDERS[dice.roll(7)], NAMES[dice.roll(4)]);
+        let rel = format!("{folder}/{name}");
+        let rel = rel.trim_start_matches('/').to_string();
+        if !songs.contains_key(&rel) {
+            return rel;
+        }
+    };
+    for i in 0..4 + dice.roll(5) {
+        let (artist, album) = [("Low", "Trust"), ("Abba", "Gold"), ("Nina", "Blues")][i % 3];
+        let title = format!("Song {i}");
+        let rel = free(&songs, &mut dice);
+        phone
+            .hub
+            .file(&rel, &song(artist, album, &title, 1 + i * 40));
+        songs.insert(rel, (format!("{artist}/{album}"), title));
+    }
+    phone.scan().await;
+    let mut labels: BTreeMap<String, String> = songs
+        .values()
+        .map(|(album, _)| (album.clone(), String::new()))
+        .collect();
+    let mut log = Vec::new();
+    for step in 0..6 {
+        for _ in 0..dice.roll(3) {
+            if dice.roll(2) == 0 {
+                let album = labels.keys().nth(dice.roll(labels.len())).unwrap().clone();
+                let label = format!("Label {step}");
+                phone.label(&album, &label).await;
+                log.push(format!("{album} = {label}"));
+                labels.insert(album, label);
+            } else {
+                let rel = songs.keys().nth(dice.roll(songs.len())).unwrap().clone();
+                let title = format!("Typed {step} {}", dice.roll(100));
+                phone.title(&rel, &title).await;
+                log.push(format!("{rel} = {title}"));
+                songs.get_mut(&rel).unwrap().1 = title;
+            }
+        }
+        // Some change places, all at once.
+        let mut going = Vec::new();
+        for _ in 0..1 + dice.roll(4) {
+            let rel = songs.keys().nth(dice.roll(songs.len())).unwrap().clone();
+            let away = format!("away-{}", going.len());
+            phone.mv(&rel, &away);
+            going.push((away, rel.clone(), songs.remove(&rel).unwrap()));
+            if songs.is_empty() {
+                break;
+            }
+        }
+        for (away, was, what) in going {
+            let rel = free(&songs, &mut dice);
+            phone.mv(&away, &rel);
+            log.push(format!("{was} -> {rel}"));
+            songs.insert(rel, what);
+        }
+        phone.scan().await;
+        let titles: BTreeMap<String, String> = songs
+            .iter()
+            .map(|(rel, (_, title))| (rel.clone(), title.clone()))
+            .collect();
+        let want = (labels.clone(), titles);
+        assert_eq!(phone.known(), want, "seed {seed}: {log:#?}");
+    }
+    let borrow = |map: &BTreeMap<String, String>| -> Vec<(String, String)> {
+        map.iter().map(|(a, b)| (a.clone(), b.clone())).collect()
+    };
+    let titles: BTreeMap<String, String> = songs.into_iter().map(|(r, (_, t))| (r, t)).collect();
+    let (labels, titles) = (borrow(&labels), borrow(&titles));
+    fn view(pairs: &[(String, String)]) -> Vec<(&str, &str)> {
+        let pairs = pairs.iter();
+        pairs.map(|(a, b)| (a.as_str(), b.as_str())).collect()
+    }
+    println!("seed {seed}: {log:#?}");
+    phone.says(&tag, &view(&labels), &view(&titles)).await;
+}
+
+/// `REKORD_SEEDS=100..200` for others than the usual ones.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn songs_thrown_around() {
+    let seeds = std::env::var("REKORD_SEEDS").unwrap_or_else(|_| "1..13".into());
+    let (from, to) = seeds.split_once("..").unwrap();
+    for seed in from.parse().unwrap()..to.parse().unwrap() {
+        thrown_around(seed).await;
+    }
 }
