@@ -8,6 +8,7 @@ mod support;
 
 use rekord_core::db::{field, Db};
 use rekord_core::metadata::{album_info_save, track_info_save, AlbumMetaPatch, TrackMetaPatch};
+use rekord_core::selection::{read_library_selection, write_library_selection, SelectionScope};
 use rekord_core::user_state::{load_user_state, update_user_state};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
@@ -49,6 +50,8 @@ struct Mine {
     mood: bool,
     record: Option<u64>,
     recent: bool,
+    excluded: bool,
+    queued: bool,
 }
 
 /// The recordings of an album and its label: typed, `Some(None)` if emptied.
@@ -68,6 +71,12 @@ struct World {
     /// As of the last scan.
     known: BTreeMap<u32, Mine>,
     dead: BTreeSet<u32>,
+    /// Written again since then, as by a tag editor. One that also moved may
+    /// not be recognised, and is then another recording.
+    retagged: BTreeSet<u32>,
+    /// What an account that chose some of the library sees.
+    kid: String,
+    shown: BTreeSet<u32>,
     albums: Albums,
     playlist: String,
     /// A sidecar was put over another one: were the files that came with it to
@@ -91,21 +100,33 @@ fn name_of(rel: &str) -> &str {
     rel.rsplit('/').next().unwrap()
 }
 
+/// Its album, or the album of a folder inside it.
+fn album_of(rel: &str) -> &str {
+    let artist = rel.find('/').unwrap() + 1;
+    &rel[..artist + rel[artist..].find('/').unwrap()]
+}
+
 /// The recording a typed value is of: `T12` → 12.
 fn number(value: &str) -> u32 {
     value[1..].parse().unwrap()
 }
 
-/// A silent WAV, 1 byte per millisecond.
-fn wav(ms: u32) -> Vec<u8> {
+/// A silent WAV, 1 byte per millisecond, and some more at the end: tags.
+fn wav(ms: u32, tags: u32) -> Vec<u8> {
     let mut out = b"RIFF".to_vec();
-    out.extend((36 + ms).to_le_bytes());
+    let rest = if tags > 0 { 8 + tags } else { 0 };
+    out.extend((36 + ms + rest).to_le_bytes());
     out.extend(b"WAVEfmt \x10\0\0\0\x01\0\x01\0");
     out.extend(1000u32.to_le_bytes());
     out.extend(1000u32.to_le_bytes());
     out.extend(b"\x01\0\x08\0data");
     out.extend(ms.to_le_bytes());
     out.extend(vec![128u8; ms as usize]);
+    if tags > 0 {
+        out.extend(b"junk");
+        out.extend(tags.to_le_bytes());
+        out.extend(vec![0u8; tags as usize]);
+    }
     out
 }
 
@@ -113,6 +134,7 @@ impl World {
     fn new(seed: u64) -> Self {
         let hub = Hub::new(&format!("model-{seed}"));
         let playlist = hub.state.db.create_playlist(ACCOUNT, "Mix").unwrap().id;
+        let kid = rekord_core::accounts::create_account(&hub.data, "Kid").unwrap();
         let mut world = Self {
             hub,
             rng: Rng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1),
@@ -120,6 +142,9 @@ impl World {
             next: 1,
             known: BTreeMap::new(),
             dead: BTreeSet::new(),
+            retagged: BTreeSet::new(),
+            kid: kid.created_account_id.unwrap(),
+            shown: BTreeSet::new(),
             albums: BTreeMap::new(),
             playlist,
             settled: false,
@@ -139,14 +164,27 @@ impl World {
     fn create(&mut self, rel: &str) {
         let id = self.next;
         self.next += 1;
-        let path = self.hub.root.join(rel);
-        fs::create_dir_all(path.parent().unwrap()).unwrap();
-        fs::write(&path, wav(2000 + 1500 * id)).unwrap();
-        let old = SystemTime::now() - Duration::from_secs(90_000 + 10 * u64::from(id));
-        let file = fs::File::options().write(true).open(&path).unwrap();
-        file.set_modified(old).unwrap();
+        self.write(rel, id, 0);
         self.disk.insert(rel.to_string(), id);
         self.log.push(format!("new {rel} = {id}"));
+    }
+
+    fn write(&self, rel: &str, id: u32, tags: u32) {
+        let path = self.hub.root.join(rel);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, wav(2000 + 1500 * id, tags)).unwrap();
+        let age = 90_000 + 10 * u64::from(id) + 100_000 * u64::from(tags);
+        let file = fs::File::options().write(true).open(&path).unwrap();
+        file.set_modified(SystemTime::now() - Duration::from_secs(age))
+            .unwrap();
+    }
+
+    /// The same recording with other tags.
+    fn retag(&mut self, rel: &str) {
+        let id = self.disk[rel];
+        self.write(rel, id, 2 * (1 + self.log.len() as u32));
+        self.retagged.insert(id);
+        self.log.push(format!("tag {rel} = {id}"));
     }
 
     /// Never the last ones: a library with nothing in it is a disk that is away.
@@ -252,7 +290,7 @@ impl World {
         };
         let other = self.rng.pick(&files).unwrap();
         let folder = folder_of(&file).to_string();
-        match self.rng.below(17) {
+        match self.rng.below(18) {
             0 => {
                 let name = self.some_name();
                 self.rename(&[(file, format!("{folder}/{name}"))]);
@@ -333,6 +371,14 @@ impl World {
                     let rel = format!("{folder}/{}", self.some_name());
                     if !self.disk.contains_key(&rel) {
                         self.create(&rel);
+                    }
+                }
+            }
+            16 if std::env::var("NO_TAGS").is_err() => {
+                let all = self.rng.chance(30);
+                for rel in self.files_in(&folder) {
+                    if all || rel == file {
+                        self.retag(&rel);
                     }
                 }
             }
@@ -418,7 +464,7 @@ impl World {
                 return;
             };
             let id = self.disk[&rel];
-            let what = self.rng.below(8);
+            let what = self.rng.below(10);
             self.log.push(format!("touch {what} {rel} = {id}"));
             let db = &self.hub.state.db;
             let save = |patch: TrackMetaPatch| {
@@ -466,6 +512,31 @@ impl World {
                     });
                     mine.plays = Some(plays);
                     mine.recent = true;
+                }
+                7 => {
+                    let choice = self.rng.below(3);
+                    let mut chosen = read_library_selection(&self.hub.data, &self.kid).unwrap();
+                    match choice {
+                        0 => chosen.tracks.push(rel.clone()),
+                        1 => chosen.albums.push(album_of(&rel).to_string()),
+                        _ => chosen
+                            .artists
+                            .push(rel.split('/').next().unwrap().to_string()),
+                    }
+                    write_library_selection(&self.hub.data, &self.kid, &chosen).unwrap();
+                }
+                8 => {
+                    state(&|s| {
+                        s.excluded_rel_paths.retain(|r| *r != rel);
+                        s.excluded_rel_paths.push(rel.clone());
+                        let queue = s.settings.entry("queue");
+                        let queue = queue.or_insert(json!({ "relPaths": [] }));
+                        let paths = queue["relPaths"].as_array_mut().unwrap();
+                        paths.retain(|r| *r != json!(rel));
+                        paths.push(json!(rel));
+                    });
+                    mine.excluded = true;
+                    mine.queued = true;
                 }
                 _ => {
                     state(&|s| {
@@ -524,11 +595,40 @@ impl World {
                         best["score"].as_u64()
                     }),
                     recent: state.recent_rel_paths.contains(rel),
+                    excluded: state.excluded_rel_paths.contains(rel),
+                    queued: state.settings.get("queue").is_some_and(|queue| {
+                        let paths = queue["relPaths"].as_array().unwrap();
+                        paths.contains(&json!(rel))
+                    }),
                     ..self.told(db, rel)
                 };
                 (rel.clone(), mine)
             })
             .collect()
+    }
+
+    async fn scan(&mut self) {
+        let state = self.hub.state.clone();
+        match self.rng.below(10) {
+            // First one of the folders, as after a download.
+            0 | 1 => {
+                let folders = self.folders();
+                let folder = self.rng.pick(&folders).unwrap();
+                let folder = album_of(&format!("{folder}/")).to_string();
+                self.log.push(format!("scan of {folder}"));
+                state.rescan_folders(vec![folder]).await.unwrap();
+            }
+            // The hub is stopped before the followers, and started again.
+            2 => {
+                rekord_core::scan::scan_library(&state.db, &self.hub.root).unwrap();
+                rekord_core::moves::follow_moves(&state.db, &self.hub.data, Some(&self.hub.root));
+            }
+            _ => {}
+        }
+        // The one the hub asked for may be running.
+        while state.run_scan_blocking().await.is_err() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
     }
 
     /// The changes until the next scan begin.
@@ -608,6 +708,18 @@ impl World {
         self.dead
             .extend(self.known.keys().filter(|id| !living.contains(id)));
         let told = self.told_by_the_hub();
+        for (rel, id) in &mut self.disk {
+            let moved = self.was.get(id).is_some_and(|was| was != rel);
+            let known = self.known.get(id);
+            if moved && self.retagged.contains(id) && known.is_some_and(|mine| told[rel] != *mine) {
+                self.log.push(format!("{rel} = {id} is now {}", self.next));
+                self.dead.insert(*id);
+                *id = self.next;
+                self.next += 1;
+            }
+        }
+        self.retagged.clear();
+        self.check_shown();
         let mut now = BTreeMap::new();
         for (rel, id) in &self.disk {
             let told = told[rel].clone();
@@ -641,6 +753,48 @@ impl World {
         self.known = now;
         self.check_sidecars();
         self.check_paths_of_nobody();
+    }
+
+    fn seen_by_the_kid(&self) -> BTreeSet<u32> {
+        let db = &self.hub.state.db;
+        let chosen = read_library_selection(&self.hub.data, &self.kid).unwrap();
+        let scope = SelectionScope::load(db, chosen).unwrap();
+        let keys = db.track_keys().unwrap();
+        keys.iter()
+            .filter(|t| scope.has_track(&t.rel_path, t.album_id))
+            .map(|t| self.disk[&t.rel_path])
+            .collect()
+    }
+
+    /// The account sees what it saw, and what was put in the albums (or among
+    /// those of the artists) that it chose.
+    fn check_shown(&mut self) {
+        let chosen = read_library_selection(&self.hub.data, &self.kid).unwrap();
+        let shown = self.seen_by_the_kid();
+        for (rel, id) in &self.disk {
+            if !self.known.contains_key(id) || shown.contains(id) == self.shown.contains(id) {
+                continue;
+            }
+            let artist = |rel: &str| rel.split('/').next().unwrap().to_string();
+            // Seen there before, or new.
+            let stayed = |same: &dyn Fn(&str) -> bool| {
+                self.disk.iter().any(|(rel, id)| {
+                    let was = self.was.get(id).is_some_and(|was| same(was));
+                    let known = self.known.contains_key(id);
+                    same(rel) && (!known || (was && self.shown.contains(id)))
+                })
+            };
+            let joined = (chosen.albums.iter().any(|a| a == album_of(rel))
+                && stayed(&|r| album_of(r) == album_of(rel)))
+                || (chosen.artists.contains(&artist(rel)) && stayed(&|r| artist(r) == artist(rel)));
+            assert!(
+                shown.contains(id) && joined,
+                "{rel} is {id}, shown: {}, with {chosen:?}\n{}",
+                shown.contains(id),
+                self.story()
+            );
+        }
+        self.shown = shown;
     }
 
     fn told_of_albums(&self, db: &Db) -> Albums {
@@ -809,12 +963,13 @@ async fn play(part: u64) {
         let mut world = World::new(seed);
         for round in 0..8 {
             world.log.push(format!("-- seed {seed} scan {round}"));
-            world.hub.state.run_scan_blocking().await.unwrap();
+            world.scan().await;
             world.check();
             if world.rng.chance(30) {
                 world.check_rebuilt();
             }
             world.touch();
+            world.shown = world.seen_by_the_kid();
             world.begin();
             for _ in 0..1 + world.rng.below(4) {
                 if !world.settled {

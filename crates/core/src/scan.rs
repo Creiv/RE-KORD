@@ -128,8 +128,8 @@ pub struct ScanReport {
     pub unreadable_dirs: Vec<String>,
     /// Library index epoch after this scan.
     pub index_epoch: u64,
-    /// A scan of some folders that did nothing: files changed places with others
-    /// outside of them, and only a scan of the whole library sees both sides.
+    /// A scan of some folders that did nothing: files moved in or out of them,
+    /// and only a scan of the whole library sees both sides.
     #[serde(skip)]
     pub left_to_library: bool,
 }
@@ -349,7 +349,7 @@ fn is_under(rel: &str, prefix: &str) -> bool {
 /// Nothing is dropped here: a file that is gone from these folders may be in
 /// one that was not looked at. `missing_tracks` tells how many there are, and
 /// a scan of the whole library decides (see [`crate::moves`]). So it does when
-/// files changed places with others outside (`left_to_library`).
+/// files moved and some of it is outside (`left_to_library`).
 pub fn scan_folders(
     db: &Db,
     music_root: &Path,
@@ -515,8 +515,8 @@ struct Moves<'a> {
     /// date: edited in place, or names that went round (01 is now 02, and 02
     /// is 03).
     changed: Vec<(NewFile<'a>, i64, i64)>,
-    /// Outside the scanned folders: paths with another file than the one the
-    /// catalog knows, when that one could be in these folders now.
+    /// Outside the scanned folders: files that are not at their path any more
+    /// and could be in these folders now.
     outside: Vec<(String, i64, i64)>,
     /// Paths the catalog did not know before this scan.
     fresh: HashSet<&'a str>,
@@ -546,8 +546,8 @@ fn folders_above(rel: &str) -> impl Iterator<Item = &str> {
 }
 
 impl<'a> Moves<'a> {
-    /// `folders`: only these prefixes were listed. What is missing elsewhere
-    /// is then looked up file by file, and only for likely matches.
+    /// `folders`: only these prefixes were listed. The rest of the catalog is
+    /// then looked up file by file, and only for likely matches.
     fn find(
         db: &Db,
         root: &'a Path,
@@ -610,9 +610,9 @@ impl<'a> Moves<'a> {
                 let Ok(Some(path)) = db.track_file_path_by_rel(rel) else {
                     continue;
                 };
-                if vanished(&path) {
-                    gone.push((rel.clone(), size, mtime));
-                } else if fs::metadata(&path).is_ok_and(|m| size_and_mtime(&m) != (size, mtime)) {
+                let replaced =
+                    || fs::metadata(&path).is_ok_and(|m| size_and_mtime(&m) != (size, mtime));
+                if vanished(&path) || replaced() {
                     out.outside.push((rel.clone(), size, mtime));
                 }
             }
@@ -768,14 +768,18 @@ impl<'a> Moves<'a> {
             .collect()
     }
 
-    /// Do names go round through folders that were not listed? A file came from
-    /// a path where there is another one now, or took the place of one that is
-    /// not to be seen from here, and may live on.
+    /// Files moved, and not all of it is to be seen from the folders that were
+    /// listed: one came from outside, or one that was here is missing. Rows and
+    /// albums can only follow all at once.
     fn go_beyond(&self, same_files: &[(String, NewFile<'a>)]) -> bool {
         let left: HashSet<&str> = same_files.iter().map(|(old, _)| old.as_str()).collect();
         let changed: HashSet<&str> = self.changed.iter().map(|(f, ..)| f.rel).collect();
-        let pushed_out = |rel: &str| changed.contains(rel) && !left.contains(rel);
-        if same_files.iter().any(|(_, f)| pushed_out(f.rel)) {
+        let is_missing = |rel: &str| !left.contains(rel);
+        let mut pushed_out = same_files.iter().map(|(_, f)| f.rel);
+        if !same_files.is_empty()
+            && (self.gone.iter().any(|(rel, ..)| is_missing(rel))
+                || pushed_out.any(|rel| changed.contains(rel) && is_missing(rel)))
+        {
             return true;
         }
         let outside: Vec<FileId<'_>> = old_ids(&self.outside).collect();

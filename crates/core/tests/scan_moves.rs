@@ -296,9 +296,10 @@ fn different_music_is_never_taken_for_a_rename() {
     );
 }
 
-/// The folder scan after a download also meets a renamed folder.
+/// Only the new place was looked at: what else moved is not to be seen from
+/// there, and a scan of the library does it all.
 #[test]
-fn a_folder_scan_finds_the_row_left_elsewhere() {
+fn a_folder_scan_leaves_what_came_from_elsewhere_to_the_library() {
     let lib = Lib::new("subtree");
     put(&lib.root, "ArtA/Albun/01.wav", 1000);
     put(&lib.root, "ArtA/Other/01.wav", 1500);
@@ -307,7 +308,10 @@ fn a_folder_scan_finds_the_row_left_elsewhere() {
     lib.love("ArtA/Albun/01.wav");
     lib.rename("ArtA/Albun", "ArtA/Album");
     let report = scan_subtree(&lib.db, &lib.root, "ArtA/Album", &Default::default()).unwrap();
-    assert_eq!(report.moved_tracks, 1);
+    assert!(report.left_to_library);
+    assert_eq!(lib.id("ArtA/Albun/01.wav"), Some(id));
+    let report = scan_library(&lib.db, &lib.root).unwrap();
+    assert_eq!((report.moved_tracks, report.left_to_library), (1, false));
     assert_eq!(lib.id("ArtA/Album/01.wav"), Some(id));
     assert_eq!(lib.favorites(), ["ArtA/Album/01.wav"]);
     assert!(lib.id("ArtA/Other/01.wav").is_some());
