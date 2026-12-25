@@ -377,3 +377,59 @@ async fn music_that_shows_up_in_a_new_folder_replaces_the_old_library() {
     })
     .await;
 }
+
+/// Deleted and made again at once: a file system likes to give the new folder
+/// the number of the old one, but the watch went with the old one.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_folder_made_again_at_once_is_watched_again() {
+    let hub = hub("watch-again", &["A/One/01.mp3"]).await;
+    settled(&hub).await;
+    fs::remove_dir_all(&hub.root).unwrap();
+    fs::create_dir(&hub.root).unwrap();
+    tokio::time::sleep(MS(1000)).await;
+    hub.file("B/New/01.mp3", b"new");
+    wait_for("the new album", || track_id(&hub, "B/New/01.mp3").is_some()).await;
+}
+
+/// `\` is a letter in a file name here, not a separator.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_backslash_in_a_name_is_part_of_it() {
+    let hub = hub("watch-slash", &["A/One/01.mp3"]).await;
+    settled(&hub).await;
+    hub.file("AC\\DC/Album/01.mp3", b"new");
+    wait_for("the new album", || rel_paths(&hub).len() == 2).await;
+}
+
+/// `lost+found` at the root of a disk, or somebody's private folder: the rest
+/// of the library is watched all the same, folders made later too.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_folder_the_hub_may_not_read_does_not_stop_the_watch() {
+    use std::os::unix::fs::PermissionsExt;
+    let hub = hub("watch-denied", &["A/One/01.mp3", "Z/One/01.mp3"]).await;
+    let private = ["lost+found", "B/private"].map(|dir| hub.root.join(dir));
+    for dir in &private {
+        fs::create_dir_all(dir).unwrap();
+        fs::set_permissions(dir, fs::Permissions::from_mode(0o000)).unwrap();
+    }
+    if fs::read_dir(&private[0]).is_ok() {
+        return; // root reads everything
+    }
+    settled(&hub).await;
+    assert_eq!(hub.state.watcher.status(true).error, None);
+    let files = [
+        "A/One/02.mp3",
+        "B/One/01.mp3",
+        "Z/One/02.mp3",
+        "New/One/01.mp3",
+        "New/One/02.mp3",
+    ];
+    for (i, rel) in files.iter().enumerate() {
+        hub.file(rel, b"new");
+        wait_for(rel, || rel_paths(&hub).len() == 3 + i).await;
+    }
+    for dir in &private {
+        fs::set_permissions(dir, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+}
