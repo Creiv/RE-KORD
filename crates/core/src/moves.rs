@@ -3,9 +3,10 @@
 //! The catalog knows a track by its path. When a path vanishes and the same
 //! file shows up under another one, the scan moves the row instead of dropping
 //! it and adding a new one: favorites, playlists, typed values and the "added"
-//! date stay with it. What the accounts keep by path (play counts, moods,
-//! exclusions, recents, queue, library selection) follows in
-//! [`follow_in_accounts`].
+//! date stay with it. What is kept by path elsewhere follows in
+//! [`follow_moves`]: the accounts' files (play counts, moods, exclusions,
+//! recents, queue, library selection) and the sidecars in the music folders,
+//! whose rows go by file name.
 //!
 //! - same size, date and extension: the same file ([`match_same_file`]);
 //! - same title and length, when the tags were rewritten on the way
@@ -14,13 +15,14 @@
 //! An ambiguous match is no match: the track is then new, as it always was.
 
 use crate::db::Db;
+use crate::metadata::sidecar;
 use crate::selection::LibrarySelection;
 use crate::user_state::UserStateV1;
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::collections::{HashMap, HashSet};
-use std::path::Path;
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::path::{Path, PathBuf};
 use tracing::{info, warn};
 
 /// FAT and some network shares round dates to two seconds.
@@ -206,19 +208,31 @@ fn final_paths(pairs: &[(String, String)]) -> HashMap<&str, &str> {
     out
 }
 
-/// Bring the accounts' files up to date with the moves the scans recorded.
-/// They stay recorded until this is done, so a hub stopped in between
-/// finishes at its next scan; doing it twice changes nothing.
-pub fn follow_in_accounts(db: &Db, data_dir: &Path) {
-    let pending = match db.pending_moves() {
-        Ok(p) if p.is_empty() => return,
-        Ok(p) => p,
+fn recorded(db: &Db) -> Option<PendingMoves> {
+    match db.pending_moves() {
+        Ok(p) => Some(p).filter(|p| !p.is_empty()),
         Err(e) => {
             warn!(error = %e, "could not read the moved files");
-            return;
+            None
         }
-    };
-    match follow(db, data_dir, &pending) {
+    }
+}
+
+/// Only the sidecars, for who is about to read them ([`follow_moves`] is
+/// still to come).
+pub fn follow_in_sidecars(db: &Db, music_root: &Path) {
+    if let Some(pending) = recorded(db) {
+        move_in_sidecars(music_root, &pending);
+    }
+}
+
+/// Bring the sidecars and the accounts' files up to date with the moves the
+/// scans recorded. They stay recorded until this is done, so a hub stopped in
+/// between finishes at its next scan; doing it twice changes nothing.
+pub fn follow_moves(db: &Db, data_dir: &Path, music_root: &Path) {
+    let Some(pending) = recorded(db) else { return };
+    move_in_sidecars(music_root, &pending);
+    match follow_in_accounts(db, data_dir, &pending) {
         Ok(accounts) => {
             info!(
                 tracks = pending.tracks.len(),
@@ -234,7 +248,59 @@ pub fn follow_in_accounts(db: &Db, data_dir: &Path) {
     }
 }
 
-fn follow(db: &Db, data_dir: &Path, pending: &PendingMoves) -> Result<usize> {
+/// What a person typed or emptied is also in the folder, for the day the
+/// catalog is made anew. A read-only folder keeps its old rows: the catalog
+/// has the values all the same.
+fn move_in_sidecars(music_root: &Path, pending: &PendingMoves) {
+    let mut by_folders: BTreeMap<(PathBuf, PathBuf), Vec<(String, String)>> = BTreeMap::new();
+    for (old, new) in final_paths(&pending.tracks) {
+        let (from, to) = (music_root.join(old), music_root.join(new));
+        // Loose tracks have a path of their own invention, and no sidecar.
+        if from.exists() || !to.is_file() {
+            continue;
+        }
+        let (Some((old_dir, old_name)), Some((new_dir, new_name))) =
+            (split_file(&from), split_file(&to))
+        else {
+            continue;
+        };
+        let names = (old_name, new_name);
+        if names.0 != names.1 && old_dir != new_dir && !new_dir.join(&names.0).exists() {
+            // The folder was renamed too, and took its sidecar along.
+            by_folders
+                .entry((new_dir.clone(), new_dir.clone()))
+                .or_default()
+                .push(names.clone());
+        }
+        by_folders
+            .entry((old_dir, new_dir))
+            .or_default()
+            .push(names);
+    }
+    for ((from, to), names) in &by_folders {
+        if let Err(e) = sidecar::move_track_rows(from, to, names) {
+            warn!(error = %e, folder = %to.display(), "track sidecar could not follow the moved files");
+        }
+    }
+    for (old, new) in final_paths(&pending.albums) {
+        let (from, to) = (music_root.join(old), music_root.join(new));
+        if !to.is_dir() {
+            continue;
+        }
+        if let Err(e) = sidecar::move_album_file(&from, &to) {
+            warn!(error = %e, folder = %to.display(), "album sidecar could not follow the moved files");
+        }
+    }
+}
+
+fn split_file(path: &Path) -> Option<(PathBuf, String)> {
+    Some((
+        path.parent()?.to_path_buf(),
+        path.file_name()?.to_str()?.to_string(),
+    ))
+}
+
+fn follow_in_accounts(db: &Db, data_dir: &Path, pending: &PendingMoves) -> Result<usize> {
     let tracks = final_paths(&pending.tracks);
     let albums = final_paths(&pending.albums);
     let catalog = CatalogNames::load(db)?;

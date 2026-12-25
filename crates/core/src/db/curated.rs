@@ -2,7 +2,8 @@
 //! (sidecars, the legacy library, Studio, metadata fetches) rather than from
 //! the file tags. Writing one sets its bit in `edited_fields` (see
 //! `db::field`), so scans keep it; values a person typed also set
-//! `user_fields`, which imports and fetches never replace.
+//! `user_fields`, which imports and fetches never replace. A field a person
+//! emptied is the same thing without a value: NULL, with both bits set.
 
 use super::text::{date_precision, normalize_date};
 use super::{field, genres, Db};
@@ -42,6 +43,9 @@ pub struct CuratedAlbumMeta {
     /// sidecar `userEdited: ["title"]`): they win over values that are only
     /// curated, even when filling.
     pub user_mask: i64,
+    /// Fields a person emptied: the value goes and nothing brings it back but
+    /// a person. Not for a title, which is never blank (`reset_*_title`).
+    pub removed_mask: i64,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -59,6 +63,8 @@ pub struct CuratedTrackMeta {
     pub user_edited: bool,
     /// See [`CuratedAlbumMeta::user_mask`].
     pub user_mask: i64,
+    /// See [`CuratedAlbumMeta::removed_mask`].
+    pub removed_mask: i64,
 }
 
 fn clean(v: &Option<String>) -> Option<String> {
@@ -189,6 +195,44 @@ impl RowWrite {
         let replace = mode != CuratedWrite::FillUncurated;
         if (empty || replace) && current != Some(v.as_str()) {
             self.set(col, v);
+        }
+    }
+
+    /// Plain field, except that one a person typed or emptied (`bit` in
+    /// `user_fields`) is only written by a person.
+    fn plain_text_unless_typed(
+        &mut self,
+        mode: CuratedWrite,
+        user_flag: bool,
+        bit: i64,
+        col: &'static str,
+        current: Option<&str>,
+        incoming: Option<String>,
+    ) {
+        if incoming.is_none() || (self.user & bit != 0 && mode != CuratedWrite::User) {
+            return;
+        }
+        let mode = if user_flag { CuratedWrite::User } else { mode };
+        self.plain_text(mode, col, current, incoming);
+        if user_flag {
+            self.mark_curated(bit, true);
+        } else {
+            self.edited &= !bit;
+            self.user &= !bit;
+        }
+    }
+
+    /// Drop the value of each field in `mask` that a person emptied, and mark
+    /// it theirs like a typed one: scans, imports and fetches leave it alone.
+    fn removed(&mut self, mode: CuratedWrite, mask: i64, fields: &[(i64, &'static str, bool)]) {
+        for (bit, col, has_value) in fields {
+            if mask & bit == 0 || (self.user & bit != 0 && mode != CuratedWrite::User) {
+                continue;
+            }
+            if *has_value {
+                self.set(col, rusqlite::types::Null);
+            }
+            self.mark_curated(*bit, true);
         }
     }
 
@@ -340,13 +384,42 @@ pub(super) fn apply_curated_album(
         genre.as_deref(),
         clean_genre(&meta.genre),
     );
-    w.plain_text(mode, "label", label.as_deref(), clean(&meta.label));
-    w.plain_text(mode, "country", country.as_deref(), clean(&meta.country));
-    w.plain_text(
+    let typed = |bit: i64| mode == CuratedWrite::User || meta.user_mask & bit != 0;
+    w.plain_text_unless_typed(
         mode,
+        typed(field::LABEL),
+        field::LABEL,
+        "label",
+        label.as_deref(),
+        clean(&meta.label),
+    );
+    w.plain_text_unless_typed(
+        mode,
+        typed(field::COUNTRY),
+        field::COUNTRY,
+        "country",
+        country.as_deref(),
+        clean(&meta.country),
+    );
+    // An id is looked up, not typed: only an emptied one is a person's.
+    w.plain_text_unless_typed(
+        mode,
+        false,
+        field::MUSICBRAINZ,
         "musicbrainz_release_id",
         mb.as_deref(),
         clean(&meta.musicbrainz_release_id),
+    );
+    w.removed(
+        mode,
+        meta.removed_mask,
+        &[
+            (field::RELEASE_DATE, "release_date", date.is_some()),
+            (field::GENRE, "genre", genre.is_some()),
+            (field::LABEL, "label", label.is_some()),
+            (field::COUNTRY, "country", country.is_some()),
+            (field::MUSICBRAINZ, "musicbrainz_release_id", mb.is_some()),
+        ],
     );
     w.plain_text(
         mode,
@@ -402,6 +475,7 @@ pub(super) fn apply_curated_album(
             "#,
             params![id],
         )?;
+        refresh_fts_album(conn, id)?;
     }
     Ok(changed)
 }
@@ -528,25 +602,45 @@ pub(super) fn apply_curated_track(
         disc_no,
         meta.disc_number,
     );
-    // Lyrics a person kept are never replaced by a fetch.
-    let lyrics_mode = if mode == CuratedWrite::User {
-        mode
-    } else {
-        CuratedWrite::FillUncurated
-    };
-    let before = w.sets.len();
-    w.plain_text(
-        lyrics_mode,
-        "lyrics",
-        lyrics.as_deref(),
-        clean(&meta.lyrics),
-    );
-    if w.sets.len() > before {
-        // Curated from now on: a re-read of the tags keeps it.
-        w.mark_curated(field::LYRICS, mode == CuratedWrite::User);
+    let new_lyrics = clean(&meta.lyrics);
+    if mode == CuratedWrite::User || meta.user_mask & field::LYRICS != 0 {
+        w.curated_text(
+            mode,
+            true,
+            field::LYRICS,
+            "lyrics",
+            lyrics.as_deref(),
+            new_lyrics,
+        );
+    } else if w.user & field::LYRICS == 0 {
+        // Words already there are never replaced by a fetch.
+        let before = w.sets.len();
+        let fill = CuratedWrite::FillUncurated;
+        w.plain_text(fill, "lyrics", lyrics.as_deref(), new_lyrics);
+        if w.sets.len() > before {
+            // Curated from now on: a re-read of the tags keeps it.
+            w.mark_curated(field::LYRICS, false);
+        }
     }
+    w.removed(
+        mode,
+        meta.removed_mask,
+        &[
+            (field::RELEASE_DATE, "release_date", date.is_some()),
+            (field::GENRE, "genre", genre.is_some()),
+            (field::TRACK_NUMBER, "track_number", track_no.is_some()),
+            (field::DISC_NUMBER, "disc_number", disc_no.is_some()),
+            (field::LYRICS, "lyrics", lyrics.is_some()),
+        ],
+    );
     w.plain_text(mode, "source", source.as_deref(), clean(&meta.source));
-    w.plain_text(mode, "url", url.as_deref(), clean(&meta.url));
+    if mode == CuratedWrite::User && meta.url.as_deref().is_some_and(|u| u.trim().is_empty()) {
+        if url.is_some() {
+            w.set("url", rusqlite::types::Null);
+        }
+    } else {
+        w.plain_text(mode, "url", url.as_deref(), clean(&meta.url));
+    }
     if let Some(d) = meta.duration_ms.filter(|d| *d > 0) {
         if duration <= 0 {
             w.set("duration_ms", d);
@@ -582,6 +676,50 @@ pub(super) fn refresh_fts_row(conn: &Connection, id: i64) -> Result<()> {
     Ok(())
 }
 
+/// The same for every track of an album (its name is indexed with them).
+fn refresh_fts_album(conn: &Connection, album_id: i64) -> Result<()> {
+    conn.execute(
+        "DELETE FROM tracks_fts WHERE rowid IN (SELECT id FROM tracks WHERE album_id = ?1)",
+        params![album_id],
+    )?;
+    conn.execute(
+        r#"
+        INSERT INTO tracks_fts(rowid, title, artist_name, album_name, genre)
+          SELECT id, title, artist_name, album_name, COALESCE(genre, '')
+          FROM tracks WHERE album_id = ?1
+        "#,
+        params![album_id],
+    )?;
+    Ok(())
+}
+
+fn reopen_emptied(
+    conn: &Connection,
+    table: &str,
+    key_col: &str,
+    key: &str,
+    mask: i64,
+    columns: &[(i64, &str)],
+) -> Result<()> {
+    let empty: Vec<String> = columns
+        .iter()
+        .filter(|(bit, _)| mask & bit != 0)
+        .map(|(bit, col)| format!("({col} IS NULL) * {bit}"))
+        .collect();
+    if empty.is_empty() {
+        return Ok(());
+    }
+    let empty = empty.join(" | ");
+    conn.execute(
+        &format!(
+            "UPDATE {table} SET edited_fields = edited_fields & ~({empty}), \
+             user_fields = user_fields & ~({empty}) WHERE {key_col} = ?1"
+        ),
+        params![key],
+    )?;
+    Ok(())
+}
+
 impl Db {
     /// Write curated album metadata (see [`CuratedWrite`]). Returns true when
     /// anything changed.
@@ -613,6 +751,97 @@ impl Db {
         let changed = apply_curated_track(&tx, rel_path, meta, mode, self.prefers_embedded())?;
         tx.commit()?;
         Ok(changed)
+    }
+
+    /// Undo a curated title: `title` is what the file itself gives (`from_tag`:
+    /// its tags), and later scans follow the file again.
+    pub fn reset_track_title(&self, rel_path: &str, title: &str, from_tag: bool) -> Result<()> {
+        let mut conn = self.lock();
+        let tx = conn.transaction()?;
+        let id: Option<i64> = tx
+            .query_row(
+                r#"
+                UPDATE tracks SET title = ?2, edited_fields = edited_fields & ~?3,
+                  user_fields = user_fields & ~?3,
+                  embedded_fields = (embedded_fields & ~?3) | ?4
+                WHERE rel_path = ?1 RETURNING id
+                "#,
+                params![
+                    rel_path,
+                    title,
+                    field::TITLE,
+                    if from_tag { field::TITLE } else { 0 }
+                ],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if let Some(id) = id {
+            refresh_fts_row(&tx, id)?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Undo a curated album title: back to the one its tracks' tags give, or
+    /// to the folder's.
+    pub fn reset_album_title(&self, folder_key: &str) -> Result<()> {
+        let mut conn = self.lock();
+        let tx = conn.transaction()?;
+        let row: Option<(i64, bool)> = tx
+            .query_row(
+                r#"
+                UPDATE albums SET edited_fields = edited_fields & ~?2,
+                  user_fields = user_fields & ~?2
+                WHERE folder_key = ?1 RETURNING id, loose
+                "#,
+                params![folder_key, field::TITLE],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?;
+        if let Some((id, loose)) = row {
+            let folder = folder_key.rsplit('/').next().unwrap_or(folder_key);
+            let title = if loose {
+                folder.to_string()
+            } else {
+                super::text::album_display_title(folder)
+            };
+            super::catalog::sync_album_display(&tx, id, &title, !loose)?;
+            refresh_fts_album(&tx, id)?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Let go of the fields in `mask` that a person emptied (typed ones stay
+    /// theirs), so that a fetch they ask for can fill them.
+    pub fn reopen_emptied_track(&self, rel_path: &str, mask: i64) -> Result<()> {
+        let columns = [
+            (field::RELEASE_DATE, "release_date"),
+            (field::GENRE, "genre"),
+            (field::TRACK_NUMBER, "track_number"),
+            (field::DISC_NUMBER, "disc_number"),
+            (field::LYRICS, "lyrics"),
+        ];
+        reopen_emptied(&self.lock(), "tracks", "rel_path", rel_path, mask, &columns)
+    }
+
+    /// See [`Self::reopen_emptied_track`].
+    pub fn reopen_emptied_album(&self, folder_key: &str, mask: i64) -> Result<()> {
+        let columns = [
+            (field::RELEASE_DATE, "release_date"),
+            (field::GENRE, "genre"),
+            (field::LABEL, "label"),
+            (field::COUNTRY, "country"),
+            (field::MUSICBRAINZ, "musicbrainz_release_id"),
+        ];
+        reopen_emptied(
+            &self.lock(),
+            "albums",
+            "folder_key",
+            folder_key,
+            mask,
+            &columns,
+        )
     }
 
     /// Bulk variant for imports: one transaction for many rows, no per-row

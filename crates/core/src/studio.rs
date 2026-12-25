@@ -1429,6 +1429,8 @@ struct AlbumFetchBody {
     /// Replace the album name with the fetched title (never over a name a
     /// person typed).
     overwrite_title: Option<bool>,
+    /// Also fill the fields a person had emptied: they ask for this fetch.
+    fill_removed: Option<bool>,
 }
 
 async fn album_info_fetch(
@@ -1450,6 +1452,7 @@ async fn album_info_fetch(
     let cfg = state.config.lock_or_recover().clone();
     let opts = metadata::AlbumFetchOptions {
         overwrite_title: body.overwrite_title.unwrap_or(false),
+        fill_removed: body.fill_removed.unwrap_or(false),
     };
     match metadata::album_info_fetch_with(
         &cfg,
@@ -1505,6 +1508,8 @@ async fn album_info_save(
 struct TrackFetchBody {
     rel_path: Option<String>,
     track_id: Option<i64>,
+    /// See [`AlbumFetchBody::fill_removed`].
+    fill_removed: Option<bool>,
 }
 
 async fn track_info_fetch(
@@ -1524,7 +1529,8 @@ async fn track_info_fetch(
         Err(r) => return r,
     };
     let cfg = state.config.lock_or_recover().clone();
-    match metadata::track_info_fetch(&cfg, &root, &state.db, &rel).await {
+    let refill = body.fill_removed.unwrap_or(false);
+    match metadata::track_info_fetch(&cfg, &root, &state.db, &rel, refill).await {
         Ok(v) => Json(v).into_response(),
         Err(e) => meta_err(e, "track_info_fetch_failed", StatusCode::BAD_GATEWAY),
     }
@@ -1547,7 +1553,8 @@ async fn track_info_fetch_album(
         Err(r) => return r,
     };
     let cfg = state.config.lock_or_recover().clone();
-    match metadata::track_info_fetch_album(&cfg, &root, &state.db, &path).await {
+    let refill = body.fill_removed.unwrap_or(false);
+    match metadata::track_info_fetch_album(&cfg, &root, &state.db, &path, refill).await {
         Ok(v) => ok(v).into_response(),
         Err(e) => meta_err(e, "track_info_fetch_failed", StatusCode::BAD_GATEWAY),
     }
@@ -1628,7 +1635,8 @@ async fn track_info_save(
         Err(r) => return r,
     };
     let db = state.db.clone();
-    let res = blocking(move || metadata::track_info_save(&root, &db, &rel, patch)).await;
+    let embedded = state.embedded_options().enabled;
+    let res = blocking(move || metadata::track_info_save(&root, &db, &rel, patch, embedded)).await;
     match res {
         Ok(v) => ok(v).into_response(),
         Err(e) => meta_err(e, "track_info_save_failed", StatusCode::BAD_REQUEST),

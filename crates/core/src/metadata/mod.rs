@@ -8,6 +8,8 @@
 //!   [`Db::apply_track_meta`] / [`Db::apply_album_meta`], sidecar
 //!   `userEdited`), and a track title is only replaced while it is still the
 //!   file-name title;
+//! - a field a person emptied counts as edited, and only a fetch asked for
+//!   with `fill_removed` may fill it;
 //! - lyrics only come from lyric sources (LRCLIB) and are saved explicitly;
 //! - sidecar writes are atomic and serialized per file ([`sidecar`]).
 
@@ -24,7 +26,7 @@ pub mod sidecar;
 pub mod text;
 
 use crate::config::AppConfig;
-use crate::db::{CuratedTrackMeta, CuratedWrite, Db};
+use crate::db::{field, CuratedAlbumMeta, CuratedTrackMeta, CuratedWrite, Db};
 use crate::path_util::{join_under_root, safe_rel_path, under_root};
 use anyhow::Result;
 use error::{MetaError, SourceError};
@@ -37,7 +39,9 @@ use providers::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use sidecar::{mark_user_edited, row_user_edited, FILE_TRACK};
+use sidecar::{
+    mark_emptied, mark_user_edited, row_emptied, row_user_edited, unmark_user_edited, FILE_TRACK,
+};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -47,6 +51,8 @@ pub use artwork::{
 };
 pub use text::{prepare_track_title_for_meta, sanitize_local_track_title_display};
 
+/// What a person saves of an album: a field left out stays as it is, an empty
+/// one is removed for good. An empty title goes back to the album's own.
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct AlbumMetaPatch {
@@ -58,6 +64,7 @@ pub struct AlbumMetaPatch {
     pub musicbrainz_release_id: Option<String>,
 }
 
+/// The same for a track; a number is removed with 0.
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct TrackMetaPatch {
@@ -79,6 +86,9 @@ pub struct AlbumFetchOptions {
     /// just the folder name (still never over a name a person typed).
     #[serde(default)]
     pub overwrite_title: bool,
+    /// Also fill what a person had emptied: they ask for this fetch.
+    #[serde(default)]
+    pub fill_removed: bool,
 }
 
 const AUDIO_EXTS: &[&str] = &[
@@ -150,12 +160,92 @@ fn leading_number(stem: &str) -> Option<i64> {
 
 /// `user_fields` bit mask of a track / album row (0 when unknown).
 fn db_user_fields(db: &Db, table: &str, key_col: &str, key: &str) -> i64 {
-    let sql = format!("SELECT COALESCE(user_fields, 0) FROM {table} WHERE {key_col} = ?1");
+    db_field_mask(db, "user_fields", table, key_col, key)
+}
+
+fn db_field_mask(db: &Db, mask: &str, table: &str, key_col: &str, key: &str) -> i64 {
+    let sql = format!("SELECT {mask} FROM {table} WHERE {key_col} = ?1");
     db.with_conn(|c| {
         Ok(c.query_row(&sql, [key], |r| r.get::<_, i64>(0))
             .unwrap_or(0))
     })
     .unwrap_or(0)
+}
+
+/// What a saved form says about one field.
+#[derive(Debug, Clone, PartialEq)]
+enum FieldEdit {
+    Keep,
+    Set(Value),
+    /// Emptied: the value goes and stays away (a title: back to the file's).
+    Clear,
+}
+
+impl FieldEdit {
+    /// `had`: there is a value to remove. Forms send every box with each
+    /// save, and one that was blank all along says nothing.
+    fn text(sent: Option<&str>, had: bool) -> Self {
+        match sent.map(str::trim) {
+            None => Self::Keep,
+            Some("") if had => Self::Clear,
+            Some("") => Self::Keep,
+            Some(v) => Self::Set(json!(v)),
+        }
+    }
+
+    fn number(sent: Option<i64>, had: bool) -> Self {
+        match sent {
+            Some(n) if n > 0 => Self::Set(json!(n)),
+            Some(_) if had => Self::Clear,
+            _ => Self::Keep,
+        }
+    }
+
+    fn as_text(&self) -> Option<String> {
+        match self {
+            Self::Set(Value::String(s)) => Some(s.clone()),
+            _ => None,
+        }
+    }
+
+    fn as_number(&self) -> Option<i64> {
+        match self {
+            Self::Set(v) => v.as_i64(),
+            _ => None,
+        }
+    }
+
+    /// `bit` when the field was emptied.
+    fn removed(&self, bit: i64) -> i64 {
+        if *self == Self::Clear {
+            bit
+        } else {
+            0
+        }
+    }
+}
+
+fn has_text(v: Option<&str>) -> bool {
+    v.is_some_and(|s| !s.trim().is_empty())
+}
+
+/// A genre the lists show ("Other" and the like count as none).
+fn has_genre(v: Option<&str>) -> bool {
+    v.is_some_and(|g| !crate::db::text::split_genres(g).is_empty())
+}
+
+/// Put what a person saved into a sidecar row, marked `userEdited`.
+fn write_edits(row: &mut serde_json::Map<String, Value>, edits: &[(&str, &FieldEdit)]) {
+    for (key, edit) in edits {
+        match edit {
+            FieldEdit::Keep => {}
+            FieldEdit::Set(v) => {
+                row.insert((*key).to_string(), v.clone());
+                mark_user_edited(row, &[key]);
+            }
+            FieldEdit::Clear => mark_emptied(row, key),
+        }
+    }
 }
 
 fn skip(field: &str, reason: &str) -> Value {
@@ -166,12 +256,14 @@ fn skip(field: &str, reason: &str) -> Value {
 // Sidecars
 // ---------------------------------------------------------------------------
 
-/// Album sidecar after a fetch: fields a person edited are kept, the title
-/// only when `apply_title`, the fetched title is kept as `fetchedTitle`.
+/// Album sidecar after a fetch: fields a person edited are kept (those they
+/// emptied too, unless `fill_removed`), the title only when `apply_title`, the
+/// fetched title is kept as `fetchedTitle`.
 fn merge_album_sidecar(
     dir: &Path,
     meta: &FetchedAlbumMeta,
     apply_title: bool,
+    fill_removed: bool,
     tracklist: &[discogs::DiscogsTrackEntry],
     local_tracks: usize,
 ) -> Result<Value> {
@@ -179,7 +271,10 @@ fn merge_album_sidecar(
         let row = Value::Object(obj.clone());
         let mut set = |key: &str, v: Option<Value>| {
             if let Some(v) = v.filter(|v| !v.is_null()) {
-                if !row_user_edited(&row, key) {
+                if fill_removed && row_emptied(&row, key) {
+                    unmark_user_edited(obj, key);
+                    obj.insert(key.into(), v);
+                } else if !row_user_edited(&row, key) {
                     obj.insert(key.into(), v);
                 }
             }
@@ -236,23 +331,18 @@ fn merge_album_sidecar(
     })
 }
 
-/// Merge one file's entry in `kord-trackinfo.json`. `user`: a person typed
-/// these values (they are marked `userEdited`); otherwise fields a person
-/// edited are kept.
+/// Merge what a fetch found into one file's entry of `kord-trackinfo.json`:
+/// fields a person edited are kept, those they emptied too unless
+/// `fill_removed`.
 fn merge_track_sidecar(
     album_dir: &Path,
     filename: &str,
     meta: &FetchedTrackMeta,
-    user: bool,
+    fill_removed: bool,
 ) -> Result<()> {
-    sidecar::mutate_tracks(album_dir, |obj| {
-        let entry = obj.entry(filename.to_string()).or_insert_with(|| json!({}));
-        if !entry.is_object() {
-            *entry = json!({});
-        }
-        let row_snapshot = entry.clone();
-        let e = entry.as_object_mut().expect("object ensured above");
-        let mut written: Vec<&str> = Vec::new();
+    edit_track_row(album_dir, filename, |e| {
+        let before = Value::Object(e.clone());
+        let mut written = false;
         let fields: [(&str, Value); 6] = [
             ("title", json!(meta.title)),
             ("releaseDate", json!(meta.release_date)),
@@ -262,23 +352,38 @@ fn merge_track_sidecar(
             ("discNumber", json!(meta.disc_number)),
         ];
         for (key, v) in fields {
-            if v.is_null() || (!user && row_user_edited(&row_snapshot, key)) {
+            let refill = fill_removed && row_emptied(&before, key);
+            if v.is_null() || (!refill && row_user_edited(&before, key)) {
                 continue;
             }
-            e.insert(key.to_string(), v);
-            written.push(key);
-        }
-        if let Some(s) = &meta.source {
-            if user || !written.is_empty() {
-                e.insert("source".into(), json!(s));
+            if refill {
+                unmark_user_edited(e, key);
             }
+            e.insert(key.to_string(), v);
+            written = true;
+        }
+        if let Some(s) = meta.source.as_ref().filter(|_| written) {
+            e.insert("source".into(), json!(s));
         }
         if let Some(u) = &meta.url {
             e.insert("url".into(), json!(u));
         }
-        if user && !written.is_empty() {
-            mark_user_edited(e, &written);
+    })
+}
+
+/// Read-modify-write one file's entry of `kord-trackinfo.json`.
+fn edit_track_row(
+    album_dir: &Path,
+    filename: &str,
+    f: impl FnOnce(&mut serde_json::Map<String, Value>),
+) -> Result<()> {
+    sidecar::mutate_tracks(album_dir, |obj| {
+        let entry = obj.entry(filename.to_string()).or_insert_with(|| json!({}));
+        if !entry.is_object() {
+            *entry = json!({});
         }
+        let e = entry.as_object_mut().expect("object ensured above");
+        f(e);
         e.insert("fetchedAt".into(), json!(chrono::Utc::now().to_rfc3339()));
         Ok((true, ()))
     })
@@ -374,7 +479,8 @@ pub async fn album_info_fetch_with(
     let mut skipped = Vec::new();
     let side = sidecar::read_object(&sidecar::album_read_path(&dir));
     let user_bits = db_user_fields(db, "albums", "folder_key", &rel);
-    let title_user = row_user_edited(&side, "title") || user_bits & crate::db::field::TITLE != 0;
+    let title_user = user_bits & field::TITLE != 0
+        || (row_user_edited(&side, "title") && !(opts.fill_removed && row_emptied(&side, "title")));
     let fetched_title = fetched.title.clone().filter(|t| !t.trim().is_empty());
     let title_changes = fetched_title
         .as_deref()
@@ -412,8 +518,17 @@ pub async fn album_info_fetch_with(
     if fetched.expected_track_count.is_none() && local_tracks > 0 {
         skipped.push(skip("expectedTrackCount", "contradicts_local_tracks"));
     }
-    let sidecar_json =
-        merge_album_sidecar(&dir, &to_db, apply_title, &outcome.tracklist, local_tracks)?;
+    let sidecar_json = merge_album_sidecar(
+        &dir,
+        &to_db,
+        apply_title,
+        opts.fill_removed,
+        &outcome.tracklist,
+        local_tracks,
+    )?;
+    if opts.fill_removed {
+        db.reopen_emptied_album(&rel, album_fields_in(&to_db))?;
+    }
     db.apply_album_meta(&rel, &to_db)?;
     clear_contradicting_expected_count(db, &rel, local_tracks);
     Ok(json!({
@@ -428,6 +543,20 @@ pub async fn album_info_fetch_with(
         "errors": outcome.errors,
         "album": sidecar_json,
     }))
+}
+
+/// `db::field` bits of what a fetch found for an album (not its title).
+fn album_fields_in(meta: &FetchedAlbumMeta) -> i64 {
+    [
+        (&meta.release_date, field::RELEASE_DATE),
+        (&meta.genre, field::GENRE),
+        (&meta.label, field::LABEL),
+        (&meta.country, field::COUNTRY),
+        (&meta.musicbrainz_release_id, field::MUSICBRAINZ),
+    ]
+    .iter()
+    .filter(|(value, _)| has_text(value.as_deref()))
+    .fold(0, |mask, (_, bit)| mask | bit)
 }
 
 /// Clear `albums.expected_track_count` when it contradicts the folder
@@ -452,6 +581,9 @@ fn clear_contradicting_expected_count(db: &Db, folder_key: &str, local: usize) {
 }
 
 /// Manual album save (a person typed it: marked `userEdited`, wins in DB).
+/// See [`AlbumMetaPatch`] for what an empty field does. The album's genre is
+/// also its tracks': a new one replaces theirs, an emptied one is taken away
+/// from them (they keep the genres the album did not have).
 pub fn album_info_save(
     music_root: &Path,
     db: &Db,
@@ -460,56 +592,133 @@ pub fn album_info_save(
 ) -> Result<Value> {
     let dir = album_dir(music_root, album_path)?;
     let rel = safe_rel_path(album_path)?;
+    let (album, _) = album_names(db, &rel);
+    let side = sidecar::read_object(&sidecar::album_read_path(&dir));
+    // An album the catalog does not know yet: what the form says goes.
+    let had = |value: fn(&crate::db::Album) -> Option<&str>| {
+        album.as_ref().is_none_or(|a| has_text(value(a)))
+    };
     let mut patch = patch;
-    if let Some(g) = patch.genre.take() {
-        // An explicit empty genre clears it; otherwise a cleaned token list.
-        patch.genre = Some(genres::normalize_genre_string(&g).unwrap_or_default());
-    }
-    let j = sidecar::mutate_album(&dir, |obj| {
-        let mut written = Vec::new();
-        let mut set = |key: &'static str, v: &Option<String>| {
-            if let Some(v) = v {
-                obj.insert(key.into(), json!(v.trim()));
-                written.push(key);
+    patch.genre = patch
+        .genre
+        .map(|g| genres::normalize_genre_string(&g).unwrap_or_default());
+    let own_title = has_text(side.get("title").and_then(Value::as_str))
+        || field::TITLE
+            & db_field_mask(
+                db,
+                "edited_fields | user_fields",
+                "albums",
+                "folder_key",
+                &rel,
+            )
+            != 0;
+    let title = FieldEdit::text(patch.title.as_deref(), own_title);
+    let date = FieldEdit::text(
+        patch.release_date.as_deref(),
+        had(|a| a.release_date.as_deref()),
+    );
+    let old_genre = album.as_ref().and_then(|a| a.genre.clone());
+    let genre = FieldEdit::text(
+        patch.genre.as_deref(),
+        album.is_none() || has_genre(old_genre.as_deref()),
+    );
+    let label = FieldEdit::text(patch.label.as_deref(), had(|a| a.label.as_deref()));
+    let country = FieldEdit::text(patch.country.as_deref(), had(|a| a.country.as_deref()));
+    let release_id = FieldEdit::text(
+        patch.musicbrainz_release_id.as_deref(),
+        had(|a| a.musicbrainz_release_id.as_deref()),
+    );
+    let sidecar_json = sidecar::mutate_album(&dir, |obj| {
+        let edits = [
+            ("title", &title),
+            ("releaseDate", &date),
+            ("genre", &genre),
+            ("label", &label),
+            ("country", &country),
+        ];
+        write_edits(obj, &edits);
+        match &release_id {
+            // Looked up, not typed: a later fetch may correct it.
+            FieldEdit::Set(v) => {
+                unmark_user_edited(obj, "musicbrainzReleaseId");
+                obj.insert("musicbrainzReleaseId".into(), v.clone());
             }
-        };
-        set("title", &patch.title);
-        set("releaseDate", &patch.release_date);
-        set("genre", &patch.genre);
-        set("label", &patch.label);
-        set("country", &patch.country);
-        set("musicbrainzReleaseId", &patch.musicbrainz_release_id);
-        let user_fields: Vec<&str> = written
-            .iter()
-            .copied()
-            .filter(|k| *k != "musicbrainzReleaseId")
-            .collect();
-        if !user_fields.is_empty() {
-            mark_user_edited(obj, &user_fields);
+            edit => write_edits(obj, &[("musicbrainzReleaseId", edit)]),
         }
         obj.insert("editedAt".into(), json!(chrono::Utc::now().to_rfc3339()));
         Ok((true, Value::Object(obj.clone())))
     })?;
+    db.apply_curated_album(
+        &rel,
+        &CuratedAlbumMeta {
+            title: title.as_text(),
+            release_date: date.as_text(),
+            genre: genre.as_text(),
+            label: label.as_text(),
+            country: country.as_text(),
+            musicbrainz_release_id: release_id.as_text(),
+            removed_mask: date.removed(field::RELEASE_DATE)
+                | genre.removed(field::GENRE)
+                | label.removed(field::LABEL)
+                | country.removed(field::COUNTRY)
+                | release_id.removed(field::MUSICBRAINZ),
+            ..Default::default()
+        },
+        CuratedWrite::User,
+    )?;
+    if title == FieldEdit::Clear {
+        db.reset_album_title(&rel)?;
+    }
+    match &genre {
+        FieldEdit::Set(Value::String(g)) => db.set_album_tracks_genre(&rel, g)?,
+        FieldEdit::Clear => {
+            take_genre_from_tracks(music_root, db, &rel, old_genre.as_deref().unwrap_or(""))?
+        }
+        _ => {}
+    }
     let meta = FetchedAlbumMeta {
         ok: true,
-        title: patch.title.clone(),
-        release_date: patch.release_date.clone(),
-        genre: patch.genre.clone().filter(|g| !g.is_empty()),
-        label: patch.label.clone(),
-        country: patch.country.clone(),
+        title: patch.title,
+        release_date: patch.release_date,
+        genre: patch.genre.filter(|g| !g.is_empty()),
+        label: patch.label,
+        country: patch.country,
         source: Some("manual".into()),
-        musicbrainz_release_id: patch.musicbrainz_release_id.clone(),
+        musicbrainz_release_id: patch.musicbrainz_release_id,
         ..Default::default()
     };
-    db.apply_album_meta(&rel, &meta)?;
-    if let Some(g) = patch.genre.as_deref().filter(|g| !g.is_empty()) {
-        db.set_album_tracks_genre(&rel, g)?;
-    }
     Ok(json!({
         "albumPath": rel,
         "meta": meta,
-        "album": j,
+        "album": sidecar_json,
+        // As the lists show it from now on.
+        "libraryAlbum": album_names(db, &rel).0,
     }))
+}
+
+/// The album's `genre` was emptied: its tracks lose it too.
+fn take_genre_from_tracks(music_root: &Path, db: &Db, album_rel: &str, genre: &str) -> Result<()> {
+    use crate::db::text::{genre_key, split_genres};
+    let gone: Vec<String> = split_genres(genre).iter().map(|g| genre_key(g)).collect();
+    for track in db.tracks_by_album_folder(album_rel)? {
+        let had = split_genres(track.genre.as_deref().unwrap_or(""));
+        let left: Vec<String> = had
+            .iter()
+            .filter(|g| !gone.contains(&genre_key(g)))
+            .cloned()
+            .collect();
+        if left.len() == had.len() {
+            continue;
+        }
+        let patch = TrackMetaPatch {
+            genre: Some(left.join("; ")),
+            ..Default::default()
+        };
+        if let Err(e) = track_info_save(music_root, db, &track.rel_path, patch, false) {
+            tracing::warn!(error = %e, rel = %track.rel_path, "album genre not taken from the track");
+        }
+    }
+    Ok(())
 }
 
 // ---------------------------------------------------------------------------
@@ -625,6 +834,7 @@ async fn fetch_one_track(
     db: &Db,
     rel_path: &str,
     ctx: &AlbumCtx,
+    fill_removed: bool,
 ) -> Result<Value> {
     let (rel, abs) = track_file(music_root, rel_path)?;
     let fname = abs
@@ -634,7 +844,9 @@ async fn fetch_one_track(
         .to_string();
     let stem = file_stem(&fname).to_string();
     let parent = abs.parent().map(Path::to_path_buf).unwrap_or_default();
-    let track = db.track_by_rel(&rel)?;
+    let track = db.library_track_by_rel(&rel)?;
+    let disc_number = track.as_ref().and_then(|t| t.disc_number);
+    let track = track.map(|t| t.track);
     let row = track_sidecar_row(&parent, &fname);
     let artist = track
         .as_ref()
@@ -662,7 +874,19 @@ async fn fetch_one_track(
     let fetched = outcome.meta.clone();
 
     let user_bits = db_user_fields(db, "tracks", "rel_path", &rel);
-    let edited = |field: &str, bit: i64| row_user_edited(&row, field) || user_bits & bit != 0;
+    // What a person emptied is edited too, unless they ask to fill it.
+    let has = |bit: i64| match (bit, &track) {
+        (field::GENRE, Some(t)) => t.genre.is_some(),
+        (field::RELEASE_DATE, Some(t)) => t.release_date.is_some(),
+        (field::TRACK_NUMBER, Some(t)) => t.track_number.is_some(),
+        (field::DISC_NUMBER, _) => disc_number.is_some(),
+        // Never blank: a title is typed, or the file's own.
+        _ => user_bits & bit != 0,
+    };
+    let edited = |key: &str, bit: i64| {
+        let emptied = !has(bit) && (user_bits & bit != 0 || row_emptied(&row, key));
+        (user_bits & bit != 0 || row_user_edited(&row, key)) && !(fill_removed && emptied)
+    };
     let mut skipped = Vec::new();
     let mut applied = FetchedTrackMeta {
         ok: true,
@@ -670,7 +894,6 @@ async fn fetch_one_track(
         url: fetched.url.clone(),
         ..Default::default()
     };
-    use crate::db::field;
     // Title: only over a file-name title, never over an edited one.
     if let Some(t) = fetched
         .title
@@ -722,19 +945,36 @@ async fn fetch_one_track(
         }
     }
     let mut applied_fields = Vec::new();
-    for (name, set) in [
-        ("title", applied.title.is_some()),
-        ("trackNumber", applied.track_number.is_some()),
-        ("discNumber", applied.disc_number.is_some()),
-        ("genre", applied.genre.is_some()),
-        ("releaseDate", applied.release_date.is_some()),
+    let mut applied_mask = 0;
+    for (name, bit, set) in [
+        ("title", field::TITLE, applied.title.is_some()),
+        (
+            "trackNumber",
+            field::TRACK_NUMBER,
+            applied.track_number.is_some(),
+        ),
+        (
+            "discNumber",
+            field::DISC_NUMBER,
+            applied.disc_number.is_some(),
+        ),
+        ("genre", field::GENRE, applied.genre.is_some()),
+        (
+            "releaseDate",
+            field::RELEASE_DATE,
+            applied.release_date.is_some(),
+        ),
     ] {
         if set {
             applied_fields.push(name);
+            applied_mask |= bit;
         }
     }
     if !applied_fields.is_empty() {
-        merge_track_sidecar(&parent, &fname, &applied, false)?;
+        merge_track_sidecar(&parent, &fname, &applied, fill_removed)?;
+        if fill_removed {
+            db.reopen_emptied_track(&rel, applied_mask)?;
+        }
         db.apply_track_meta(&rel, &applied)?;
     }
     Ok(json!({
@@ -770,17 +1010,19 @@ async fn fetch_one_track(
 
 /// Fetch one track's metadata (album tracklist first, then checked
 /// searches) and apply what is allowed. `Err` with code `no_match` when no
-/// provider result is close enough (nothing written).
+/// provider result is close enough (nothing written). `fill_removed`: also
+/// what a person had emptied.
 pub async fn track_info_fetch(
     cfg: &AppConfig,
     music_root: &Path,
     db: &Db,
     rel_path: &str,
+    fill_removed: bool,
 ) -> Result<Value> {
     let (rel, _) = track_file(music_root, rel_path)?;
     let album_rel = rel.rsplit_once('/').map(|(a, _)| a).unwrap_or("");
     let ctx = album_ctx(cfg, music_root, db, album_rel).await;
-    let mut v = fetch_one_track(music_root, db, &rel, &ctx).await?;
+    let mut v = fetch_one_track(music_root, db, &rel, &ctx, fill_removed).await?;
     if let Some(o) = v.as_object_mut() {
         if !ctx.errors.is_empty() {
             o.insert("tracklistErrors".into(), json!(ctx.errors));
@@ -797,6 +1039,7 @@ pub async fn track_info_fetch_album(
     music_root: &Path,
     db: &Db,
     album_path: &str,
+    fill_removed: bool,
 ) -> Result<Value> {
     let dir = album_dir(music_root, album_path)?;
     let rel_album = safe_rel_path(album_path)?;
@@ -816,7 +1059,7 @@ pub async fn track_info_fetch_album(
     let mut out_tracks = Vec::new();
     let mut errors = Vec::new();
     for rel in rels {
-        match fetch_one_track(music_root, db, &rel, &ctx).await {
+        match fetch_one_track(music_root, db, &rel, &ctx, fill_removed).await {
             Ok(v) => {
                 fetched += 1;
                 out_tracks.push(v);
@@ -889,51 +1132,134 @@ pub async fn track_lyrics_fetch(music_root: &Path, db: &Db, rel_path: &str) -> R
 
 /// Manual track save: a person typed it (DB user mode, sidecar
 /// `userEdited`). Genres are cleaned; lyrics replace existing ones only here.
+/// See [`TrackMetaPatch`] for what an empty field does. `embedded`: the tags
+/// are read for the title a track goes back to.
 pub fn track_info_save(
     music_root: &Path,
     db: &Db,
     rel_path: &str,
     patch: TrackMetaPatch,
+    embedded: bool,
 ) -> Result<Value> {
     let (rel, abs) = track_file(music_root, rel_path)?;
+    let (Some(dir), Some(fname)) = (abs.parent(), abs.file_name().and_then(|s| s.to_str())) else {
+        return Err(MetaError::invalid_path().err());
+    };
+    let track = db.library_track_by_rel(&rel)?;
+    // A file the catalog does not know yet: what the form says goes.
+    let had = |value: fn(&crate::db::LibraryTrack) -> bool| track.as_ref().is_none_or(value);
+    let own_title = has_text(
+        track_sidecar_row(dir, fname)
+            .get("title")
+            .and_then(Value::as_str),
+    ) || field::TITLE
+        & db_field_mask(
+            db,
+            "edited_fields | user_fields",
+            "tracks",
+            "rel_path",
+            &rel,
+        )
+        != 0;
+    let title = FieldEdit::text(patch.title.as_deref(), own_title);
+    let date = FieldEdit::text(
+        patch.release_date.as_deref(),
+        had(|t| has_text(t.track.release_date.as_deref())),
+    );
     let genre = patch
         .genre
         .as_deref()
         .map(|g| genres::normalize_genre_string(g).unwrap_or_default());
+    let genre = FieldEdit::text(
+        genre.as_deref(),
+        had(|t| has_genre(t.track.genre.as_deref())),
+    );
+    let mut lyrics = FieldEdit::text(
+        patch.lyrics.as_deref(),
+        had(|t| has_text(t.track.lyrics.as_deref())),
+    );
+    // Editors up to 5.4 send the words back with every save: the file's own
+    // are not typed for that.
+    let words = track.as_ref().and_then(|t| t.track.lyrics.as_deref());
+    if words.is_some_and(|w| lyrics.as_text().as_deref() == Some(w.trim())) {
+        lyrics = FieldEdit::Keep;
+    }
+    let track_no = FieldEdit::number(patch.track_number, had(|t| t.track.track_number.is_some()));
+    let disc_no = FieldEdit::number(patch.disc_number, had(|t| t.disc_number.is_some()));
+    let source = patch
+        .source
+        .clone()
+        .filter(|s| has_text(Some(s)))
+        .unwrap_or_else(|| "manual".into());
+    let edits = [
+        ("title", &title),
+        ("releaseDate", &date),
+        ("genre", &genre),
+        ("lyrics", &lyrics),
+        ("trackNumber", &track_no),
+        ("discNumber", &disc_no),
+    ];
+    let nothing = edits.iter().all(|(_, e)| **e == FieldEdit::Keep)
+        && patch.source.is_none()
+        && patch.url.is_none();
+    if !nothing {
+        edit_track_row(dir, fname, |row| {
+            write_edits(row, &edits);
+            row.insert("source".into(), json!(source));
+            match patch.url.as_deref().map(str::trim) {
+                Some("") => {
+                    row.remove("url");
+                }
+                Some(url) => {
+                    row.insert("url".into(), json!(url));
+                }
+                None => {}
+            }
+        })?;
+        db.apply_curated_track(
+            &rel,
+            &CuratedTrackMeta {
+                title: title.as_text(),
+                release_date: date.as_text(),
+                genre: genre.as_text(),
+                track_number: track_no.as_number(),
+                disc_number: disc_no.as_number(),
+                lyrics: lyrics.as_text(),
+                source: Some(source.clone()),
+                url: patch.url.clone(),
+                removed_mask: date.removed(field::RELEASE_DATE)
+                    | genre.removed(field::GENRE)
+                    | lyrics.removed(field::LYRICS)
+                    | track_no.removed(field::TRACK_NUMBER)
+                    | disc_no.removed(field::DISC_NUMBER),
+                ..Default::default()
+            },
+            CuratedWrite::User,
+        )?;
+        if title == FieldEdit::Clear {
+            let artist = track.as_ref().map(|t| t.track.artist_name.as_str());
+            let own = crate::scan::own_title(&abs, artist.unwrap_or_default(), embedded);
+            db.reset_track_title(&rel, &own.0, own.1)?;
+        }
+    }
     let meta = FetchedTrackMeta {
         ok: true,
-        title: patch.title.clone(),
-        release_date: patch.release_date.clone(),
-        genre: genre.clone(),
-        lyrics: patch.lyrics.clone(),
+        title: patch.title,
+        release_date: patch.release_date,
+        genre: patch.genre,
+        lyrics: patch.lyrics,
         track_number: patch.track_number,
         disc_number: patch.disc_number,
-        source: patch.source.clone().or(Some("manual".into())),
-        url: patch.url.clone(),
+        source: Some(source),
+        url: patch.url,
         duration_ms: None,
     };
-    if let (Some(parent), Some(fname)) = (abs.parent(), abs.file_name().and_then(|s| s.to_str())) {
-        merge_track_sidecar(parent, fname, &meta, true)?;
-    }
-    db.apply_curated_track(
-        &rel,
-        &CuratedTrackMeta {
-            title: meta.title.clone(),
-            release_date: meta.release_date.clone(),
-            genre: genre.filter(|g| !g.is_empty()),
-            track_number: meta.track_number,
-            disc_number: meta.disc_number,
-            lyrics: meta.lyrics.clone(),
-            source: meta.source.clone(),
-            url: meta.url.clone(),
-            ..Default::default()
-        },
-        CuratedWrite::User,
-    )?;
     Ok(json!({
         "ok": true,
         "relPath": rel,
         "meta": meta,
+        // As the lists show it from now on.
+        "track": db.library_track_by_rel(&rel)?,
     }))
 }
 
@@ -981,15 +1307,23 @@ pub async fn discogs_apply(
     meta.expected_track_count =
         sanitize_expected_track_count(meta.expected_track_count, local_tracks);
     // Choosing a release explicitly is a request to use its title, unless a
-    // person typed the album name.
+    // person typed the album name, and to fill what they had emptied.
     let side = sidecar::read_object(&sidecar::album_read_path(&dir));
-    let title_user = row_user_edited(&side, "title")
-        || db_user_fields(db, "albums", "folder_key", &rel_album) & crate::db::field::TITLE != 0;
+    let typed_title = |row: &Value| row_user_edited(row, "title") && !row_emptied(row, "title");
+    let title_user = typed_title(&side)
+        || db_user_fields(db, "albums", "folder_key", &rel_album) & field::TITLE != 0;
     if title_user {
         meta.title = None;
     }
-    let sidecar_json =
-        merge_album_sidecar(&dir, &meta, !title_user, &release.tracklist, local_tracks)?;
+    let sidecar_json = merge_album_sidecar(
+        &dir,
+        &meta,
+        !title_user,
+        true,
+        &release.tracklist,
+        local_tracks,
+    )?;
+    db.reopen_emptied_album(&rel_album, album_fields_in(&meta))?;
     db.apply_album_meta(&rel_album, &meta)?;
     clear_contradicting_expected_count(db, &rel_album, local_tracks);
 
@@ -1017,14 +1351,15 @@ pub async fn discogs_apply(
                 (abs.parent(), abs.file_name().and_then(|n| n.to_str()))
             {
                 let row = track_sidecar_row(parent, fname);
-                if row_user_edited(&row, "title") {
+                if typed_title(&row) {
                     track_meta.title = None;
                 }
-                if let Err(e) = merge_track_sidecar(parent, fname, &track_meta, false) {
+                if let Err(e) = merge_track_sidecar(parent, fname, &track_meta, true) {
                     tracing::warn!(error = %e, rel = %d.rel_path, "discogs track sidecar not written");
                 }
             }
         }
+        db.reopen_emptied_track(&d.rel_path, field::TRACK_NUMBER | field::DISC_NUMBER)?;
         db.apply_discogs_track_meta(&d.rel_path, &track_meta)?;
         out_tracks.push(json!({
             "relPath": d.rel_path,
@@ -1132,7 +1467,7 @@ pub fn sanitize_track_titles(
                 .find(|t| t.rel_path == rel)
                 .map(|t| t.title.clone());
             let user_title = row_user_edited(&row, "title")
-                || db_user_fields(db, "tracks", "rel_path", &rel) & crate::db::field::TITLE != 0;
+                || db_user_fields(db, "tracks", "rel_path", &rel) & field::TITLE != 0;
             if user_title {
                 skipped.push(json!({
                     "albumRel": album_rel,

@@ -195,10 +195,15 @@ struct LyricsQuery {
 }
 
 impl LyricsQuery {
+    fn left_out(&self) -> bool {
+        self.lyrics.as_deref() == Some("0")
+    }
+
     fn db(&self, state: &AppState) -> crate::db::Db {
-        match self.lyrics.as_deref() {
-            Some("0") => state.db.without_lyrics(),
-            _ => state.db.clone(),
+        if self.left_out() {
+            state.db.without_lyrics()
+        } else {
+            state.db.clone()
         }
     }
 }

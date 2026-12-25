@@ -451,7 +451,7 @@ fn post_scan_metadata(
     root: &std::path::Path,
     folders: Option<&[String]>,
 ) {
-    crate::moves::follow_in_accounts(db, data_dir);
+    crate::moves::follow_moves(db, data_dir, root);
     match crate::backup::auto_import_legacy_once(db, data_dir, root) {
         Ok(Some(_)) => return,
         Ok(None) => {}

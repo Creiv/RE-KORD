@@ -744,6 +744,7 @@ pub async fn restore_backup_zip(
 
     // Legacy v2 stores fetched album/track meta in `.kord/rekord.db` (and sparsely in sidecars).
     // Next scans into its own hub DB — merge those fields after indexing paths.
+    crate::moves::follow_in_sidecars(&state.db, &music_root);
     let (album_meta_merged, track_meta_merged) =
         match sync_restored_library_metadata(&state.db, &music_root) {
             Ok(v) => v,
@@ -819,7 +820,7 @@ pub async fn restore_backup_zip(
 
     // Files this scan found under another name: the accounts just restored may
     // still know them by the old one.
-    crate::moves::follow_in_accounts(&state.db, &data_dir);
+    crate::moves::follow_moves(&state.db, &data_dir, &music_root);
 
     // Activity from extracted .kord if hub config lacked it.
     let activity_dest = data_dir.join("activity.jsonl");

@@ -5,6 +5,7 @@ use super::*;
 use crate::db::{Db, LibraryTrack};
 use crate::selection::SelectionScope;
 use crate::studio::blocking;
+use serde_json::Value;
 
 #[derive(Deserialize)]
 pub(super) struct ListQuery {
@@ -166,6 +167,19 @@ pub(super) struct ChangesQuery {
     account_id: Option<String>,
 }
 
+/// A changed track, with a `null` for each field that may have been emptied:
+/// clients lay it over the copy they have, and lists leave empty ones out.
+fn changed_track(track: &LibraryTrack, lyrics: bool) -> Value {
+    let mut row = json!(track);
+    if let Some(row) = row.as_object_mut() {
+        let words = lyrics.then_some("lyrics");
+        for key in ["genre", "release_date", "url"].into_iter().chain(words) {
+            row.entry(key).or_insert(Value::Null);
+        }
+    }
+    row
+}
+
 /// Delta since a revision cursor: updated tracks + removed rel paths, only
 /// those of the account's library selection. A cursor made for another
 /// selection gets `full`: what changed is what the account sees, not a track.
@@ -231,6 +245,10 @@ pub(super) async fn library_changes(
     match computed {
         Ok(Ok((updated, removed))) => {
             let truncated = updated.len() as i64 >= limit || removed.len() as i64 >= limit;
+            let updated: Vec<Value> = updated
+                .iter()
+                .map(|t| changed_track(t, !lyrics.left_out()))
+                .collect();
             ok(json!({
                 "revision": revision,
                 "full": truncated,

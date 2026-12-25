@@ -217,13 +217,14 @@ impl Db {
                 .tracks
                 .push((mv.old_rel.clone(), mv.new_rel.to_string()));
             if let Some(there) = track_id(&tx, mv.new_rel)? {
+                // Lyrics count as edited on rows from before 5.1: only those
+                // a person typed (or emptied) do here.
                 let edited: i64 = tx.query_row(
-                    "SELECT edited_fields | user_fields FROM tracks WHERE id = ?1",
-                    params![there],
+                    "SELECT (edited_fields & ~?2) | user_fields FROM tracks WHERE id = ?1",
+                    params![there, field::LYRICS],
                     |r| r.get(0),
                 )?;
-                // Lyrics count as edited on rows from before 5.1.
-                if edited & !field::LYRICS != 0 {
+                if edited != 0 {
                     copy_user_links(&tx, id, there)?;
                     drop_row(&tx, &mv.old_rel, id)?;
                     continue;
