@@ -11,24 +11,74 @@ one version number covers the hub, the clients and the packages.
   standby player in the media service plays the queue the app left behind (title, cover,
   next, previous, pause, calls and navigation prompts) and gives the track back, at the
   same second, when RE-KORD is opened. Tracks heard this way count in the statistics. It
-  only works without the app's page: visualizer, karaoke, crossfade and Plectr stay with
-  the web player.
+  only works when the app's page is closed or gives no sign of life: visualizer, karaoke,
+  crossfade and Plectr stay with the web player.
+- **Undo after Clear.** Clearing the queue or the history could not be taken back. A message
+  with *Undo* now stays for a few seconds: the queue comes back with its order, the current
+  track and the point it had reached.
+- **RE-KORD Server says why its hub did not start** (settings file, address, port, data
+  folder, access key), on the connect screen and in the *Hub not reachable* panel. The hub
+  also keeps a log, `hub.log` next to `hub.json` (1 MB plus the previous one); its warnings
+  and errors are in the admin panel under *Diagnostics*.
+- **Backups include the podcast sources**, which come back with a restore.
+- **The hub tells who it is**: `/api/v1/health` has a stable `hubId`, the same at every
+  address of that hub (hidden without the access key when one is set).
 
 ### Changed
 
+- **Much lighter library loading.** The lists of tracks no longer carry the lyrics of every
+  song, only whether it has them and of which kind; the words are read for the song playing
+  in *Listen* and for the one being edited. On a test library of 20,000 tracks, 60% of them
+  with synced lyrics, what is read at each start went from about 41 MB to 8 MB. It needs the
+  hub and the client of this version; older clients work as before.
+- **A change in the music folder re-indexes only the folders it is in**, not the whole
+  library. A download is indexed once, when it is complete, and no longer starts a second
+  scan of everything, also in the middle of a playlist.
+- **Less traffic while listening.** Counting a play or saving the queue position used to
+  send or receive every play count of the account, and the client then read the whole
+  account state again. Now only what changed travels.
+- **The artist list and the library of accounts with their own selection answer sooner**,
+  and make a small hub work less: the hub no longer reads every track for each request.
+- **Each hub has its own queue on the device.** Queue, position, recent tracks, unsent
+  plays, records and streak are now separate for each hub as well as for each account:
+  changing hub no longer mixes two libraries, and going back finds everything again. The
+  same hub reached another way (home network, tunnel) goes on without stopping the music.
+  What is already on the device stays with the first hub used after the update.
+- **Queue, title and position come back as soon as the app opens**, before the library has
+  loaded and also when the hub cannot be reached. A newer queue left by another device takes
+  their place, unless something was played or changed here in the meantime.
+- **Playlists on the phone.** A tapped playlist opened away from the row, and Back left the
+  section. It now opens as a page of its own; the arrow or Android's Back returns to the
+  list where you left it. On wider screens list and playlist stay side by side.
+- **Playlist covers without the downloads.** To draw the thumbnails the client downloaded
+  every playlist in full. The hub now sends each cover with the list (`cover` in
+  `/api/v1/playlists`); with an older hub only the playlists on screen are read.
+- **The admin panel says when the music folder is not there** (*waiting for the folder*),
+  instead of showing the automatic updates as running. When the folder is set with
+  `REKORD_MUSIC_ROOT` or `--music-root` it is shown as locked, with where to change it; the
+  folder saved in the panel is no longer overwritten and is used again when the variable is
+  removed. With Docker, change the mounted folder (`REKORD_MUSIC_HOST`).
+- **Listen address**: `127.0.0.1` alone means port 7420 and `localhost` is accepted. With an
+  address or a `hub.json` that cannot be read the hub does not start; RE-KORD Server used to
+  go on with the defaults, open to the whole network or with an empty library in another
+  folder.
+- **Studio: yt-dlp no longer reads the personal configuration** of the user running the hub,
+  which could send downloads to another folder or format. If you set a proxy there, set
+  `HTTPS_PROXY` for the hub instead.
+- **The hub's program is about a quarter smaller** (22.1 MB on Linux).
+- **Docker: `latest` moves only when a release is published**; an image built by hand no
+  longer replaces it.
 - **Android: the app keeps its own media log** (the last few hundred lines of what the
   shell saw: plays from the car, commands handed to the page, locks, the service's
   state, why Android last closed the app), on disk, across restarts. *Settings › System ›
   Copy report* appends it, so a play that did not start in the car can be explained from
   the phone, without a cable.
-
 - **Docker: the hub can run as you.** `REKORD_UID` and `REKORD_GID` in `.env` say who the
   hub runs as and whose its files are (uid 10001 as before when they are not set). They take
   the place of a `user:` line added to the compose file; with a rootless engine write 0 for
   both.
 - **Restoring a backup asks first** in *Settings › System* too, as the admin panel does:
   it used to start as soon as the ZIP was picked, the wrong one included.
-
 - **Android: less work with the screen off.** The notification, the lock screen and the
   Bluetooth controls were rewritten in full, cover included, every five seconds of music
   only to move the position, which Android works out by itself. Now they are when something
@@ -71,8 +121,8 @@ one version number covers the hub, the clients and the packages.
   send it twice, and a page that slept receives everything queued meanwhile in one burst.
   *Play* is now a command of its own that never pauses, on every platform. Refused by the
   system in the background it is retried, and while the hub is away it looks for it at once.
-- **Android: no title in the car, and PLAY did nothing until the app was opened.** The log
-  of a real phone showed two causes, both now fixed:
+- **Android: no title in the car, and PLAY did nothing until the app was opened.** The logs
+  of a real phone showed three causes, all now fixed:
   - An hour after a pause the media service left the foreground, and a minute later Android
     stopped it, media session included: no title in the car and nobody to send PLAY to.
     The session now lasts as long as the app, from the moment it is opened (it used to
@@ -80,6 +130,11 @@ one version number covers the hub, the clients and the packages.
   - When the phone had closed the app (memory, the "clean" button, an update of the system
     WebView), PLAY brought back the service but not the music, which lives in the app's
     page: Android does not let a locked phone open it. See the standby player above.
+  - After a minute or so of pause with the screen off, Android's browser engine freezes the
+    page: PLAY was taken and even answered, but the music started only when the screen was
+    turned on. The page is now woken for each command, and also in the middle of the music
+    when a dead zone or a slow hub has silenced it. If it still gives no sign of life within
+    five seconds, the standby player takes its place.
   A killed page process no longer takes the app down with it. Commands to the page are
   numbered and expire after two minutes: a page that wakes up runs each once, and a play
   pressed in the car does not start at home hours later.
@@ -104,6 +159,91 @@ one version number covers the hub, the clients and the packages.
   asked of that element, and the player asked for two while the deck was still empty, so
   the copy taken when the next track arrived could stay silent. No copy is asked of an
   empty deck any more, and the copy is taken again the moment the deck starts sounding.
+- **Files added or removed while the hub was off are found when it starts.** They used to
+  stay unknown until someone pressed *Sync* or another file changed. The hub compares the
+  folder with its catalog once and scans only if something differs.
+- **A music disk that is unplugged, or mounted after the hub, is picked up again by
+  itself.** Automatic updates used to stop until the hub was restarted. A renamed or missing
+  music folder no longer causes a failed scan every 6 seconds: the hub waits for it and
+  keeps the catalog. They also work when the folder holds one the hub may not read, such as
+  `lost+found` at the root of a Linux disk: that one is skipped, everything else is watched.
+- **Changing the music folder scans it at once.** The old library used to stay on screen
+  until a manual update. The same library in another place is only re-pointed, with
+  favourites and playlists kept, and a different one replaces it, also when the music is
+  copied later into a new, empty folder. Songs placed directly in an artist's folder play
+  again after the move; they used to answer "not found" until a full rebuild.
+- **An account with its own library no longer receives the songs of others.** Tracks it had
+  never added could enter its radio, mixes and statistics. Editing the selection now reaches
+  search, shuffle, radio and genres at once, also from another device.
+- ***Delete from disk* works on songs that are directly in an artist's folder or in the
+  library root.** It always answered that the deletion had failed.
+- **Starting or seeking an MP3, and opening a playlist, no longer wait for a running scan.**
+- **Long WMA, AIFF and ALAC files start even on a slow hub.** When the player stopped
+  waiting, the conversion started again from zero and could leave a large half-done file in
+  the cache for ever. Now it goes on until it is ready, and half-done files are removed when
+  the hub starts. Skipping through several such songs does not make the one you play wait
+  for the others.
+- **Files renamed or moved on the hub are followed by open apps**: the music goes on, queue,
+  favourites, open lists and media controls take the new path, and the play is counted once.
+- **The title shown and the song playing could differ.** While a track was loading,
+  *Previous*, *Next*, *Play* or starting the same track again left one title on screen and
+  another song playing; so did editing or shuffling the queue during a crossfade. *Previous*
+  now goes to the track before the one asked for, and *Repeat one* chosen during a crossfade
+  repeats the incoming track instead of ending in silence.
+- **Playback resumes where it was.** A track or podcast episode that was slow or failed to
+  load while resuming, or that the hub had to convert first, could start again from the
+  beginning; an episode could also be skipped. Reopening the app past the middle of a track
+  counted one more play each time, even without pressing play.
+- **A live radio station that dropped its connection gave way to the next song.** It is now
+  connected again, and *play* after a pause returns to what is on air.
+- **Reopening the app while a Chromecast was playing stopped the music on it.** The app now
+  follows what the Chromecast is playing.
+- **With the hub off behind a tunnel, the installed web app opened the tunnel's error
+  page.** It now opens as usual, says that the hub is unreachable and reconnects by itself;
+  messages no longer show the page's code, and Home fills when the hub is back.
+- **Changing hub, address or access key.** Typing a new access key while a track was playing
+  left the player stuck on the old address; music that was waiting for the hub did not go on
+  when the same hub was reached at another address; with the old hub slow to answer the two
+  libraries mixed, and the podcast page kept the shows of the previous one.
+- **Tracks of one place shown in another.** Changing account while the library was loading
+  mixed the tracks of the two accounts until the app was restarted, and opening two albums
+  or artists quickly on a slow connection could show one with the tracks of the other.
+- **With the browser's storage full**, play counts kept growing by themselves and nothing
+  synced any more.
+- **The album order *Added*** was forgotten at every restart.
+- **Album pages lead to the right place.** From an album found by search or opened from
+  another section, the arrow could lead to the list of all artists or to an artist visited
+  earlier. The artist's name now opens that album's artist, and the arrow returns to the
+  search results, with the words you typed, or to the artist. Back also skips an album
+  deleted in the meantime instead of showing it empty, and deleting an artist's last album
+  leads to the list of artists.
+- **Back closes the full screen only.** With the visualizer, the karaoke or Nebula in full
+  screen, Back also left the section. It now closes the full screen and stays where you
+  were.
+- **Studio › Listen shows the current state.** The exclude button did not change after a
+  tap, and moods edited on another device did not appear on the playing track. Both now
+  update at once; when the whole album is excluded the button says so.
+- **Large backups can be downloaded and restored** from the client and the admin panel, also
+  when they take longer than ten minutes, and an upload that is too large says so. A file
+  that cannot be read is left out instead of making the backup fail. If the page is closed
+  during a restore, *Jobs* shows how it ended.
+- **After a restore, favourites and other data you had removed came back** from the legacy
+  RE-KORD files at the next start, and so did a removed theme background.
+- **Themes**: a package that unpacks to an enormous size is refused instead of filling the
+  hub's memory.
+- **Access from outside.** After *Start tunnel* the public address and the QR code appear by
+  themselves, and so does the reason when the tunnel fails or drops, with what cloudflared
+  said, in the admin panel and in *Settings › Network*. It used to stay on *Tunnel
+  starting…*, and `api.trycloudflare.com` could be shown as your address.
+- **Admin panel**: the result of an action is no longer replaced by *Library ready* when
+  something else changes on the hub, and the panel asks the hub for much less while a job
+  runs.
+- **The hub stops at once even with pages open**, instead of waiting 10 seconds, and leaving
+  an artist's releases in Studio stops the track counts still to do.
+- **RE-KORD Server for Windows**: yt-dlp, ffmpeg and cloudflared no longer open console
+  windows.
+- **Docker and variables**: an empty `REKORD_MUSIC_ROOT` no longer stops the hub from
+  starting, and the health check works when `REKORD_BIND` is an address without a port.
 
 ## 5.4.0 — 2026-12-15
 
