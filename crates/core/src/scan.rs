@@ -630,12 +630,11 @@ impl<'a> Moves<'a> {
         self.new.retain(|f| !taken.contains(f.rel));
         self.changed.retain(|(f, ..)| !taken.contains(f.rel));
         // The file of a path that was left is a new one there.
-        let (new, changed) = std::mem::take(&mut self.changed)
+        let (new, changed): (Vec<_>, Vec<_>) = std::mem::take(&mut self.changed)
             .into_iter()
             .partition(|(f, ..)| left.contains(f.rel));
         self.changed = changed;
-        self.new
-            .extend(Vec::from_iter(new).into_iter().map(|(f, ..)| f));
+        self.new.extend(new.into_iter().map(|(f, ..)| f));
         self.found
             .extend(found.iter().map(|(old, f)| (old.clone(), f.rel)));
         let (gone_folders, kept_folders) = self.folders();

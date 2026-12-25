@@ -283,17 +283,17 @@ fn from_catalog(known: &Curated) -> Option<Row> {
             row.insert(key.to_string(), value.clone());
         }
     }
-    if row.is_empty() && known.user == 0 {
+    complete(&mut row, 0, known);
+    if row.is_empty() {
         return None;
     }
     // Even if empty: without a list the row could pass for a legacy one.
-    row.insert("userEdited".into(), json!([]));
+    row.entry("userEdited").or_insert(json!([]));
     for (key, value) in [("source", &known.source), ("url", &known.url)] {
         if let Some(value) = value {
             row.insert(key.into(), json!(value));
         }
     }
-    complete(&mut row, 0, known);
     Some(row)
 }
 
@@ -415,4 +415,99 @@ fn put_album(dir: &Path, row: Option<Row>) -> Result<()> {
         *there = row;
         Ok((changed, ()))
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A track with a typed title and an emptied genre, a fetched date and a
+    /// number from the tags.
+    fn track() -> Curated {
+        Curated {
+            values: vec![
+                (field::TITLE, json!("Typed")),
+                (field::RELEASE_DATE, json!("1994-08-01")),
+                (field::GENRE, Value::Null),
+                (field::TRACK_NUMBER, json!(3)),
+                (field::LYRICS, json!("la la")),
+            ],
+            edited: field::TITLE | field::RELEASE_DATE | field::GENRE,
+            user: field::TITLE | field::GENRE,
+            embedded: field::TRACK_NUMBER | field::LYRICS,
+            source: Some("manual".into()),
+            url: None,
+        }
+    }
+
+    fn row(row: Value) -> Value {
+        json!(track_row(Some(&row), "03.mp3", "02.mp3", &track()).unwrap())
+    }
+
+    #[test]
+    fn a_row_that_says_what_the_catalog_says_is_kept_as_it_is() {
+        let ours = json!({
+            "title": "Typed", "genre": null, "releaseDate": "1994", "trackNumber": 7,
+            "userEdited": ["title", "genre"], "fetchedAt": "2026-01-01", "source": "deezer",
+        });
+        assert_eq!(row(ours.clone()), ours);
+    }
+
+    #[test]
+    fn what_was_typed_and_is_missing_is_added() {
+        let found = json!({ "releaseDate": "1994-08-01", "source": "deezer", "userEdited": [] });
+        assert_eq!(
+            row(found),
+            json!({
+                "releaseDate": "1994-08-01", "source": "deezer",
+                "title": "Typed", "genre": null, "userEdited": ["title", "genre"],
+            })
+        );
+    }
+
+    #[test]
+    fn a_row_of_another_track_is_written_again() {
+        let ours = json!({
+            "title": "Typed", "releaseDate": "1994-08-01", "genre": null,
+            "userEdited": ["title", "genre"], "source": "manual",
+        });
+        for other in [
+            json!({ "title": "Another", "userEdited": ["title"] }),
+            json!({ "title": "Typed", "genre": "Jazz", "userEdited": ["title", "genre"] }),
+            json!({ "title": "Typed", "releaseDate": null, "userEdited": ["title", "releaseDate"] }),
+            json!({ "title": "Found for another", "source": "deezer" }),
+            json!({ "releaseDate": "2001", "source": "deezer" }),
+        ] {
+            assert_eq!(row(other.clone()), ours, "{other}");
+        }
+    }
+
+    /// The editors up to 5.4 sent the words of the file back with every save.
+    #[test]
+    fn an_old_copy_of_the_words_is_dropped() {
+        let old = json!({ "title": "Typed", "genre": null, "lyrics": "la",
+            "userEdited": ["title", "genre", "lyrics"] });
+        let kept = json!({ "title": "Typed", "genre": null, "userEdited": ["title", "genre"] });
+        assert_eq!(row(old), kept);
+    }
+
+    #[test]
+    fn nothing_typed_makes_no_row() {
+        let plain = Curated {
+            user: field::BPM,
+            ..Default::default()
+        };
+        assert_eq!(track_row(None, "03.mp3", "02.mp3", &plain), None);
+        let other = json!({ "title": "Another", "userEdited": ["title"] });
+        assert_eq!(track_row(Some(&other), "a.mp3", "b.mp3", &plain), None);
+        // The name it had is not a title.
+        let own = json!({ "title": "03", "genre": "Jazz" });
+        let found = Curated {
+            values: vec![(field::GENRE, json!("Jazz"))],
+            edited: field::GENRE,
+            ..Default::default()
+        };
+        let row = track_row(Some(&own), "03.mp3", "02.mp3", &found).unwrap();
+        assert_eq!(json!(row), json!({ "genre": "Jazz" }));
+    }
 }
