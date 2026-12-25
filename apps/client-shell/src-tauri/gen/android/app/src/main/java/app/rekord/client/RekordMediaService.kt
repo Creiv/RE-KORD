@@ -863,6 +863,7 @@ class RekordMediaService : MediaBrowserServiceCompat() {
     private fun render(state: NowPlaying) {
         if (!session.isActive) session.isActive = true
         requestArt(state.artworkUrl)
+        val now = SystemClock.elapsedRealtime()
         val redraw = drawn.show(
             MediaLook(
                 title = state.title,
@@ -874,6 +875,7 @@ class RekordMediaService : MediaBrowserServiceCompat() {
                 castTarget = castTarget,
                 opensToResume = opensToResume(),
             ),
+            now,
         )
         if (redraw) {
             session.setMetadata(
@@ -886,8 +888,8 @@ class RekordMediaService : MediaBrowserServiceCompat() {
                     .build(),
             )
         }
-        if (drawn.move(state.positionMs, state.playing, SystemClock.elapsedRealtime()) || redraw) showPosition(state)
-        val now = SystemClock.elapsedRealtime()
+        if (drawn.move(state.positionMs, state.playing, now) || redraw) showPosition(state)
+        val notify = redraw || drawn.settle(now)
         val graceLeft = ForegroundPolicy.graceLeft(now, lastActiveAt, PAUSE_GRACE_MS)
         val hold = ForegroundPolicy.holdForeground(
             playing = state.playing,
@@ -912,7 +914,7 @@ class RekordMediaService : MediaBrowserServiceCompat() {
         if (hold) {
             if (!inForeground) {
                 enterForeground(buildNotification(state))
-            } else if (redraw) {
+            } else if (notify) {
                 NotificationManagerCompat.from(this).notify(NOTIFICATION_ID, buildNotification(state))
             }
             if (!state.playing && !state.wantsPlay && !policy.armed && !remotePlay.pending && graceLeft > 0) {
@@ -938,7 +940,7 @@ class RekordMediaService : MediaBrowserServiceCompat() {
                 // from the notification wakes it first.
                 RekordMediaBridge.sleepIfHidden()
             }
-            if (leaving || redraw) {
+            if (leaving || notify) {
                 NotificationManagerCompat.from(this).notify(NOTIFICATION_ID, buildNotification(state))
             }
         }

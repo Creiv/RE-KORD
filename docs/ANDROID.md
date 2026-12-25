@@ -186,8 +186,9 @@ The Kotlin side lives in `gen/android`, all of it in versioned files:
 
 - `RekordDrawing.kt` — `DrawnMedia`: the page sends its state every 5 seconds, but metadata
   (cover included) and notification are rewritten only when something they show changed, and
-  the position only when it is more than 1.5 s from what Android extrapolates. Plain Kotlin,
-  `DrawnMediaTest`.
+  the position only when it is more than 1.5 s from what Android extrapolates. The
+  notification is written once more a few seconds after a change: Android drops updates that
+  come in a burst. Plain Kotlin, `DrawnMediaTest`.
 
 Service lifecycle: it is bound by the activity for the session, and started on the first track that plays or starts loading (Android 12+
 only allows a foreground service to start from the foreground, which is where that tap

@@ -24,7 +24,7 @@ class DrawnMediaTest {
         var looks = 0
         var positions = 0
         for (s in 0..60 step 5) {
-            if (drawn.show(look.copy())) looks++
+            if (drawn.show(look.copy(), 50_000L + s * 1_000L)) looks++
             // The page's clock and Android's are never in step to the millisecond.
             if (drawn.move(s * 1_000L + s % 7 * 100L, playing = true, now = 50_000L + s * 1_000L)) positions++
         }
@@ -35,7 +35,7 @@ class DrawnMediaTest {
     @Test
     fun whateverShowsIsDrawn() {
         val drawn = DrawnMedia()
-        assertTrue(drawn.show(look))
+        assertTrue(drawn.show(look, 0L))
         val cover = Any()
         for (next in listOf(
             look.copy(title = "Other"),
@@ -45,11 +45,28 @@ class DrawnMediaTest {
             look.copy(castTarget = "TV"),
             look.copy(opensToResume = true),
         )) {
-            assertTrue("$next", drawn.show(next))
-            assertFalse("$next again", drawn.show(next.copy()))
+            assertTrue("$next", drawn.show(next, 0L))
+            assertFalse("$next again", drawn.show(next.copy(), 0L))
         }
         drawn.forget()
-        assertTrue(drawn.show(look))
+        assertTrue(drawn.show(look, 0L))
+    }
+
+    /** The last of a burst of updates may be one Android dropped. */
+    @Test
+    fun aChangeIsDrawnOnceMoreWhenThingsAreQuiet() {
+        val drawn = DrawnMedia()
+        assertFalse("nothing shown yet", drawn.settle(10_000L))
+        for (n in 1..20) {
+            val now = 20_000L + n * 100L
+            assertTrue(drawn.show(look.copy(title = "Song $n"), now))
+            assertFalse("in the burst", drawn.settle(now + 90L))
+        }
+        assertTrue(drawn.settle(27_000L))
+        assertFalse("once", drawn.settle(32_000L))
+        assertTrue(drawn.show(look.copy(playing = false), 33_000L))
+        drawn.forget()
+        assertFalse("cleared", drawn.settle(60_000L))
     }
 
     @Test

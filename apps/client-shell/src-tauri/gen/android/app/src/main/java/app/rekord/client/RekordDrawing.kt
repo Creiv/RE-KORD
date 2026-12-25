@@ -25,14 +25,29 @@ data class MediaLook(
  */
 class DrawnMedia {
     private var look: MediaLook? = null
+    private var lookAt = 0L
+    private var settled = true
     private var positionMs = -1L
     private var positionAt = 0L
     private var running = false
 
     /** Is [next] different from what is shown? From now on it is what is shown. */
-    fun show(next: MediaLook): Boolean {
+    fun show(next: MediaLook, now: Long): Boolean {
         if (next == look) return false
         look = next
+        lookAt = now
+        settled = false
+        return true
+    }
+
+    /**
+     * Once more, a moment after the last change. Android drops the updates of a
+     * notification that come in a burst (over five a second: Next pressed again
+     * and again), the last one too, and another track would stay on show.
+     */
+    fun settle(now: Long): Boolean {
+        if (settled || now - lookAt < SETTLE_MS) return false
+        settled = true
         return true
     }
 
@@ -52,10 +67,12 @@ class DrawnMedia {
     /** The session was cleared: the next state is drawn in full. */
     fun forget() {
         look = null
+        settled = true
         positionMs = -1L
     }
 
     companion object {
         const val POSITION_SLACK_MS = 1_500L
+        private const val SETTLE_MS = 3_000L
     }
 }
