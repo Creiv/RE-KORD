@@ -305,23 +305,37 @@ fn follow_albums(
 ) -> Result<bool> {
     // Folder of an album → where its file may be.
     let mut files: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+    let mut look = |old, new| {
+        files.entry(new).or_insert_with(|| {
+            let at = moved.place(old);
+            if at == new {
+                vec![new]
+            } else {
+                vec![at, new]
+            }
+        });
+    };
     for (&old, &new) in &moved.albums {
-        let at = moved.place(old);
-        files.insert(new, if at == new { vec![new] } else { vec![at, new] });
+        look(old, new);
     }
-    for old in moved.albums.keys() {
-        files.entry(moved.place(old)).or_default();
-    }
-    // Another album's may have come over the one of an album that was there.
-    for (&at, folder) in folders {
-        if !folder.mixed {
-            continue;
-        }
-        let mut dir = at;
+    // Others stay, but another album's file came over theirs, or theirs went
+    // with a folder that has another name.
+    let renamed = moved.folders.iter().flat_map(|(old, new)| [*old, *new]);
+    let mixed = folders.iter().filter(|(_, f)| f.mixed).map(|(at, _)| *at);
+    for mut dir in renamed.chain(mixed) {
         while dir.contains('/') {
-            files.entry(dir).or_insert_with(|| vec![dir]);
+            look(dir, dir);
             dir = folder_of(dir);
         }
+    }
+    // Where it was is no longer the place of it.
+    let left: BTreeSet<&str> = files
+        .iter()
+        .flat_map(|(at, places)| places.iter().filter(move |place| *place != at))
+        .copied()
+        .collect();
+    for at in &left {
+        files.entry(at).or_default();
     }
     let read = |folder: &str| sidecar::read_object(&sidecar::album_read_path(&root.join(folder)));
     let found: HashMap<&str, Value> = files
@@ -346,7 +360,7 @@ fn follow_albums(
                 album_row(rows, folder, &album)
             }
             // Its tracks are another album's now, or there are none.
-            None if places.is_empty() => None,
+            None if left.contains(folder) => None,
             None => continue,
         };
         done &= written(&dir, put_album(&dir, row));

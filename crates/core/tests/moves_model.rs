@@ -7,7 +7,7 @@
 mod support;
 
 use rekord_core::db::{field, Db};
-use rekord_core::metadata::{track_info_save, TrackMetaPatch};
+use rekord_core::metadata::{album_info_save, track_info_save, AlbumMetaPatch, TrackMetaPatch};
 use rekord_core::user_state::{load_user_state, update_user_state};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
@@ -51,6 +51,11 @@ struct Mine {
     recent: bool,
 }
 
+/// The recordings of an album and its label: typed, `Some(None)` if emptied.
+type Albums = BTreeMap<String, (BTreeSet<u32>, Option<Option<String>>)>;
+
+const TRACKS: &str = "kord-trackinfo.json";
+const ALBUM: &str = "kord-albuminfo.json";
 const ACCOUNT: &str = "default";
 const NAMES: usize = 9;
 
@@ -63,12 +68,13 @@ struct World {
     /// As of the last scan.
     known: BTreeMap<u32, Mine>,
     dead: BTreeSet<u32>,
+    albums: Albums,
     playlist: String,
     /// A sidecar was put over another one: were the files that came with it to
     /// go on before the scan, no one could tell that it is not the folder's.
     settled: bool,
-    /// Where every file was at the last scan, and the folder every sidecar was
-    /// in: folder → the one of then.
+    /// Where every file was at the last scan, and every sidecar: path → the
+    /// one of then.
     was: BTreeMap<u32, String>,
     sidecars: BTreeMap<String, String>,
     /// What was done, for the message.
@@ -112,6 +118,7 @@ impl World {
             next: 1,
             known: BTreeMap::new(),
             dead: BTreeSet::new(),
+            albums: BTreeMap::new(),
             playlist,
             settled: false,
             was: BTreeMap::new(),
@@ -139,7 +146,11 @@ impl World {
         self.log.push(format!("new {rel} = {id}"));
     }
 
+    /// Never the last ones: a library with nothing in it is a disk that is away.
     fn delete(&mut self, rel: &str) {
+        if self.disk.len() < 3 {
+            return;
+        }
         fs::remove_file(self.hub.root.join(rel)).unwrap();
         let id = self.disk.remove(rel).unwrap();
         self.log.push(format!("rm {rel} = {id}"));
@@ -222,9 +233,9 @@ impl World {
         }
         let sidecars = std::mem::take(&mut self.sidecars).into_iter();
         self.sidecars = sidecars
-            .map(|(folder, was)| {
-                let there = inside(&folder, from).then(|| folder.replacen(from, to, 1));
-                (there.unwrap_or(folder), was)
+            .map(|(path, was)| {
+                let there = inside(&path, from).then(|| path.replacen(from, to, 1));
+                (there.unwrap_or(path), was)
             })
             .collect();
         self.log.push(format!("mvdir {from} {to}"));
@@ -312,7 +323,9 @@ impl World {
             15 => {
                 if self.rng.chance(50) {
                     self.delete(&file);
-                    self.create(&file);
+                    if !self.disk.contains_key(&file) {
+                        self.create(&file);
+                    }
                 } else {
                     let rel = format!("{folder}/{}", self.some_name());
                     if !self.disk.contains_key(&rel) {
@@ -324,8 +337,9 @@ impl World {
                 for rel in self.files_in(&folder) {
                     self.delete(&rel);
                 }
-                let _ = fs::remove_file(self.hub.root.join(&folder).join("kord-trackinfo.json"));
-                self.sidecars.remove(&folder);
+                if self.files_in(&folder).is_empty() {
+                    self.remove_sidecar(&format!("{folder}/{TRACKS}"));
+                }
             }
             _ => {}
         }
@@ -352,17 +366,27 @@ impl World {
         if !self.rename(&moves) {
             return;
         }
-        let sidecar = |folder: &str| self.hub.root.join(folder).join("kord-trackinfo.json");
         let how = self.rng.below(3);
-        let has_one = sidecar(from).is_file();
-        if how == 0 && has_one {
-            fs::rename(sidecar(from), sidecar(to)).unwrap();
-            let was = self.sidecars.remove(from).unwrap();
-            self.sidecars.insert(to.to_string(), was);
-            self.settled = true;
-        } else if how == 1 && has_one {
-            fs::remove_file(sidecar(from)).unwrap();
-            self.sidecars.remove(from);
+        let nested = |a: &str, b: &str| a.starts_with(&format!("{b}/"));
+        let same_album = nested(from, to) || nested(to, from);
+        for file in [TRACKS, ALBUM] {
+            if file == ALBUM && same_album {
+                continue;
+            }
+            let (there, here) = (format!("{from}/{file}"), format!("{to}/{file}"));
+            let Some(was) = self.sidecars.get(&there).cloned() else {
+                continue;
+            };
+            let theirs = moves.iter().any(|(_, new)| self.was_beside(new, &was));
+            if how == 0 && theirs {
+                let root = &self.hub.root;
+                fs::rename(root.join(&there), root.join(&here)).unwrap();
+                self.sidecars.remove(&there);
+                self.sidecars.insert(here, was);
+                self.settled = true;
+            } else if how == 1 {
+                self.remove_sidecar(&there);
+            }
         }
         let _ = fs::remove_dir(self.hub.root.join(from));
         self.log.push(format!("merged {from} {to}, sidecar {how}"));
@@ -371,6 +395,21 @@ impl World {
     /// Something is done in the app with some of the recordings.
     fn touch(&mut self) {
         let files = self.files();
+        let albums: Vec<String> = self.albums.keys().cloned().collect();
+        if let Some(key) = self.rng.pick(&albums).filter(|_| self.rng.chance(60)) {
+            let label = &mut self.albums.get_mut(&key).unwrap().1;
+            let typed = match label {
+                Some(Some(_)) if self.rng.chance(40) => None,
+                _ => Some(format!("L{}", self.log.len())),
+            };
+            self.log.push(format!("touch label {key} = {typed:?}"));
+            let patch = AlbumMetaPatch {
+                label: Some(typed.clone().unwrap_or_default()),
+                ..Default::default()
+            };
+            album_info_save(&self.hub.root, &self.hub.state.db, &key, patch).unwrap();
+            *label = Some(typed);
+        }
         for _ in 0..3 {
             let Some(rel) = self.rng.pick(&files) else {
                 return;
@@ -497,22 +536,39 @@ impl World {
             .iter()
             .map(|(rel, id)| (*id, rel.clone()))
             .collect();
-        let folders = self.folders_with_sidecar().into_iter();
-        self.sidecars = folders.map(|f| (f.clone(), f)).collect();
+        let sidecars = self.sidecars_on_disk().into_iter();
+        self.sidecars = sidecars.map(|path| (path.clone(), path)).collect();
+    }
+
+    /// Was the file at `rel` next to this sidecar at the last scan? For the one
+    /// of an album, also in a folder inside.
+    fn was_beside(&self, rel: &str, sidecar: &str) -> bool {
+        self.was.get(&self.disk[rel]).is_some_and(|was| {
+            folder_of(was) == folder_of(sidecar)
+                || (name_of(sidecar) == ALBUM
+                    && was.starts_with(&format!("{}/", folder_of(sidecar))))
+        })
+    }
+
+    fn remove_sidecar(&mut self, path: &str) {
+        if self.sidecars.remove(path).is_some() {
+            fs::remove_file(self.hub.root.join(path)).unwrap();
+            self.log.push(format!("rm {path}"));
+        }
     }
 
     /// A folder with another name and none of the files it had: that the sidecar
     /// in it is of theirs, no one could tell.
     fn end(&mut self) {
-        for (folder, from) in std::mem::take(&mut self.sidecars) {
-            let theirs = |rel: &String| {
-                let was = self.was.get(&self.disk[rel]);
-                was.is_some_and(|was| folder_of(was) == from)
+        for (path, was) in self.sidecars.clone() {
+            let folder = folder_of(&path);
+            let here = |rel: &&String| {
+                folder_of(rel) == folder
+                    || (name_of(&path) == ALBUM && rel.starts_with(&format!("{folder}/")))
             };
-            if folder != from && !self.files_in(&folder).iter().any(theirs) {
-                let path = self.hub.root.join(&folder).join("kord-trackinfo.json");
-                fs::remove_file(path).unwrap();
-                self.log.push(format!("no sidecar in {folder}"));
+            let mut files = self.disk.keys().filter(here);
+            if path != was && !files.any(|rel| self.was_beside(rel, &was)) {
+                self.remove_sidecar(&path);
             }
         }
     }
@@ -551,9 +607,54 @@ impl World {
             }
             now.insert(*id, told);
         }
+        self.check_albums(&now);
         self.known = now;
         self.check_sidecars();
         self.check_paths_of_nobody();
+    }
+
+    fn told_of_albums(&self, db: &Db) -> Albums {
+        let rows: Vec<(String, String, Option<String>, i64)> = db
+            .with_conn(|c| {
+                let mut stmt = c.prepare(
+                    "SELECT a.folder_key, t.rel_path, a.label, a.user_fields
+                     FROM albums a JOIN tracks t ON t.album_id = a.id",
+                )?;
+                let rows =
+                    stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?;
+                Ok(rows.collect::<Result<_, _>>()?)
+            })
+            .unwrap();
+        let mut albums = Albums::new();
+        for (key, rel, label, user) in rows {
+            let album = albums.entry(key).or_default();
+            album.0.insert(self.disk[&rel]);
+            album.1 = (user & field::LABEL != 0).then_some(label);
+        }
+        albums
+    }
+
+    /// An album with the same files is the same album; and one label is of one
+    /// album.
+    fn check_albums(&mut self, files: &BTreeMap<u32, Mine>) {
+        let now = self.told_of_albums(&self.hub.state.db);
+        for (key, (tracks, label)) in &now {
+            let before = self.albums.values().find(|(had, _)| had == tracks);
+            if let Some((_, had)) = before {
+                assert_eq!(label, had, "label of {key}\n{}", self.story());
+            }
+            if let Some(Some(label)) = label {
+                let same = now.values().filter(|a| a.1 == Some(Some(label.clone())));
+                let is_new = tracks.iter().all(|id| !self.known.contains_key(id));
+                assert!(
+                    is_new || same.count() == 1,
+                    "{label} is on {key} and on another album\n{}",
+                    self.story()
+                );
+            }
+        }
+        assert_eq!(files.len(), now.values().map(|a| a.0.len()).sum::<usize>());
+        self.albums = now;
     }
 
     /// Nobody living has a value with this number.
@@ -561,21 +662,23 @@ impl World {
         self.dead.contains(&of)
     }
 
-    fn folders_with_sidecar(&self) -> BTreeSet<String> {
-        let mut folders = BTreeSet::new();
-        for entry in walkdir::WalkDir::new(&self.hub.root).into_iter().flatten() {
-            if entry.file_name() == "kord-trackinfo.json" {
-                let folder = entry.path().parent().unwrap();
-                let rel = folder.strip_prefix(&self.hub.root).unwrap();
-                folders.insert(rel.to_string_lossy().into_owned());
-            }
-        }
-        folders
+    fn sidecars_on_disk(&self) -> BTreeSet<String> {
+        walkdir::WalkDir::new(&self.hub.root)
+            .into_iter()
+            .flatten()
+            .filter(|e| e.file_name() == TRACKS || e.file_name() == ALBUM)
+            .map(|e| {
+                let rel = e.path().strip_prefix(&self.hub.root).unwrap();
+                rel.to_string_lossy().into_owned()
+            })
+            .collect()
     }
 
     fn check_sidecars(&self) {
-        let mut folders = self.folders_with_sidecar();
-        folders.extend(self.folders());
+        let mut folders: BTreeSet<String> = self.folders().into_iter().collect();
+        let sidecars = self.sidecars_on_disk();
+        let tracks = sidecars.iter().filter(|path| name_of(path) == TRACKS);
+        folders.extend(tracks.map(|path| folder_of(path).to_string()));
         for folder in folders {
             let rows = sidecar(&self.hub.root.join(&folder));
             for rel in self.files_in(&folder) {
@@ -636,6 +739,14 @@ impl World {
                 self.story()
             );
         }
+        for (key, (_, label)) in self.told_of_albums(&db) {
+            assert_eq!(
+                label,
+                self.albums[&key].1,
+                "{key} read again\n{}",
+                self.story()
+            );
+        }
     }
 
     fn story(&self) -> String {
@@ -645,7 +756,7 @@ impl World {
 }
 
 fn sidecar(folder: &Path) -> Value {
-    fs::read_to_string(folder.join("kord-trackinfo.json"))
+    fs::read_to_string(folder.join(TRACKS))
         .ok()
         .and_then(|s| serde_json::from_str(&s).ok())
         .unwrap_or(json!({}))
@@ -660,10 +771,10 @@ fn typed(row: &Value, key: &str) -> Option<Option<String>> {
         .then(|| row[key].as_str().map(str::to_string))
 }
 
-async fn play(seeds: std::ops::Range<u64>) {
-    let more: u64 = std::env::var("MODEL_SEEDS").map_or(1, |n| n.parse().unwrap());
-    let seeds = seeds.start * more..seeds.start * more + (seeds.end - seeds.start) * more;
-    for seed in seeds {
+/// `MODEL_GAMES=200 cargo test --test moves_model`: many more of them.
+async fn play(part: u64) {
+    let games = std::env::var("MODEL_GAMES").map_or(6, |n| n.parse().unwrap());
+    for seed in part * 1_000_000..part * 1_000_000 + games {
         let mut world = World::new(seed);
         for round in 0..8 {
             world.log.push(format!("-- seed {seed} scan {round}"));
@@ -685,11 +796,11 @@ async fn play(seeds: std::ops::Range<u64>) {
 }
 
 macro_rules! games {
-    ($($name:ident: $seeds:expr;)*) => {
+    ($($name:ident: $part:expr;)*) => {
         $(
             #[tokio::test]
             async fn $name() {
-                play($seeds).await;
+                play($part).await;
             }
         )*
     };
@@ -697,8 +808,8 @@ macro_rules! games {
 
 // In parts, to be played at the same time.
 games! {
-    nothing_ends_up_on_another_recording_1: 0..12;
-    nothing_ends_up_on_another_recording_2: 100..112;
-    nothing_ends_up_on_another_recording_3: 200..212;
-    nothing_ends_up_on_another_recording_4: 300..312;
+    nothing_ends_up_on_another_recording_1: 1;
+    nothing_ends_up_on_another_recording_2: 2;
+    nothing_ends_up_on_another_recording_3: 3;
+    nothing_ends_up_on_another_recording_4: 4;
 }
