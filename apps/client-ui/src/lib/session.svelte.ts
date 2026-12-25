@@ -201,6 +201,17 @@ class ClientSession {
   playlists = $state<Playlist[]>([]);
   activePlaylistId = $state<string | null>(null);
   playlistTracks = $state<Track[]>([]);
+  private playlistOpened = $state<string | null>(null);
+  /**
+   * Playlist opened by the person. On a phone, where list and detail do not fit
+   * side by side, its page takes the place of the list (null: the list).
+   */
+  readonly playlistPageId = $derived(
+    this.playlistOpened === this.activePlaylistId &&
+      this.playlists.some((p) => p.id === this.playlistOpened)
+      ? this.playlistOpened
+      : null,
+  );
   stats = $state<LibraryStats | null>(null);
   /**
    * Whether this client may run host-level operations (library path, scans,
@@ -2276,6 +2287,17 @@ class ClientSession {
   }
 
   async openPlaylist(id: string) {
+    this.playlistOpened = id;
+    await this.loadPlaylist(id);
+  }
+
+  /** Back to the list of playlists (phones); the row stays marked. */
+  closePlaylistPage() {
+    this.playlistOpened = null;
+  }
+
+  /** Make a playlist the active one, without opening its page on a phone. */
+  async loadPlaylist(id: string) {
     // Another playlist's tracks must not show (or play) under this name.
     if (this.activePlaylistId !== id) this.playlistTracks = [];
     this.activePlaylistId = id;
@@ -2444,7 +2466,7 @@ class ClientSession {
       if (first) this.notePlaylistCover(playlistId, first);
     }
     this.bumpPlaylistCount(playlistId, 1);
-    if (this.activePlaylistId === playlistId) await this.openPlaylist(playlistId);
+    if (this.activePlaylistId === playlistId) await this.loadPlaylist(playlistId);
     toasts.ok(t("toast.playlistAdded", { playlist: name }));
   }
 
@@ -2624,6 +2646,7 @@ class ClientSession {
         this.studioHomeTick += 1;
         break;
       case "playlists":
+        this.closePlaylistPage();
         this.activePlaylistId = null;
         this.playlistTracks = [];
         void this.quiet(this.loadPlaylists());

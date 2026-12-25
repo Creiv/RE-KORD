@@ -454,6 +454,7 @@
   "page.playlists.create": "Create",
   "page.playlists.empty": "No playlist yet — create one above.",
   "page.playlists.detailEyebrow": "Playlist detail",
+  "page.playlists.backToList": "Back to playlists",
   "page.playlists.rename": "Rename playlist",
   "page.playlists.pickHint": "Pick a playlist to see its tracks and actions.",
 

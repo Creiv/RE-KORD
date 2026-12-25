@@ -1,8 +1,10 @@
 /**
  * Where the arrow, the artist name and the system Back lead, on the real
- * session and the real history binding (fake `history`, fake hub): an album
- * opened from the search results or from another section never leads to an
- * artist visited before.
+ * session and the real history binding (fake `history`, fake hub):
+ * - an album opened from the search results or from another section never
+ *   leads to an artist visited before;
+ * - on a phone the open playlist is a page of its own, on wider screens it is
+ *   not.
  */
 import assert from "node:assert/strict";
 import { existsSync, readFileSync } from "node:fs";
@@ -65,13 +67,16 @@ class FakeAudio extends EventTarget {
   play() { return Promise.resolve(); }
 }
 
+/** Width of the pretend screen, as the 900px media query sees it. */
+const narrow = Object.assign(new EventTarget(), { matches: true });
 const winEvents = new EventTarget();
 Object.assign(globalThis, {
   window: globalThis,
   addEventListener: winEvents.addEventListener.bind(winEvents),
   removeEventListener: winEvents.removeEventListener.bind(winEvents),
   dispatchEvent: winEvents.dispatchEvent.bind(winEvents),
-  matchMedia: () => ({ matches: false, addEventListener() {}, removeEventListener() {} }),
+  matchMedia: (q) =>
+    q.includes("899.98") ? narrow : { matches: false, addEventListener() {}, removeEventListener() {} },
   localStorage: new FakeStorage(),
   sessionStorage: new FakeStorage(),
   location: new URL("http://127.0.0.1:7422/"),
@@ -133,6 +138,7 @@ const tracks = albums.map((a, i) => ({
   artist_id: a.artist_id,
   duration_ms: 1000,
 }));
+const playlists = ["p-1", "p-2"].map((id) => ({ id, name: `List ${id}`, created_at: "", track_count: 1 }));
 function answer(path) {
   let m;
   if ((m = path.match(/\/library\/artists\/(\d+)\/albums$/))) return albums.filter((a) => a.artist_id === +m[1]);
@@ -140,6 +146,8 @@ function answer(path) {
   if ((m = path.match(/\/library\/albums\/(\d+)\/tracks$/))) return tracks.filter((t) => t.album_id === +m[1]);
   if (path.endsWith("/library/artists")) return artists;
   if (path.endsWith("/search")) return { tracks };
+  if (path.endsWith("/playlists")) return playlists;
+  if ((m = path.match(/\/playlists\/([^/]+)$/))) return { id: m[1], name: m[1], tracks: [tracks[0]] };
   return null;
 }
 globalThis.fetch = async (url) => {
@@ -174,15 +182,24 @@ const back = async () => {
   await settle();
 };
 const where = () => {
+  if (session.view === "playlists") {
+    return narrow.matches && session.playlistPageId ? `playlist ${session.playlistPageId}` : "playlists";
+  }
   if (session.view !== "library") return session.view;
   if (session.libraryLevel === "artist") return `artist ${session.selectedArtist?.name}`;
   if (session.libraryLevel === "album") return `album ${session.selectedAlbum?.name}`;
   return session.libraryLevel;
 };
+async function setNarrow(matches) {
+  narrow.matches = matches;
+  narrow.dispatchEvent(new Event("change"));
+  await settle();
+}
 
 let unbind = () => {};
 beforeEach(async () => {
   unbind();
+  narrow.matches = true;
   entries.length = 1;
   entries[0] = { state: null };
   at = 0;
@@ -191,6 +208,9 @@ beforeEach(async () => {
   session.artists = artists;
   session.allAlbums = albums;
   session.catalogTracks = tracks;
+  session.playlists = playlists;
+  session.activePlaylistId = null;
+  session.closePlaylistPage();
   let teardown;
   const stop = effect_root(() => {
     teardown = bindNavHistory();
@@ -323,4 +343,76 @@ test("album without an artist, or whose artist is gone: the artists list", async
   await session.backLibrary();
   await settle();
   assert.equal(where(), "artists");
+});
+
+test("phone: a tapped playlist is a page, Back returns to the list", async () => {
+  session.navigate("playlists");
+  await settle();
+  await session.openPlaylist("p-1");
+  await settle();
+  assert.equal(where(), "playlist p-1");
+  await back();
+  assert.equal(where(), "playlists");
+  assert.equal(session.activePlaylistId, "p-1", "its row stays marked");
+
+  // The arrow on the page reuses the entry: one Back leaves the section.
+  await session.openPlaylist("p-2");
+  await settle();
+  session.closePlaylistPage();
+  await settle();
+  assert.equal(where(), "playlists");
+  await back();
+  assert.equal(where(), "dashboard");
+});
+
+test("phone: from a playlist to an album and back to that playlist", async () => {
+  session.navigate("playlists");
+  await settle();
+  await session.openPlaylist("p-1");
+  await settle();
+  await session.openAlbum(albums[0]);
+  await settle();
+  await back();
+  assert.equal(where(), "playlist p-1");
+  await back();
+  assert.equal(where(), "playlists");
+});
+
+test("phone: only opening a playlist opens its page", async () => {
+  session.navigate("playlists");
+  await settle();
+  await session.loadPlaylist("p-1"); // the play button of a row
+  await settle();
+  assert.equal(where(), "playlists");
+  assert.equal(session.playlistTracks.length, 1);
+  await session.openPlaylist("p-1");
+  await settle();
+  await session.resetSectionRoot("playlists");
+  await settle();
+  assert.equal(where(), "playlists");
+  // Deleted elsewhere: no page left to show.
+  await session.openPlaylist("p-2");
+  await settle();
+  session.playlists = [playlists[0]];
+  await settle();
+  assert.equal(where(), "playlists");
+  await session.loadPlaylist("p-1");
+  await settle();
+  assert.equal(where(), "playlists", "playing another one does not open its page");
+});
+
+test("wide screen: list and detail together, no history entry per playlist", async () => {
+  await setNarrow(false);
+  session.navigate("playlists");
+  await settle();
+  const depth = at;
+  await session.openPlaylist("p-1");
+  await session.openPlaylist("p-2");
+  await settle();
+  assert.equal(at, depth);
+  // The window gets narrow: the open playlist is what stays on screen.
+  await setNarrow(true);
+  assert.equal(where(), "playlist p-2");
+  await back();
+  assert.equal(where(), "playlists");
 });

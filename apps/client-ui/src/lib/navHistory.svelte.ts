@@ -2,12 +2,12 @@
  * In-app navigation ↔ browser history.
  *
  * The client has no URL routing: the visible section lives in `session.view`,
- * plus the page opened inside the library (artist / album / search). On Android
- * the hardware Back key only does something useful when there are history
- * entries to go back to, so every change of page leaves one, and Back /
- * popstate walks the app back through them. Overlays (Modal, sheets) sit on top
- * through `pushBackLayer` from `@rekord/ui`, which owns `popstate` and hands us
- * only the pops they don't claim.
+ * plus the page opened inside it (library artist / album / search, and on a
+ * phone the open playlist). On Android the hardware Back key only does something
+ * useful when there are history entries to go back to, so every change of page
+ * leaves one, and Back / popstate walks the app back through them. Overlays
+ * (Modal, sheets) sit on top through `pushBackLayer` from `@rekord/ui`, which
+ * owns `popstate` and hands us only the pops they don't claim.
  *
  * Loop guards: we only push when the visible location differs from the entry
  * we're on; a pop first records the target as "current", so the change it
@@ -23,6 +23,7 @@ import {
   pushHistoryEntry,
   replaceHistoryEntry,
 } from "@rekord/ui";
+import { matchesDown, watchDown } from "./breakpoints";
 import { hubModules } from "./hubModules.svelte";
 import { session, type LibraryPlace, type ViewId } from "./session.svelte";
 
@@ -62,8 +63,16 @@ function entry(key: string, idx: number): Record<string, unknown> {
 export function bindNavHistory(): () => void {
   const teardown = enableBackStack();
 
+  /** Phones show one playlist page at a time; wider screens list and detail together. */
+  let onePage = $state(matchesDown("xl"));
+  $effect(() => watchDown("xl", (matches) => (onePage = matches)));
+
   function currentKey(): string {
-    return session.view === "library" ? libraryKey() : session.view;
+    if (session.view === "library") return libraryKey();
+    if (session.view === "playlists" && onePage && session.playlistPageId) {
+      return `playlists:${session.playlistPageId}`;
+    }
+    return session.view;
   }
 
   /**
@@ -97,6 +106,10 @@ export function bindNavHistory(): () => void {
       else if (cameFrom === view && !forward && level !== session.libraryLevel) {
         void session.backLibrary();
       }
+    } else if (view === "playlists") {
+      const id = target.slice("playlists:".length);
+      if (session.playlists.some((p) => p.id === id)) void session.openPlaylist(id);
+      else session.closePlaylistPage();
     }
   }
 

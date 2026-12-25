@@ -81,6 +81,16 @@
   }
 }
 
+/* No room for list and detail side by side: one at a time. The open playlist is
+   a page with its own back arrow, and a history entry for Android's Back. */
+@media (max-width: 899.98px) {
+  .playlists-page.is-playlist-open > .view-page__toolbar-band,
+  .playlists-page.is-playlist-open .playlists-page__list,
+  .playlists-page:not(.is-playlist-open) .playlists-page__detail {
+    display: none;
+  }
+}
+
 .playlists-page__main > .view-stack {
   min-width: 0;
   display: flex;
