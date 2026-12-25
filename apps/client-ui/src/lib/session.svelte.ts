@@ -1876,7 +1876,7 @@ class ClientSession {
     this.catalogRevision = null;
     void (async () => {
       // A load already on its way may have read the old selection.
-      await running?.catch(() => {});
+      await running?.task.catch(() => {});
       await this.loadCatalogTracks();
     })().catch(() => {});
     await this.loadSelectionLists();
