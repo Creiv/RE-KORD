@@ -756,7 +756,7 @@ pub async fn restore_backup(state: &AppState, zip: impl Read + Seek) -> Result<R
     // backup Diego's personal data onto that hub id (and keep the hub id).
     let existing_hub = accounts::ensure_accounts(&data_dir).unwrap_or_default();
     let (registry, id_map) = resolve_restore_account_targets(&registry, &existing_hub);
-    let per_account = remap_account_bundles(per_account, &id_map);
+    let mut per_account = remap_account_bundles(per_account, &id_map);
     if !id_map.is_empty() {
         let remaps: Vec<String> = id_map
             .iter()
@@ -826,10 +826,25 @@ pub async fn restore_backup(state: &AppState, zip: impl Read + Seek) -> Result<R
     let mut fav_n = 0u32;
     let mut pl_n = 0u32;
     let mut tr_n = 0u32;
-    for (acc_id, bundle) in &per_account {
+    for (acc_id, bundle) in &mut per_account {
         let _ = accounts::ensure_accounts(&data_dir);
         if let Some(dir) = accounts::account_dir(&data_dir, acc_id) {
             let _ = fs::create_dir_all(&dir);
+        }
+        // The rest of the account is followed below; these are in the catalog,
+        // which has only the names of now.
+        let moved = crate::moves::paths_to_follow(&state.db, acc_id);
+        let follow = |rel: &mut String| match moved.get(rel) {
+            Some(Some(now)) => {
+                rel.clone_from(now);
+                true
+            }
+            Some(None) => false,
+            None => true,
+        };
+        bundle.favorites.retain_mut(follow);
+        for playlist in &mut bundle.playlists {
+            playlist.tracks.retain_mut(|t| follow(&mut t.rel_path));
         }
         fav_n += state
             .db

@@ -465,14 +465,30 @@ pub fn follow_in_sidecars(db: &Db, music_root: &Path) -> bool {
     true
 }
 
+/// What the account has still to follow, for lists of paths that are not among
+/// its files (a restore puts them in the catalog): old path → the one of now.
+/// `None`: another track is there, and that one is gone.
+pub(crate) fn paths_to_follow(db: &Db, account: &str) -> HashMap<String, Option<String>> {
+    let Some((rounds, followed)) = rounds_on_record(db) else {
+        return HashMap::new();
+    };
+    let seen = followed.get(account).or(followed.get(ACCOUNTS));
+    let news = rounds.get(*seen.unwrap_or(&0)..).unwrap_or_default();
+    let taken = news.iter().flat_map(|round| &round.tracks);
+    let taken = taken.filter(|t| t.taken).map(|t| (t.new.clone(), None));
+    let moved = Moved::new(news);
+    let lost = moved.lost.iter().map(|old| (old.to_string(), None));
+    let there = moved.tracks.iter();
+    let there = there.map(|t| (t.old.to_string(), Some(t.new.to_string())));
+    // In this order: one whose place was taken may have moved itself.
+    taken.chain(lost).chain(there).collect()
+}
+
 /// `complete`: the sidecars have followed.
 fn follow_in_accounts(db: &Db, data_dir: &Path, mut complete: bool) {
     let Some((rounds, mut followed)) = rounds_on_record(db) else {
         return;
     };
-    if scan_cut_short(db) {
-        return;
-    }
     let accounts = match crate::accounts::ensure_accounts(data_dir) {
         Ok(a) => a,
         Err(e) => {

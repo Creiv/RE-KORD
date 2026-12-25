@@ -661,6 +661,17 @@ async fn a_restore_that_finds_the_files_under_other_names() {
     typed(&hub.root, "ArtA/One", &[("01.wav", "a"), ("02.wav", "b")]);
     scan(&hub).await;
     scan(&back).await;
+    let db = &hub.state.db;
+    let first = "ArtA/One/01.wav".to_string();
+    db.merge_favorites_by_rel_paths("default", std::slice::from_ref(&first))
+        .unwrap();
+    let mix = db.create_playlist("default", "Mix").unwrap().id;
+    let id = db.track_id_by_rel(&first).unwrap().unwrap();
+    db.add_to_playlist("default", &mix, id).unwrap();
+    update_user_state(&hub.data, "default", None, |s| {
+        s.play_counts.insert(first.clone(), json!(7));
+    })
+    .unwrap();
     let (zip, _) = build_backup_zip(&hub.state).unwrap();
     // The hub was set up again on the music folder of the backup.
     swap(&hub.root, "ArtA/One/01.wav", "ArtA/One/02.wav");
