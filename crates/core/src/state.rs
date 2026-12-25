@@ -361,8 +361,8 @@ impl AppState {
     }
 
     /// Re-index some folders and nothing else (see [`scan::scan_folders`]),
-    /// after any scan already running. When files are gone from them, a scan
-    /// of the whole library follows: it knows whether they moved.
+    /// after any scan already running. When files are gone from them, or came
+    /// from others, a scan of the whole library follows: it knows how they moved.
     pub async fn rescan_folders(&self, folders: Vec<String>) -> anyhow::Result<scan::ScanReport> {
         let lease = loop {
             if let Some(lease) = self.try_scan_lease() {
@@ -380,14 +380,16 @@ impl AppState {
         let (report, folders) = tokio::task::spawn_blocking(move || {
             let _lease = lease;
             let report = scan::scan_folders(&db, &root, &folders, &embedded)?;
-            post_scan_metadata(&db, &data_dir, &root, Some(&folders));
+            if !report.left_to_library {
+                post_scan_metadata(&db, &data_dir, &root, Some(&folders));
+            }
             Ok::<_, anyhow::Error>((report, folders))
         })
         .await??;
         self.watcher.indexed(Some(&folders), since);
         // Also for the first music in a new music folder, empty until now: the
         // library of the previous one goes.
-        if report.missing_tracks > 0 || self.music_root_changed() {
+        if report.missing_tracks > 0 || report.left_to_library || self.music_root_changed() {
             self.request_rescan();
         }
         Ok(report)

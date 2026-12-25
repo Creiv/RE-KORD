@@ -641,6 +641,55 @@ async fn a_restore_that_finds_the_files_under_other_names() {
         catalog(&back),
         ["ArtA/One/01.wav = b", "ArtA/One/02.wav = a"]
     );
+    let state = load_user_state(&back.data, "default");
+    assert_eq!(json!(state.play_counts), json!({ "ArtA/One/02.wav": 7 }));
+    let db = &back.state.db;
+    assert_eq!(
+        db.export_favorite_rel_paths("default").unwrap(),
+        ["ArtA/One/02.wav"]
+    );
+    let playlists = db.export_playlists_backup("default").unwrap();
+    assert_eq!(playlists[0].tracks[0].rel_path, "ArtA/One/02.wav");
+}
+
+/// Only one of two folders whose files changed places is looked at: a download
+/// that ends there.
+#[tokio::test]
+async fn a_scan_of_one_folder_leaves_what_came_from_another_to_the_library() {
+    let ways: [&[(&str, &str)]; 3] = [
+        // Changed places.
+        &[("One/01", "away"), ("Two/01", "One/01"), ("away", "Two/01")],
+        // Its own went on to a third.
+        &[("One/01", "Three/09"), ("Two/01", "One/01")],
+        // The one that came is replaced where it was.
+        &[("Two/01", "One/09"), ("Two/02", "Two/01")],
+    ];
+    for (i, way) in ways.into_iter().enumerate() {
+        let hub = Hub::new(&format!("one-folder-{i}"));
+        for (folder, n) in [("One", 0), ("Two", 100), ("Three", 200)] {
+            put(&hub.root, &format!("ArtA/{folder}/01.wav"), 1000 + n);
+            put(&hub.root, &format!("ArtA/{folder}/02.wav"), 3000 + n);
+            let (first, second) = (format!("{folder} 1"), format!("{folder} 2"));
+            let rows = [("01.wav", first.as_str()), ("02.wav", second.as_str())];
+            typed(&hub.root, &format!("ArtA/{folder}"), &rows);
+        }
+        scan(&hub).await;
+        let mut want: std::collections::BTreeMap<String, String> = catalog(&hub)
+            .iter()
+            .map(|row| row.split_once(" = ").unwrap())
+            .map(|(rel, title)| (rel.to_string(), title.to_string()))
+            .collect();
+        for (from, to) in way {
+            let (from, to) = (format!("ArtA/{from}.wav"), format!("ArtA/{to}.wav"));
+            mv(&hub.root, &from, &to);
+            let title = want.remove(&from).unwrap();
+            want.insert(to, title);
+        }
+        hub.state.rescan_path("ArtA/One").await.unwrap();
+        hub.state.rescan_after_change().await.unwrap();
+        let want: Vec<String> = want.iter().map(|(rel, t)| format!("{rel} = {t}")).collect();
+        assert_eq!(catalog(&hub), want, "{way:?}");
+    }
 }
 
 async fn moved(hub: &Hub, rel: &str) -> Value {
