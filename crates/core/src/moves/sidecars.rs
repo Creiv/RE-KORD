@@ -138,10 +138,10 @@ pub(super) fn follow(
         .partition(|(_, folder)| !folder.arrived.is_empty());
     for (&at, folder) in arrivals.into_iter().chain(others) {
         let dir = root.join(at);
-        // The disk of this one is away, or its files have gone elsewhere again: the
-        // sidecar has to wait for whoever is there next.
+        // The disk of this one is away, or all has gone elsewhere again: what is
+        // there next has to wait for the catalog.
         let waits = !folder.arrived.is_empty() || behind.contains(at);
-        if waits && audio_files(&dir).is_empty() {
+        if waits && is_bare(&dir) {
             out.behind.insert(at.to_string());
             continue;
         }
@@ -174,6 +174,12 @@ pub(super) fn follow(
     }
     follow_albums(db, root, moved, &folders, &mut out)?;
     Ok(Some(out))
+}
+
+/// Neither music nor a sidecar: the place of a folder that is somewhere else.
+fn is_bare(dir: &Path) -> bool {
+    let sidecars = [sidecar::track_read_path(dir), sidecar::album_read_path(dir)];
+    !sidecars.iter().any(|path| path.is_file()) && audio_files(dir).is_empty()
 }
 
 /// None of the files is where the catalog has them: an empty mount point.
