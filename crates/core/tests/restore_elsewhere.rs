@@ -461,3 +461,43 @@ async fn the_songs_of_a_compilation_are_found() {
         assert_eq!(favorites(&home, "default"), all(HITS));
     }
 }
+
+/// What a phone has no switch for would stay off for good.
+#[tokio::test]
+async fn a_phone_keeps_its_own_way_of_reading_the_library() {
+    let old = computer("else-switch-old").await;
+    let path = old.data.join("settings.json");
+    let mut settings: Value =
+        serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    settings["watch_library"] = json!(false);
+    settings["embedded_metadata"] = json!({ "enabled": false });
+    settings["podcasts"] = json!({ "enabled": true });
+    std::fs::write(&path, settings.to_string()).unwrap();
+    let zip = leave(&old);
+
+    // As at the next start.
+    let started = |hub: &Hub, edition: Edition| {
+        let opts = HubOptions {
+            bind: "127.0.0.1:0".parse().unwrap(),
+            data_dir: hub.data.clone(),
+            edition,
+            ..Default::default()
+        };
+        let state = prepare_hub_state(&opts, None, None).unwrap();
+        let cfg = state.config.lock().unwrap();
+        (
+            cfg.watch_library,
+            cfg.embedded.enabled,
+            cfg.podcasts.enabled,
+        )
+    };
+    let (phone, _) = Hub::lite("else-switch");
+    restore(&phone, zip).await;
+    // Podcasts have their switch.
+    assert_eq!(started(&phone, Edition::Lite), (true, true, true));
+
+    // The computer they come from gets them back.
+    let hub = Hub::new("else-switch-full");
+    restore(&hub, leave(&phone)).await;
+    assert_eq!(started(&hub, Edition::Full), (false, false, true));
+}

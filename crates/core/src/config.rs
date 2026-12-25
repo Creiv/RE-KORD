@@ -441,6 +441,14 @@ impl AppConfig {
         Ok(())
     }
 
+    /// RE-KORD LITE has no switch for these: brought by the backup of a computer,
+    /// they would stay off for good. The file keeps them, for the day its own backup
+    /// goes back there.
+    pub(crate) fn leave_computer_settings_alone(&mut self) {
+        self.watch_library = true;
+        self.embedded = Default::default();
+    }
+
     /// `power` from the file, then the mode from `REKORD_PREVENT_SLEEP`
     /// (which `--prevent-sleep` sets), which locks it.
     fn load_power_settings(&mut self, file: &PersistedSettings) {
