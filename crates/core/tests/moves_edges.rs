@@ -203,6 +203,31 @@ async fn names_that_swap_after_a_scan_stopped_half_way() {
     }
 }
 
+/// Two files change places and get other tags: the scan is stopped after it has read
+/// them, before it has told whose they are.
+#[tokio::test]
+async fn retagged_files_that_swap_before_a_scan_that_is_stopped() {
+    let hub = Hub::new("edge-stop");
+    let [one, two] = ["ArtA/One/01.mp3", "ArtA/One/02.mp3"];
+    put_mp3(&hub.root, one, "Alpha", "Singer", 60, 0);
+    put_mp3(&hub.root, two, "Beta", "Singer", 200, 0);
+    scan(&hub).await;
+    title(&hub, one, "First");
+    title(&hub, two, "Second");
+    put_mp3(&hub.root, one, "New Beta", "Singer", 200, 40);
+    put_mp3(&hub.root, two, "New Alpha", "Singer", 60, 40);
+    trigger(
+        &hub,
+        "CREATE TRIGGER stop BEFORE INSERT ON library_meta WHEN NEW.key = 'pending_moves'
+         BEGIN SELECT RAISE(ABORT, 'stop'); END;",
+    );
+    assert!(scan_library(&hub.state.db, &hub.root).is_err());
+    trigger(&hub, "DROP TRIGGER stop;");
+    scan(&hub).await;
+    let now = ["ArtA/One/01.mp3 = Second", "ArtA/One/02.mp3 = First"];
+    assert_eq!(titles(&hub), now);
+}
+
 /// `renamed`: the folder has another name, which this scan finds out.
 async fn swap_while_scanning(second_ms: u32, renamed: bool) -> (Vec<String>, Vec<String>) {
     let hub = Hub::new("edge-3");

@@ -785,28 +785,21 @@ impl World {
         }
     }
 
-    /// All but those written again that went to another album, or to a free name
-    /// leaving theirs free: they may as well be new, and those of before deleted.
+    /// All but those written again that went to another album, or from a name that
+    /// is free now to one that was: they may as well be new.
     fn surely_known(&self) -> BTreeSet<u32> {
-        let mut sure: BTreeSet<u32> = self.known.keys().copied().collect();
-        loop {
-            let held: BTreeSet<&String> = self
-                .disk
-                .iter()
-                .filter(|(_, id)| sure.contains(id))
-                .map(|(rel, _)| rel)
-                .collect();
-            let lost = self.disk.iter().find(|(rel, id)| {
-                let was = self.seen.get(id).filter(|was| was != rel);
-                sure.contains(id)
-                    && self.retagged.contains(id)
-                    && was.is_some_and(|was| album_of(was) != album_of(rel) || !held.contains(was))
-            });
-            let Some((_, &id)) = lost else {
-                return sure;
-            };
-            sure.remove(&id);
-        }
+        let held: BTreeSet<&String> = self.seen.values().collect();
+        let is_sure = |(rel, id): &(&String, &u32)| {
+            let was = self.seen.get(id).filter(|was| was != rel);
+            let renumbered = |was| held.contains(rel) || self.disk.contains_key(was);
+            !self.retagged.contains(id)
+                || was.is_none_or(|was| album_of(was) == album_of(rel) && renumbered(was))
+        };
+        self.disk
+            .iter()
+            .filter(is_sure)
+            .map(|(_, id)| *id)
+            .collect()
     }
 
     fn check(&mut self) {
