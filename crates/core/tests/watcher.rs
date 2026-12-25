@@ -357,3 +357,23 @@ async fn a_folder_scan_does_not_stand_in_for_the_library() {
     library.await.unwrap().unwrap();
     assert_eq!(rel_paths(&hub), ["A/One/01.mp3", "B/New/01.mp3"]);
 }
+
+/// A new music folder that was empty when it was chosen: the old library goes
+/// when music shows up in it, not at the next start.
+#[tokio::test(flavor = "multi_thread")]
+async fn music_that_shows_up_in_a_new_folder_replaces_the_old_library() {
+    let hub = hub("watch-fill", &["Old/One/01.mp3", "Old/Two/01.mp3"]).await;
+    settled(&hub).await;
+    let new = hub.base.join("new");
+    fs::create_dir_all(&new).unwrap();
+    let path = req(Method::PUT, "/api/v1/library/path").json(json!({ "music_root": new }));
+    assert_eq!(hub.send(path.build()).await.status, StatusCode::OK);
+    tokio::time::sleep(MS(1500)).await;
+    assert_eq!(rel_paths(&hub).len(), 2, "an empty folder keeps all");
+    fs::create_dir_all(new.join("New/Album")).unwrap();
+    fs::write(new.join("New/Album/01.mp3"), b"new").unwrap();
+    wait_for("the new library alone", || {
+        rel_paths(&hub) == ["New/Album/01.mp3"]
+    })
+    .await;
+}

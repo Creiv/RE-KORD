@@ -356,18 +356,15 @@ impl AppState {
     /// after any scan already running. When files are gone from them, a scan
     /// of the whole library follows: it knows whether they moved.
     pub async fn rescan_folders(&self, folders: Vec<String>) -> anyhow::Result<scan::ScanReport> {
-        let root = self
-            .config
-            .lock_or_recover()
-            .music_root
-            .clone()
-            .ok_or_else(|| anyhow::anyhow!("music_root not set"))?;
         let lease = loop {
             if let Some(lease) = self.try_scan_lease() {
                 break lease;
             }
             tokio::time::sleep(std::time::Duration::from_millis(300)).await;
         };
+        // Only now: it can have been changed during the wait.
+        let root = self.config.lock_or_recover().music_root.clone();
+        let root = root.ok_or_else(|| anyhow::anyhow!("music_root not set"))?;
         let since = Instant::now();
         let db = self.db.clone();
         let data_dir = self.config.lock_or_recover().data_dir.clone();
@@ -380,7 +377,9 @@ impl AppState {
         })
         .await??;
         self.watcher.indexed(Some(&folders), since);
-        if report.missing_tracks > 0 {
+        // Also for the first music in a new music folder, empty until now: the
+        // library of the previous one goes.
+        if report.missing_tracks > 0 || self.music_root_changed() {
             self.request_rescan();
         }
         Ok(report)
