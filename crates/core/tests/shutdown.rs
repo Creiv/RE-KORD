@@ -48,3 +48,26 @@ async fn an_open_page_does_not_hold_the_shutdown() {
     let took = asked.elapsed();
     assert!(took < Duration::from_secs(5), "{took:?}");
 }
+
+/// With no page open the server ends as soon as it is asked to: the tunnel, the
+/// downloads and the watcher are stopped and the database closed all the same.
+#[tokio::test]
+async fn nobody_connected_and_the_background_work_stops_too() {
+    // Which of the two is seen first is a matter of chance: more than once.
+    for _ in 0..12 {
+        let hub = Hub::new("shutdown-idle");
+        let addr = std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap();
+        rekord_core::serve_with_shutdown(
+            hub.state.clone(),
+            addr,
+            UiDirs::default(),
+            tokio::time::sleep(Duration::from_millis(30)),
+        )
+        .await
+        .unwrap();
+        assert!(hub.state.closing.is_cancelled());
+    }
+}

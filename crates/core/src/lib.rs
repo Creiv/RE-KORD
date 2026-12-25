@@ -575,17 +575,22 @@ async fn serve_on(
     .into_future();
     tokio::pin!(server);
 
-    tokio::select! {
-        res = &mut server => res?,
-        Ok(()) = signal_rx => {
-            info!("shutdown requested: stopping background work");
-            // Ends yt-dlp NDJSON streams too, so graceful shutdown can finish.
-            stop_background_work(&state).await;
-            match tokio::time::timeout(SHUTDOWN_GRACE, &mut server).await {
-                Ok(res) => res?,
-                Err(_) => warn!("open connections did not close in time; stopping anyway"),
-            }
-        }
+    // With nobody connected the server ends in the same moment it is asked to:
+    // the background work is stopped and the database closed all the same.
+    let ended = tokio::select! {
+        biased;
+        Ok(()) = signal_rx => None,
+        res = &mut server => Some(res),
+    };
+    info!("shutdown requested: stopping background work");
+    // Ends yt-dlp NDJSON streams too, so graceful shutdown can finish.
+    stop_background_work(&state).await;
+    match ended {
+        Some(res) => res?,
+        None => match tokio::time::timeout(SHUTDOWN_GRACE, &mut server).await {
+            Ok(res) => res?,
+            Err(_) => warn!("open connections did not close in time; stopping anyway"),
+        },
     }
     info!("RE-KORD server stopped");
     Ok(())
