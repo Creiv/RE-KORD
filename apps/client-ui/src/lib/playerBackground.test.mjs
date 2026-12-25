@@ -651,3 +651,64 @@ test("a play() retry pending in the background is dropped by a pause", async () 
   assert.equal(player.playing, false);
   assert.equal(lastUpdate().wantsPlay, false);
 });
+
+// ---- Play as a command: a car sends it twice, a woken page gets it in bursts ----
+const command = (action) =>
+  dispatchEvent(new CustomEvent("rekord:media-action", { detail: { action } }));
+
+test("a play sent twice in a row starts the track, it does not pause it again", async () => {
+  const a = await start();
+  player.pause();
+  await tick(1200);
+  assert.ok(a.paused);
+  // Same task burst: the element's own `play` event has not arrived yet.
+  command("play");
+  command("play");
+  await tick(1200);
+  assert.ok(!a.paused, "still playing after the burst");
+  assert.equal(player.playing, true);
+  command("play");
+  await tick(1200);
+  assert.ok(!a.paused, "a late one changes nothing");
+});
+
+test("a play sent twice while the hub is away keeps meaning 'play'", async () => {
+  const a = await start();
+  await advance(a, 22);
+  hubUp = false;
+  a.error = { code: 2 };
+  a.fire("error");
+  await tick(400);
+  assert.equal(player.waitingForHub, true);
+  command("pause");
+  await tick(200);
+  assert.equal(lastUpdate().wantsPlay, false);
+  let asked = 0;
+  player.setOutageListener((playAsked) => { if (playAsked) asked += 1; });
+  command("play");
+  command("play");
+  await tick(200);
+  assert.equal(lastUpdate().wantsPlay, true, "the second play did not cancel the first");
+  assert.ok(asked >= 1, "and the hub is looked for at once, not at the next backoff");
+  hubUp = true;
+  assert.equal(player.resumeAfterOutage(), true);
+  await tick(400);
+  assert.equal(player.playing, true, "plays when the hub answers");
+  player.setOutageListener(null);
+});
+
+test("a play from the car refused in the background is retried", async () => {
+  const a = await start();
+  player.pause();
+  await tick(1200);
+  refuseOnce.add("Song 1.mp3");
+  command("play");
+  await tick(300);
+  assert.equal(lastUpdate().wantsPlay, true, "the shell keeps the phone awake for the retry");
+  for (let i = 0; i < 4 && a.paused; i++) {
+    await heartbeat();
+    await tick(5_000);
+  }
+  assert.ok(!a.paused, "played on a later attempt");
+  assert.equal(player.playing, true);
+});

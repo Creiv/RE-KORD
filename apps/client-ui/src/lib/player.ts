@@ -516,7 +516,7 @@ class PlayerController {
   private consecutiveErrors = 0;
   /** Set while the hub is unreachable: what to resume once it is back. */
   private outage: { relPath: string; time: number; play: boolean } | null = null;
-  private outageListener: (() => void) | null = null;
+  private outageListener: ((playAsked?: boolean) => void) | null = null;
   private mediaErrorBusy = false;
   /** Stall supervision of the active deck (see playbackWatch.ts). */
   private watch = new PlaybackWatch();
@@ -603,9 +603,7 @@ class PlayerController {
 
   private mediaBridge(): MediaSessionBridge {
     return {
-      play: () => {
-        if (!this.playing) void this.toggle();
-      },
+      play: () => void this.play(),
       pause: () => {
         // From the notification, the headset or the car: a user pause even when
         // the track is already silent (interrupted, waiting for the hub), so the
@@ -1122,8 +1120,11 @@ class PlayerController {
     }
   }
 
-  /** The session hears from here when playback stopped because the hub went away. */
-  setOutageListener(fn: (() => void) | null) {
+  /**
+   * The session hears from here when playback stopped because the hub went away,
+   * and (`playAsked`) when a play is asked for while waiting for it.
+   */
+  setOutageListener(fn: ((playAsked?: boolean) => void) | null) {
     this.outageListener = fn;
   }
 
@@ -2903,6 +2904,30 @@ class PlayerController {
     this.emit();
   }
 
+  /**
+   * Play, as a command: asked twice it still plays. `toggle` is a button, and
+   * sending it a second "play" pauses again while the first one is starting (or
+   * takes back the intent while the hub is away). Cars do send it twice, and a
+   * page that slept gets every command queued meanwhile in one burst.
+   */
+  async play() {
+    if (!this.current || this.playing) return;
+    if (this.outage && !this.remote) {
+      if (!this.outage.play) await this.toggle();
+      // Whoever pressed play is waiting now: look for the hub at once instead of
+      // at the next backoff (whose timer sleeps with the page).
+      this.outageListener?.(true);
+      return;
+    }
+    if (!this.remote && !this.crossfadeBusy) {
+      if (this.autoplayPending()) return;
+      const a = this.activeAudio();
+      // Started already, its `play` event is on the way.
+      if (!a.paused && a.error == null) return;
+    }
+    await this.toggle();
+  }
+
   async toggle() {
     if (!this.current) return;
     if (this.remote) {
@@ -2958,7 +2983,8 @@ class PlayerController {
       this.playing = false;
       this.syncMediaPlaybackState();
       this.emitPlayState();
-      this.reportPlayFailure(e);
+      // In the background (a play from the car, the lock screen) the watch retries.
+      this.onAutoplayFailed(e);
     }
   }
 
@@ -3726,7 +3752,7 @@ class PlayerController {
     if (existing >= 0) {
       if (existing === this.index && this.current) {
         if (startAt > 0) this.seek(startAt, { force: true });
-        if (!this.playing) void this.toggle();
+        void this.play();
         return;
       }
       this.startAtNext = startAt > 0 ? { relPath: track.rel_path, time: startAt } : null;

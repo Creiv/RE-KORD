@@ -389,6 +389,8 @@ class ClientSession {
   private outageTimer: ReturnType<typeof setTimeout> | null = null;
   private outageDelay = OUTAGE_PROBE_MIN_MS;
   private outageRecovering = false;
+  /** A `/health` probe of the outage loop is waiting for its answer. */
+  private outageProbing = false;
   /** Last successful user-state pull (ms), for focus / poll throttling. */
   private lastPullAt = 0;
   /** Account switch in progress (single flight). */
@@ -404,7 +406,11 @@ class ClientSession {
       if (reachable) this.noteHubReachable();
       else this.markHubUnreachable();
     });
-    player.setOutageListener(() => this.markHubUnreachable());
+    player.setOutageListener((playAsked) => {
+      if (!playAsked) this.markHubUnreachable();
+      // One probe at a time: a car that repeats PLAY must not start one each.
+      else if (this.hubDown && !this.outageProbing) this.retryHubNow();
+    });
     player.setQueueSync((change) => this.onQueueChange(change));
     if (typeof window !== "undefined") {
       // The network came back (browser `online`, Android shell's network callback):
@@ -459,6 +465,7 @@ class ClientSession {
       this.scheduleOutageProbe();
       return;
     }
+    this.outageProbing = true;
     try {
       await api.health({ timeoutMs: 5000 });
       // `noteHubReachable` (via the reachability hook) takes it from here.
@@ -468,6 +475,8 @@ class ClientSession {
         return;
       }
       this.scheduleOutageProbe();
+    } finally {
+      this.outageProbing = false;
     }
   }
 

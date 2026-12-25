@@ -191,7 +191,7 @@
       void session.shuffleLibrary().then(openListen);
       return;
     }
-    if (!session.playing) void player.toggle();
+    void player.play();
     openListen();
   }
 

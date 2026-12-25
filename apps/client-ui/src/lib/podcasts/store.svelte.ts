@@ -167,7 +167,7 @@ class PodcastStore {
     this.bindTracker();
     const live = source.live || !!ep.live;
     if (!opts.queue && this.isCurrent(source, ep)) {
-      if (!player.playing) void player.toggle();
+      void player.play();
       return;
     }
     const prog = this.progress(source, ep);

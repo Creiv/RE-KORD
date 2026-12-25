@@ -185,7 +185,7 @@
     section = "play";
     if (player.current?.rel_path === track.rel_path) {
       // Already in the player: keep its position, just make sure it plays.
-      if (!player.playing) void player.toggle();
+      void player.play();
       return;
     }
     const idx = session.queue.findIndex((tr) => tr.rel_path === track.rel_path);
@@ -288,7 +288,7 @@
     if (!target) return;
     results = null;
     player.seek(0);
-    if (!player.playing) void player.toggle();
+    void player.play();
     window.setTimeout(() => (startToken += 1), 60);
   }
 

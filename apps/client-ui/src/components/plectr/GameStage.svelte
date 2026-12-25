@@ -418,7 +418,7 @@
   /** Resume = play the song again, right away (no countdown). */
   export function resume() {
     if (!player.current) return;
-    if (!player.playing) void player.toggle();
+    void player.play();
     schedule();
   }
 
