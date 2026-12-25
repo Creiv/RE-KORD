@@ -2822,10 +2822,12 @@ class PlayerController {
     let focusIdx = fullQueue.findIndex((t) => t.rel_path === currentPath);
     if (focusIdx < 0) focusIdx = Math.min(this.index, fullQueue.length - 1);
     this.manualQueuedPaths.clear();
-    this.privateQueue = [...fullQueue];
+    const incoming = this.fadingIn();
     this.queue = [...fullQueue];
     this.queueDirty = true;
     this.index = focusIdx;
+    this.refitFadingIn(incoming, true);
+    this.privateQueue = [...this.queue];
     this.emit();
   }
 
@@ -2848,6 +2850,8 @@ class PlayerController {
     });
     for (const t of add) this.manualQueuedPaths.add(t.rel_path);
     this.queue = insertTracksInQueue(this.queue, add, at);
+    // After the first track, that the last one is fading into (repeat all).
+    if (at <= this.index) this.index += add.length;
     this.queueDirty = true;
     const curPath = this.current?.rel_path;
     const privFocus = curPath
@@ -2884,8 +2888,10 @@ class PlayerController {
       this.abortCrossfade();
       this.index = Math.min(index, this.queue.length - 1);
       void this.loadCurrent(this.playing);
-    } else if (index < this.index) {
-      this.index -= 1;
+    } else {
+      if (index < this.index) this.index -= 1;
+      if (this.crossfadeNextIdx === index) this.dropFadingIn();
+      else if (this.crossfadeNextIdx != null && index < this.crossfadeNextIdx) this.crossfadeNextIdx -= 1;
     }
     this.emit();
   }
@@ -2942,14 +2948,17 @@ class PlayerController {
     const [item] = next.splice(from, 1);
     const clamped = Math.max(0, Math.min(to, next.length));
     next.splice(clamped, 0, item);
-    let idx = this.index;
-    if (idx === from) idx = clamped;
-    else if (from < idx && clamped >= idx) idx -= 1;
-    else if (from > idx && clamped <= idx) idx += 1;
+    const moved = (idx: number) => {
+      if (idx === from) return clamped;
+      if (from < idx && clamped >= idx) return idx - 1;
+      if (from > idx && clamped <= idx) return idx + 1;
+      return idx;
+    };
     this.queue = next;
     this.queueDirty = true;
     this.privateQueue = next.slice();
-    this.index = idx;
+    this.index = moved(this.index);
+    if (this.crossfadeNextIdx != null) this.crossfadeNextIdx = moved(this.crossfadeNextIdx);
     this.emit();
   }
 
@@ -3194,6 +3203,7 @@ class PlayerController {
   toggleShuffle() {
     this.shuffle = !this.shuffle;
     const currentId = this.current?.id;
+    const incoming = this.fadingIn();
     if (this.shuffle) {
       const cur = this.current;
       const rest = this.filterShufflePool(
@@ -3210,6 +3220,7 @@ class PlayerController {
         this.index = i >= 0 ? i : 0;
       }
     }
+    this.refitFadingIn(incoming, this.shuffle);
     this.emit();
   }
 
@@ -3401,6 +3412,41 @@ class PlayerController {
     inactive.removeAttribute("src");
     void inactive.load();
     this.maybeDropGraph();
+  }
+
+  /** The next track, already sounding while the current one fades out. */
+  private fadingIn(): Track | null {
+    return this.crossfadeNextIdx == null ? null : (this.queue[this.crossfadeNextIdx] ?? null);
+  }
+
+  /**
+   * The queue was rebuilt during a fade: point it at `incoming` again, or the
+   * swap would show another track than the one heard. In a new order
+   * (`asNext`) it goes right after the current track, so none is skipped.
+   */
+  private refitFadingIn(incoming: Track | null, asNext: boolean) {
+    if (!incoming) return;
+    const same = (t: Track) => t.rel_path === incoming.rel_path;
+    // The same track can be queued twice: the nearest one ahead comes first.
+    let at = this.queue.findIndex((t, i) => i > this.index && same(t));
+    if (at < 0) at = this.queue.findIndex((t, i) => i !== this.index && same(t));
+    if (at < 0 || asNext) {
+      if (at >= 0) {
+        this.queue.splice(at, 1);
+        if (at < this.index) this.index -= 1;
+      }
+      at = this.index + 1;
+      this.queue.splice(at, 0, incoming);
+    }
+    this.crossfadeNextIdx = at;
+  }
+
+  /** The track fading in was taken off the queue: the current one plays on. */
+  private dropFadingIn() {
+    const over = this.activeAudio().ended;
+    this.abortCrossfade();
+    // Nothing would announce its end a second time.
+    if (over && this.playing) void this.onEnded();
   }
 
   /** The upcoming transition already refused a crossfade (see crossfadeRefused). */

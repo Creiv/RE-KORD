@@ -347,3 +347,132 @@ test("a late volume echo from the engine does not leave the new track quiet", as
   assert.equal(b.volume, 1);
 });
 
+
+// ---- The queue edited while two tracks overlap --------------------------------
+const titles = () => player.queue.map((t) => t.title);
+/** The fade is over: what is shown, heard and timed must be the same track. */
+async function heardIsShown(title) {
+  await tick(3000);
+  assert.equal(audible().length, 1, "one deck sounds");
+  const [el] = audible();
+  assert.equal(player.current?.title, title);
+  assert.ok(el.path().includes(`${title}.m4a`), `${el.path()} is heard, ${title} is shown`);
+  await advance(el, 5);
+  assert.equal(player.currentTime, 5, "the timeline follows the track heard");
+}
+
+test("removing another item during a fade: the track fading in is the one shown", async () => {
+  await intoFade(await start());
+  player.removeFromQueue(3);
+  await heardIsShown("Song 2");
+
+  // Something already played, before the current track.
+  player.playSequence([1, 2, 3, 4, 5].map(track), 1);
+  await tick(100);
+  await advance(deckWith(2), TRACK_SEC - 2.5);
+  player.removeFromQueue(0);
+  await heardIsShown("Song 3");
+  assert.equal(player.currentIndex, 1);
+});
+
+test("removing the track that is fading in: the one after it plays instead", async () => {
+  const a = await start();
+  await intoFade(a);
+  await tick(500);
+  player.removeFromQueue(1);
+  await flush();
+  assert.deepEqual(audible(), [a], "the removed track is not heard any more");
+  assert.equal(a.volume, 1);
+  assert.equal(player.current?.title, "Song 1");
+  await advance(a, TRACK_SEC - 1.5);
+  await heardIsShown("Song 3");
+});
+
+test("removing the track that is fading in once the other one is over goes on at once", async () => {
+  const a = await start();
+  stalled.add("Song 2.m4a");
+  await advance(a, TRACK_SEC - 2.5);
+  // Over, with the event lost in the background.
+  a.currentTime = a.duration;
+  a.ended = true;
+  a.paused = true;
+  player.removeFromQueue(1);
+  await tick(200);
+  await heardIsShown("Song 3");
+});
+
+test("moving queue items during a fade: heard and shown stay the same track", async () => {
+  await intoFade(await start());
+  // Song 5 dropped before the current track, then Song 2 further down.
+  player.moveQueueItem(4, 0);
+  assert.deepEqual(titles(), ["Song 5", "Song 1", "Song 2", "Song 3", "Song 4"]);
+  player.moveQueueItem(2, 3);
+  await heardIsShown("Song 2");
+  assert.equal(player.currentIndex, 3);
+});
+
+test("shuffle on during a fade: the track fading in comes next, nothing is skipped", async () => {
+  // The order is random: many rounds, so that chance cannot hide the bug.
+  for (let i = 0; i < 6; i++) {
+    player.setShuffle(false);
+    await intoFade(await start());
+    player.toggleShuffle();
+    assert.deepEqual(titles().slice(0, 2), ["Song 1", "Song 2"]);
+    assert.equal(player.queue.length, 5);
+    await heardIsShown("Song 2");
+    assert.equal(player.currentIndex, 1);
+  }
+  player.setShuffle(false);
+});
+
+test("shuffle off during a fade: the track fading in is found in the original order", async () => {
+  player.setShuffle(false);
+  await start();
+  player.toggleShuffle();
+  const next = player.queue[1];
+  const a = deckWith(1);
+  await advance(a, TRACK_SEC - 2.5);
+  player.toggleShuffle();
+  assert.deepEqual(titles(), ["Song 1", "Song 2", "Song 3", "Song 4", "Song 5"]);
+  await heardIsShown(next.title);
+  assert.equal(player.queue[player.currentIndex].title, next.title);
+});
+
+test("a new queue around the playing track (radio) during a fade keeps the track fading in", async () => {
+  await intoFade(await start());
+  player.replaceQueueKeepingPlayback([1, 7, 8, 9].map(track));
+  assert.deepEqual(titles(), ["Song 1", "Song 2", "Song 7", "Song 8", "Song 9"]);
+  await heardIsShown("Song 2");
+  await player.next();
+  await tick(100);
+  assert.equal(player.current?.title, "Song 7");
+
+  // In the new queue already, but further down.
+  await intoFade(await start());
+  player.replaceQueueKeepingPlayback([1, 7, 2, 9].map(track));
+  assert.deepEqual(titles(), ["Song 1", "Song 2", "Song 7", "Song 9"]);
+  await heardIsShown("Song 2");
+});
+
+test("the same track twice in the queue: an edit during a fade follows the nearer one", async () => {
+  await start();
+  player.playSequence([1, 2, 3, 2, 4].map(track), 0);
+  await tick(100);
+  await advance(deckWith(1), TRACK_SEC - 2.5);
+  player.removeFromQueue(4);
+  await heardIsShown("Song 2");
+  assert.equal(player.currentIndex, 1);
+});
+
+test("add to queue while the last track fades into the first: the title does not change", async () => {
+  player.repeat = "all";
+  await start();
+  player.playSequence([1, 2, 3].map(track), 2);
+  await tick(100);
+  await advance(deckWith(3), TRACK_SEC - 2.5);
+  player.addToQueue(track(9));
+  assert.deepEqual(titles(), ["Song 1", "Song 9", "Song 2", "Song 3"]);
+  assert.equal(player.current?.title, "Song 3");
+  await heardIsShown("Song 1");
+  player.repeat = "off";
+});
