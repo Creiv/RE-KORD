@@ -345,20 +345,10 @@ pub(super) fn curated_album_from_sidecar(
 /// `db::field` bits of the fields of a sidecar row for which `test` holds:
 /// typed by a person ([`row_user_edited`]) or emptied by one ([`row_emptied`]).
 fn sidecar_mask(row: &Value, test: fn(&Value, &str) -> bool) -> i64 {
-    [
-        ("title", field::TITLE),
-        ("releaseDate", field::RELEASE_DATE),
-        ("genre", field::GENRE),
-        ("trackNumber", field::TRACK_NUMBER),
-        ("discNumber", field::DISC_NUMBER),
-        ("lyrics", field::LYRICS),
-        ("label", field::LABEL),
-        ("country", field::COUNTRY),
-        ("musicbrainzReleaseId", field::MUSICBRAINZ),
-    ]
-    .iter()
-    .filter(|(key, _)| test(row, key))
-    .fold(0, |mask, (_, bit)| mask | bit)
+    crate::metadata::sidecar::FIELDS
+        .iter()
+        .filter(|(key, _)| test(row, key))
+        .fold(0, |mask, (_, bit)| mask | bit)
 }
 
 /// Curated track values of one `kord-trackinfo.json` entry.
