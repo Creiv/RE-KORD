@@ -380,8 +380,8 @@ class ClientSession {
   private refreshQueued: RefreshOptions | null = null;
   private lastRefreshAt = 0;
   private recoveryTimer: ReturnType<typeof setTimeout> | null = null;
-  /** Single-flight full catalog page-through. */
-  private catalogLoad: Promise<void> | null = null;
+  /** Single-flight full catalog page-through, and the account it is for. */
+  private catalogLoad: { account: string; task: Promise<void> } | null = null;
   /** Favourite toggles awaiting the hub, so a double tap cannot race itself. */
   private favoriteBusy = new Set<number>();
 
@@ -965,7 +965,7 @@ class ClientSession {
     const overview = settings.libOverviewSort;
     if (overview === "name" || overview === "plays") this.overviewSortState = overview;
     const albums = settings.artistAlbumSort;
-    if (albums === "date" || albums === "name" || albums === "plays") {
+    if (albums === "date" || albums === "added" || albums === "name" || albums === "plays") {
       this.artistAlbumSortState = albums;
     }
   }
@@ -1342,6 +1342,7 @@ class ClientSession {
   private bindAccountState(accountId: string) {
     player.bindAccount(accountId);
     this.pendingLegacyQueue = null;
+    this.catalogLoad = null;
     this.catalogTracks = [];
     this.catalogRevision = null;
     this.catalogLoaded = false;
@@ -1741,22 +1742,29 @@ class ClientSession {
    * first page paints while the rest streams in.
    */
   loadCatalogTracks(): Promise<void> {
-    if (this.catalogLoad) return this.catalogLoad;
-    const task = this.pageCatalogTracks().finally(() => {
-      if (this.catalogLoad === task) this.catalogLoad = null;
+    const account = accountKey();
+    if (this.catalogLoad?.account === account) return this.catalogLoad.task;
+    const task = this.pageCatalogTracks(account).finally(() => {
+      if (this.catalogLoad?.task === task) this.catalogLoad = null;
     });
-    this.catalogLoad = task;
+    this.catalogLoad = { account, task };
     return task;
   }
 
-  private async pageCatalogTracks() {
+  /**
+   * Pages are asked for the account bound when each request leaves: once the
+   * binding changes the rest belongs to the new account, whose own load does it.
+   */
+  private async pageCatalogTracks(account: string) {
     const pageSize = 1000;
     const first = await api.tracksPage(pageSize, 0);
+    if (account !== accountKey()) return;
     let items = first.items.slice();
     this.catalogTracks = items;
     this.catalogRevision = null;
     for (let offset = pageSize; offset < first.total; offset += pageSize) {
       const page = await api.tracksPage(pageSize, offset);
+      if (account !== accountKey()) return;
       if (!page.items.length) break;
       items = items.concat(page.items);
       this.catalogTracks = items;
@@ -1764,6 +1772,7 @@ class ClientSession {
     this.catalogLoaded = true;
     try {
       const cursor = await api.libraryChanges(null);
+      if (account !== accountKey()) return;
       this.catalogRevision = cursor.revision ?? null;
     } catch {
       /* delta sync is an optimisation only */
@@ -1775,8 +1784,9 @@ class ClientSession {
    * page-through when the hub reports the delta is too large.
    */
   async syncCatalogDelta(): Promise<boolean> {
-    if (this.catalogLoad) {
-      await this.catalogLoad;
+    const account = accountKey();
+    if (this.catalogLoad?.account === account) {
+      await this.catalogLoad.task;
       return true;
     }
     if (!this.catalogTracks.length || !this.catalogRevision) {
@@ -1789,6 +1799,7 @@ class ClientSession {
     } catch {
       return false;
     }
+    if (account !== accountKey()) return false;
     if (changes.full) {
       await this.loadCatalogTracks();
       return true;
@@ -1967,6 +1978,19 @@ class ClientSession {
     this.editTrack = null;
   }
 
+  /**
+   * The library page open now, as a check for later: an answer that arrives
+   * after the person moved on belongs to a page no longer shown and must fill
+   * neither the lists of the current one nor a toast.
+   */
+  private libraryPage(): () => boolean {
+    const { libraryLevel, selectedArtist, selectedAlbum } = this;
+    return () =>
+      this.libraryLevel === libraryLevel &&
+      this.selectedArtist?.id === selectedArtist?.id &&
+      this.selectedAlbum?.id === selectedAlbum?.id;
+  }
+
   async openArtist(artist: Artist) {
     this.view = "library";
     this.libraryLevel = "artist";
@@ -1974,12 +1998,15 @@ class ClientSession {
     this.selectedAlbum = null;
     this.tracks = [];
     this.albums = [];
+    const stillHere = this.libraryPage();
     try {
       const albums = await api.artistAlbums(artist.id);
+      if (!stillHere()) return;
       this.albums = albums.length
         ? albums.slice()
         : this.allAlbums.filter((a) => a.artist_id === artist.id);
     } catch (e) {
+      if (!stillHere()) return;
       this.albums = this.allAlbums.filter((a) => a.artist_id === artist.id);
       toasts.fail(e);
     }
@@ -1990,38 +2017,55 @@ class ClientSession {
     this.libraryLevel = "album";
     this.selectedAlbum = album;
     this.tracks = [];
+    const stillHere = this.libraryPage();
     try {
       const tracks = await api.albumTracks(album.id);
+      if (!stillHere()) return;
       this.tracks = Array.isArray(tracks) ? tracks.slice() : [];
       this.tick += 1;
     } catch (e) {
+      if (!stillHere()) return;
       this.tracks = [];
       toasts.fail(e);
     }
   }
 
+  /** `libraryPage`, also false once another section is open. */
+  private navigationPoint(): () => boolean {
+    const { view } = this;
+    const stillHere = this.libraryPage();
+    return () => this.view === view && stillHere();
+  }
+
   async openLibraryForTrack(track: Track) {
+    let stillHere = this.navigationPoint();
     try {
       if (track.artist_id != null) {
         const artist = await api.artist(track.artist_id);
-        await this.openArtist(artist);
+        if (!stillHere()) return;
+        const opened = this.openArtist(artist);
+        stillHere = this.navigationPoint();
+        await opened;
       }
       if (track.album_id != null) {
         const album = await api.album(track.album_id);
+        if (!stillHere()) return;
         await this.openAlbum(album);
       }
     } catch (e) {
-      toasts.fail(e);
+      if (stillHere()) toasts.fail(e);
     }
   }
 
   async openLibraryArtist(track: Track) {
     if (track.artist_id == null) return;
+    const stillHere = this.navigationPoint();
     try {
       const artist = await api.artist(track.artist_id);
+      if (!stillHere()) return;
       await this.openArtist(artist);
     } catch (e) {
-      toasts.fail(e);
+      if (stillHere()) toasts.fail(e);
     }
   }
 
@@ -2031,9 +2075,12 @@ class ClientSession {
       this.selectedAlbum = null;
       this.tracks = [];
       this.libraryLevel = "artist";
+      const stillHere = this.libraryPage();
       try {
-        this.albums = await api.artistAlbums(artist.id);
+        const albums = await api.artistAlbums(artist.id);
+        if (stillHere()) this.albums = albums;
       } catch (e) {
+        if (!stillHere()) return;
         this.albums = this.allAlbums.filter((a) => a.artist_id === artist.id);
         toasts.fail(e);
       }
