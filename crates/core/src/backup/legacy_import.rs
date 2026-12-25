@@ -4,6 +4,8 @@
 use super::*;
 use std::collections::BTreeSet;
 
+/// Favorites and playlists of a legacy account. The old app added a favorite at
+/// the end of its list; here they are newest first, as this hub lists them.
 pub(super) fn playlists_from_legacy_user_state(
     raw: &str,
 ) -> Result<(Vec<String>, Vec<PlaylistBackup>)> {
@@ -13,6 +15,7 @@ pub(super) fn playlists_from_legacy_user_state(
         .and_then(|x| x.as_array())
         .map(|arr| {
             arr.iter()
+                .rev()
                 .filter_map(|x| x.as_str().map(|s| s.to_string()))
                 .collect::<Vec<_>>()
         })

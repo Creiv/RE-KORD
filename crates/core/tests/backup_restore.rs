@@ -437,3 +437,42 @@ async fn a_backup_that_reaches_outside_the_library_changes_nothing() {
     assert!(!hub.root.join("Artist").exists());
     assert!(!hub.base.join("outside.txt").exists());
 }
+
+/// Favorites as the pages list them, newest first.
+fn listed_favorites(hub: &Hub) -> Vec<String> {
+    let list = hub.state.db.list_favorites("default").unwrap();
+    list.into_iter().map(|t| t.track.rel_path).collect()
+}
+
+const THREE: &str = "Artist/Album/03 - Three.wav";
+
+#[tokio::test]
+async fn favorites_come_back_in_their_order() {
+    let old = Hub::new("bk-fav-order");
+    for rel in [ONE, TWO, THREE] {
+        old.file(rel, &wav());
+    }
+    old.state.run_scan_blocking().await.unwrap();
+    for rel in [TWO, THREE, ONE] {
+        let id = old.state.db.track_id_by_rel(rel).unwrap().unwrap();
+        old.state.db.add_favorite("default", id).unwrap();
+        tokio::time::sleep(Duration::from_millis(2)).await;
+    }
+    assert_eq!(listed_favorites(&old), [ONE, THREE, TWO]);
+    let (zip, _) = build_backup_zip(&old.state).unwrap();
+
+    let new = Hub::new("bk-fav-order-new");
+    restore_backup_zip(&new.state, &zip).await.unwrap();
+    assert_eq!(listed_favorites(&new), [ONE, THREE, TWO]);
+    // And in the backup of that hub.
+    let again = new.state.db.export_favorite_rel_paths("default").unwrap();
+    assert_eq!(again, [ONE, THREE, TWO]);
+}
+
+/// RE-KORD 4 added the newest at the end of its list.
+#[tokio::test]
+async fn legacy_favorites_are_listed_newest_first() {
+    let hub = legacy_library("bk-fav-legacy");
+    hub.state.run_scan_blocking().await.unwrap();
+    assert_eq!(listed_favorites(&hub), [TWO, ONE]);
+}
