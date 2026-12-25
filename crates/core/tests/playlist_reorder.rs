@@ -1,4 +1,5 @@
-//! Playlist ordering: reorder rewrites positions and refuses mismatched sets.
+//! Playlist ordering: reorder rewrites positions and refuses mismatched sets;
+//! the list carries the cover of each playlist's first track.
 
 use rekord_core::db::Db;
 use rekord_core::scan::scan_library;
@@ -135,6 +136,48 @@ fn reorder_refuses_a_set_that_does_not_match() {
         .map(|t| t.id)
         .collect();
     assert_eq!(after, ids);
+}
+
+#[test]
+fn the_list_carries_the_cover_of_the_first_track() {
+    let lib = TempLibrary::new("cover");
+    lib.track("Artist/Bare/01.mp3");
+    lib.track("Artist/Covered/01.mp3");
+    fs::write(lib.root.join("Artist/Covered/cover.jpg"), b"not-a-real-jpg").unwrap();
+    let db = lib.db();
+    scan_library(&db, &lib.root).unwrap();
+    let tracks = db.list_library_tracks(1000, 0).unwrap();
+    let find = |album: &str| {
+        let t = tracks.iter().find(|t| t.track.album_name == album).unwrap();
+        (
+            t.track.id,
+            t.track.album_id.unwrap(),
+            t.cover_version.clone(),
+        )
+    };
+    let (bare, _, _) = find("Bare");
+    let (covered, album_id, version) = find("Covered");
+    assert!(version.is_some());
+
+    let playlist = db.create_playlist(ACCOUNT, "Set").unwrap();
+    let listed = || db.list_playlists(ACCOUNT).unwrap().remove(0);
+    // Always there, null when there is nothing to show: clients tell a hub
+    // that sends covers from one that does not by the field.
+    let json = serde_json::to_value(listed()).unwrap();
+    assert!(json.as_object().unwrap().contains_key("cover"));
+    assert!(json["cover"].is_null());
+
+    db.add_to_playlist(ACCOUNT, &playlist.id, covered).unwrap();
+    db.add_to_playlist(ACCOUNT, &playlist.id, bare).unwrap();
+    let json = serde_json::to_value(listed()).unwrap();
+    assert_eq!(json["track_count"], 2);
+    assert_eq!(json["cover"]["album_id"], album_id);
+    assert_eq!(json["cover"]["cover_version"], version.unwrap());
+
+    // The first track decides, as on the playlist page.
+    db.reorder_playlist(ACCOUNT, &playlist.id, &[bare, covered])
+        .unwrap();
+    assert!(listed().cover.is_none());
 }
 
 #[test]

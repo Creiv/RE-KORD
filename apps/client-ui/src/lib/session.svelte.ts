@@ -28,6 +28,7 @@ import { hubModules } from "./hubModules.svelte";
 import { isExternalTrack } from "./externalItems";
 import { i18n, t, tp } from "./i18n.svelte";
 import { player, type QueueSnapshot, type QueueSyncChange } from "./player";
+import { playlistCoverOf } from "./playlistCovers";
 import { parseHubQueue } from "./queueSync";
 import { buildSearchIndex, searchTracks, trackMatchesQuery, type SearchIndex } from "./search";
 import { describeError, toasts } from "./toasts.svelte";
@@ -1892,6 +1893,13 @@ class ClientSession {
     this.playlistTracks = apply(this.playlistTracks);
 
     if (byAlbum.size) {
+      this.playlists = this.playlists.map((pl) => {
+        const a = pl.cover ? byAlbum.get(pl.cover.album_id) : undefined;
+        if (!pl.cover || !a) return pl;
+        if (a.has_cover === false) return { ...pl, cover: null };
+        if (!("cover_version" in a)) return pl;
+        return { ...pl, cover: { ...pl.cover, cover_version: a.cover_version ?? null } };
+      });
       this.allAlbums = this.allAlbums.map((a) =>
         byAlbum.has(a.id) ? { ...a, ...byAlbum.get(a.id) } : a,
       );
@@ -2249,6 +2257,13 @@ class ClientSession {
     );
   }
 
+  /** The thumbnail follows an edit made here (older hubs send none: see playlistCovers). */
+  private notePlaylistCover(id: string, first: Track | undefined) {
+    this.playlists = this.playlists.map((p) =>
+      p.id === id && p.cover !== undefined ? { ...p, cover: playlistCoverOf(first) } : p,
+    );
+  }
+
   async createPlaylist() {
     const name = this.newPlaylistName.trim();
     if (!name) return;
@@ -2306,6 +2321,11 @@ class ClientSession {
       toasts.error(t("core.playlists.addFailed", { playlist: name, error: describeError(e) }));
       return;
     }
+    if (this.playlists.find((p) => p.id === playlistId)?.track_count === 0) {
+      const cur = this.current;
+      const first = cur?.id === trackId ? cur : this.catalogTracks.find((tr) => tr.id === trackId);
+      if (first) this.notePlaylistCover(playlistId, first);
+    }
     this.bumpPlaylistCount(playlistId, 1);
     if (this.activePlaylistId === playlistId) await this.openPlaylist(playlistId);
     toasts.ok(t("toast.playlistAdded", { playlist: name }));
@@ -2322,10 +2342,12 @@ class ClientSession {
     const name = this.playlistName(playlistId);
     const shown = this.activePlaylistId === playlistId;
     const before = this.playlistTracks;
+    let after = before;
     if (shown) {
       // The same track can sit in a playlist twice; the hub removes one.
       const i = before.findIndex((tr) => tr.id === trackId);
-      if (i >= 0) this.playlistTracks = before.filter((_, j) => j !== i);
+      if (i >= 0) after = before.filter((_, j) => j !== i);
+      this.playlistTracks = after;
     }
     try {
       await api.removeFromPlaylist(playlistId, trackId);
@@ -2335,6 +2357,7 @@ class ClientSession {
       return;
     }
     this.bumpPlaylistCount(playlistId, -1);
+    if (shown) this.notePlaylistCover(playlistId, after[0]);
     toasts.ok(t("toast.playlistRemoved", { playlist: name }));
   }
 
@@ -2356,7 +2379,9 @@ class ClientSession {
       // Roll back so the shown order never lies about what the hub stored.
       if (this.activePlaylistId === playlistId) this.playlistTracks = before;
       toasts.fail(e);
+      return;
     }
+    this.notePlaylistCover(playlistId, next[0]);
   }
 
   /**
