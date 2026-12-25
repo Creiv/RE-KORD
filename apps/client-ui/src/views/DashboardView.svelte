@@ -64,10 +64,10 @@
   }
 
   // Runs again after an account switch (the session drops the old account's
-  // lists). Loads are single-flight per account in the session, so this and
-  // the boot's own refresh share one request.
+  // lists) and once a hub that was away is back. Loads are single-flight per
+  // account in the session, so this and the boot's own refresh share one request.
   $effect(() => {
-    if (!session.activeAccountId) return;
+    if (!session.boundKey || session.hubOffline) return;
     untrack(() => void loadDashboardData());
   });
 

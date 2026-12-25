@@ -8,12 +8,12 @@ import { FakeHub, flush, song, sounding, tick } from "../../test-client-harness.
 
 const LAN = "http://192.168.0.10:7799";
 new FakeHub(location.origin, { accounts: { default: [] } });
-const { player } = await import("./player.ts");
 const { setServerBaseUrl } = await import("./config.ts");
+setServerBaseUrl(LAN);
+const { player } = await import("./player.ts");
 const { castController, registerCastBackend } = await import("./cast/castController.svelte.ts");
 const { castStreamUrl, relPathOfCastUrl } = await import("./cast/castMedia.ts");
 new FakeHub(LAN, { accounts: { default: [] } });
-setServerBaseUrl(LAN);
 
 const IDLE = { session: "available", deviceName: null, player: "idle", idleReason: null, currentTime: 0, duration: 0, mediaUrl: null };
 const url = (track, key = "") => `${castStreamUrl(track.rel_path, LAN, { transcodeAvailable: true }).url}${key}`;

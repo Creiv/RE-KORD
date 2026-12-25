@@ -12,8 +12,8 @@
  * (`rekord-plectr-difficulty`) and legacy `plectrBests` if the hub still
  * returns them in the user state.
  */
-import { getSelectedAccountId } from "../account";
 import { api } from "../api";
+import { localAccountId } from "../hubScope";
 import { session } from "../session.svelte";
 import { readLegacyPlectrPlayMode } from "./difficulty";
 import {
@@ -51,7 +51,7 @@ function syncedApi(): SyncedSettingsApi | null {
 }
 
 function accountKey(): string {
-  return (getSelectedAccountId() || "").trim() || "default";
+  return localAccountId();
 }
 
 function readJson(key: string): unknown {

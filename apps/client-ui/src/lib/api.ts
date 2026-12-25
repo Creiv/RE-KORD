@@ -606,6 +606,8 @@ export type HubHealth = {
   apiVersion?: number;
   /** Oldest client version this hub still talks to. */
   minClientVersion?: string;
+  /** Which hub this is, whatever its address (hubs from 6.0 on, with a valid key). */
+  hubId?: string;
   /** Transcoding support advertised by the hub. */
   transcode?: unknown;
 };

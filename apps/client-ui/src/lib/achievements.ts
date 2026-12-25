@@ -2,6 +2,7 @@
  *  Badge texts are i18n keys (`achievements.badge.<id>.title|desc`, locales/plectr). */
 
 import { normalizeGenreKey } from "./genres";
+import { hubScope, localAccountId } from "./hubScope";
 
 export type AchievementIconKind =
   | "play"
@@ -277,7 +278,14 @@ export function achievementDescKey(id: string): string {
 /** Every badge id, in display order (lets tests check the i18n tables). */
 export const ACHIEVEMENT_IDS: readonly string[] = DEFINITIONS.map((d) => d.id);
 
-const STREAK_KEY = "rekord-achievements-streak";
+/** Per hub and account: `<prefix>.<local account>` (`hubScope.ts`). */
+const STREAK_PREFIX = "rekord.next.streak.";
+/** One for whoever used this device, up to 5.5. */
+const OLD_STREAK_KEYS = [
+  "rekord-achievements-streak",
+  "rekord-resonance-streak",
+  "kord-achievements-streak",
+];
 
 /**
  * Hub user-state setting that carries the streak between devices and across
@@ -348,12 +356,23 @@ function yesterdayKey(d = new Date()): string {
   return localDateKey(prev);
 }
 
+/**
+ * The old shared streak goes to the account in use the first time it is read,
+ * and to no other after that.
+ */
+function adoptOldStreak(key: string): string | null {
+  if (hubScope()) return null;
+  const raw = OLD_STREAK_KEYS.map((k) => localStorage.getItem(k)).find((v) => v != null) ?? null;
+  if (raw == null) return null;
+  localStorage.setItem(key, raw);
+  for (const k of OLD_STREAK_KEYS) localStorage.removeItem(k);
+  return raw;
+}
+
 function readLocalStreakState(): StreakState {
   try {
-    const raw =
-      localStorage.getItem(STREAK_KEY) ??
-      localStorage.getItem("rekord-resonance-streak") ??
-      localStorage.getItem("kord-achievements-streak");
+    const key = STREAK_PREFIX + localAccountId();
+    const raw = localStorage.getItem(key) ?? adoptOldStreak(key);
     return raw ? normalizeStreakState(JSON.parse(raw)) : { count: 0, lastDate: "" };
   } catch {
     return { count: 0, lastDate: "" };
@@ -370,7 +389,7 @@ export function readStreakState(): StreakState {
 export function writeStreakState(state: { count: number; lastDate: string }) {
   const next = normalizeStreakState(state);
   try {
-    localStorage.setItem(STREAK_KEY, JSON.stringify(next));
+    localStorage.setItem(STREAK_PREFIX + localAccountId(), JSON.stringify(next));
   } catch {
     /* private mode: the synced copy still has it */
   }

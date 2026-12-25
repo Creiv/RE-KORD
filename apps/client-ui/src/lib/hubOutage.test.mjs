@@ -41,7 +41,11 @@ for (const status of [530, 522, 502]) {
   test(`a tunnel answering ${status} for a hub that is off (${how}): waiting, then back by itself`, async () => {
     hub.gateway = status;
     if (how === "at start") void session.bootstrap();
-    else await api.stats().catch(() => {});
+    else {
+      const message = await api.stats().catch((e) => e.message);
+      // (No tables here: a text is its key.) Never the proxy's own page.
+      assert.equal(message, "core.api.unreachableStatus");
+    }
     await tick(500);
     assert.equal(session.hubOffline, true);
     assert.equal(session.status, "offline");

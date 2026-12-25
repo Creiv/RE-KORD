@@ -282,6 +282,7 @@ async fn health(
         "version": env!("CARGO_PKG_VERSION"),
         "apiVersion": API_VERSION,
         "minClientVersion": MIN_CLIENT_VERSION,
+        "hubId": &*state.hub_id,
         "transcode": crate::transcode::ffmpeg_available(),
         "modules": enabled_modules(&state),
             "scanning": state.is_scanning(),

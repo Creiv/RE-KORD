@@ -196,20 +196,25 @@ export async function fetchHub<R>(
       controller.abort();
     }, timeoutMs!);
   }
-  // Only calls to the hub say something about the hub.
+  // Only calls to the hub say something about the hub, and only while it is
+  // still the one in use when they end.
   const toHub = !/^https?:\/\//i.test(path);
+  const base = getServerBaseUrl();
+  const report = (reachable: boolean, error?: ApiError) => {
+    if (toHub && base === getServerBaseUrl()) reportReachability(reachable, error);
+  };
   const fail = (e: unknown): never => {
     if (e instanceof ApiError) throw e;
     if (timedOut) {
       const err = new ApiError("timeout", t("core.api.timeout"));
-      if (toHub) reportReachability(false, err);
+      report(false, err);
       throw err;
     }
     if (signal?.aborted || (e instanceof DOMException && e.name === "AbortError")) {
       throw new ApiError("aborted", t("core.api.aborted"));
     }
     const err = new ApiError("network", t("core.api.network"));
-    if (toHub) reportReachability(false, err);
+    report(false, err);
     throw err;
   };
   try {
@@ -223,12 +228,10 @@ export async function fetchHub<R>(
     } catch (e) {
       return fail(e);
     }
-    if (toHub) {
-      if (isProxyStatus(res.status)) {
-        reportReachability(false, new ApiError("http", res.statusText || `HTTP ${res.status}`, { status: res.status }));
-      } else {
-        reportReachability(true);
-      }
+    if (isProxyStatus(res.status)) {
+      report(false, new ApiError("http", res.statusText || `HTTP ${res.status}`, { status: res.status }));
+    } else {
+      report(true);
     }
     try {
       return await read(res);
@@ -261,7 +264,9 @@ export async function parseJsonBody<T>(res: Response): Promise<T> {
     // A gateway's HTML error page while the hub is down still means "offline".
     throw new ApiError(
       res.ok ? "parse" : "http",
-      t("core.api.notJson", { status: res.status, body: text.slice(0, 120) }),
+      isProxyStatus(res.status)
+        ? t("core.api.unreachableStatus", { status: res.status })
+        : t("core.api.notJson", { status: res.status, body: text.slice(0, 120) }),
       { status: res.status },
     );
   }

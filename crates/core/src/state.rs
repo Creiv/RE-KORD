@@ -16,6 +16,8 @@ pub const SCAN_BUSY: &str = "scan already in progress";
 pub struct AppState {
     pub config: Arc<Mutex<AppConfig>>,
     pub db: Db,
+    /// `hubId` of `/health` (see [`Db::hub_id`]).
+    pub hub_id: Arc<str>,
     pub modules: Arc<ModuleRegistry>,
     /// True while a library scan is in progress.
     pub scanning: Arc<AtomicBool>,
@@ -79,9 +81,11 @@ impl AppState {
             config.embedded.enabled
                 && config.embedded.priority == crate::embedded::EmbeddedPriority::Embedded,
         );
+        let hub_id = db.hub_id()?.into();
         Ok(Self {
             config: Arc::new(Mutex::new(config)),
             db,
+            hub_id,
             modules: Arc::new(modules),
             scanning: Arc::new(AtomicBool::new(false)),
             active_downloads: Arc::new(Mutex::new(HashMap::new())),

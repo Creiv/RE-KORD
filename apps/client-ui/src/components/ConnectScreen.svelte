@@ -28,7 +28,7 @@
     savedBase?: string;
     /** Reopened from settings, with the app behind: going back is possible. */
     dismissible?: boolean;
-    onconnected: (base: string, accountId: string) => void;
+    onconnected: (base: string, accountId: string, hubId: string | null) => void;
     ondismiss?: () => void;
   } = $props();
 
@@ -46,6 +46,7 @@
   let accounts = $state<Account[]>([]);
   let defaultAccountId = $state("");
   let connectedBase = $state("");
+  let connectedHubId: string | null = null;
   let openingId = $state("");
   /** The hub just probed wants an access key: ask for it before the accounts. */
   let keyStep = $state<{ base: string; reason: AccessKeyReason; noticeKey?: string } | null>(null);
@@ -129,6 +130,7 @@
     }
     qrKeyBase = "";
     connectedBase = base;
+    connectedHubId = probe.hubId;
     accounts = probe.accounts;
     defaultAccountId = probe.defaultAccountId;
     step = "accounts";
@@ -139,7 +141,7 @@
   function enter(accountId: string) {
     if (!connectedBase || openingId) return;
     openingId = accountId;
-    onconnected(connectedBase, accountId);
+    onconnected(connectedBase, accountId, connectedHubId);
   }
 
   function backToAddress() {
