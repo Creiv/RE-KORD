@@ -273,12 +273,10 @@ upgrading, deployment, architecture, API, Android, development.
 
 ## Roadmap
 
-- **6.0**: macOS packages (Server and Client, **unsigned**: right-click › Open on first
-  launch), an OpenSubsonic-compatible API so existing third-party players can connect, and
-  the removal of the legacy `/api/*` aliases.
-- **Later, no timeline**: a native iOS app in Swift. On iPhone and iPad today, use the web
-  app over the tunnel (Safari › Add to Home Screen). Also on the list: ReplayGain and an
-  equalizer, smart playlists, several music folders.
+- **After 6.0**: an OpenSubsonic-compatible API so existing third-party players can connect.
+- **Later, no timeline**: macOS packages (Server and Client) and a native iOS app in Swift.
+  On iPhone and iPad today, use the web app over the tunnel (Safari › Add to Home Screen).
+  Also on the list: ReplayGain and an equalizer, smart playlists, several music folders.
 - **Help wanted**: both Apple targets need a contributor with a Mac. The packages will be
   unsigned and published on GitHub only, never through the Apple stores. See
   [issue #104](https://github.com/Creiv/RE-KORD/issues/104).
