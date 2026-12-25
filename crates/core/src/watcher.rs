@@ -159,6 +159,9 @@ struct Inner {
     /// it was watched sent no event.
     look: Option<Instant>,
     looked: bool,
+    /// When the whole folder was last compared or indexed. By the clock on the
+    /// wall: the other one stands still while a phone sleeps.
+    looked_at: Option<SystemTime>,
     watch_retry: Retry,
     scan_retry: Retry,
     last_event_at: Option<String>,
@@ -225,9 +228,8 @@ impl WatcherRuntime {
         Self::default()
     }
 
-    /// Tests only: no waiting for seconds.
-    #[doc(hidden)]
-    pub fn set_timing_for_tests(&self, timing: Timing) {
+    /// Other waits than the ones of a computer: a phone, a test.
+    pub fn set_timing(&self, timing: Timing) {
         *self.timing.lock_or_recover() = timing;
     }
 
@@ -361,7 +363,28 @@ impl WatcherRuntime {
         inner.changes.indexed(folders, since, &root);
         if folders.is_none() {
             inner.look = None;
+            inner.looked_at = Some(SystemTime::now());
         }
+    }
+
+    /// Look at the folder again soon, unless that was done in the last `after`:
+    /// for an app that comes back to the front. Nobody promises that a phone
+    /// says a word about the files other apps copy. Like at start-up it opens
+    /// nothing, and waits for a scan that is running.
+    pub fn look_again(&self, after: Duration) {
+        let wait = self.timing().first_look;
+        {
+            let mut inner = self.lock_inner();
+            let recent = inner
+                .looked_at
+                .and_then(|at| at.elapsed().ok())
+                .is_some_and(|ago| ago < after);
+            if inner.root.is_some() && inner.look.is_none() && !recent {
+                inner.look = Some(Instant::now() + wait);
+            }
+        }
+        // Also when there is no folder: the card may be back.
+        self.wake.notify_one();
     }
 }
 
@@ -488,7 +511,9 @@ fn place_of(kind: &EventKind, path: &Path, root: &Path) -> Option<Place> {
     let Some(parts) = parts else {
         return Some(Place::Library);
     };
-    if parts.iter().any(|name| is_ignored_name(name)) || is_own_change(path) {
+    let hidden = parts.iter().any(|name| is_ignored_name(name))
+        || (parts.first() == Some(&crate::layout::APPS_DIR) && crate::layout::has_apps_dir(root));
+    if hidden || is_own_change(path) {
         return None;
     }
     let name = parts.last().copied().unwrap_or_default();
@@ -673,7 +698,9 @@ async fn step(state: &AppState) -> Option<Duration> {
             let db = state.db.clone();
             match blocking(move || crate::scan::finds_changes(&db, &root)).await {
                 Some(Ok(false)) => {
-                    runtime.lock_inner().look = None;
+                    let mut inner = runtime.lock_inner();
+                    inner.look = None;
+                    inner.looked_at = Some(SystemTime::now());
                     return Some(Duration::ZERO);
                 }
                 Some(Err(err)) => Err(err),

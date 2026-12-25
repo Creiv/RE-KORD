@@ -80,8 +80,13 @@ pub fn run() {
             embedded_hub::stop(_app);
         }
         #[cfg(all(mobile, feature = "lite"))]
-        if let tauri::RunEvent::Exit = _event {
-            lite::stop();
+        match _event {
+            tauri::RunEvent::WindowEvent {
+                event: tauri::WindowEvent::Resumed,
+                ..
+            } => lite::came_to_front(),
+            tauri::RunEvent::Exit => lite::stop(),
+            _ => {}
         }
     });
 }

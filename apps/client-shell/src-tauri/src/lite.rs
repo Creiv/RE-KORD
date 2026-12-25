@@ -71,6 +71,11 @@ pub async fn lite_hub(app: AppHandle, retry: Option<bool>) -> Value {
     }
 }
 
+/// The app is in front again (or for the first time): a cheap look for new files.
+pub fn came_to_front() {
+    hub().came_to_front();
+}
+
 /// Orderly stop when the app ends. Short: whoever opens the app again right now is
 /// waiting for this process to go.
 pub fn stop() {

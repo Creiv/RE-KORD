@@ -7,6 +7,7 @@ use crate::access_key::SessionKey;
 use crate::desktop_hub::StartError;
 use crate::edition::Edition;
 use crate::sync::LockRecover;
+use crate::watcher::{SharedWatcher, Timing};
 use crate::{prepare_hub_state, run_prepared_hub, AppState, HubOptions};
 use serde::Serialize;
 use std::future::Future;
@@ -59,6 +60,12 @@ impl LiteHub {
         check_folders(folders)?;
         let (opts, address) = options(folders, port)?;
         let state = prepare_hub_state(&opts, None, None).map_err(|e| not_prepared(&e))?;
+        // A phone is a battery, and `came_to_front` looks at once.
+        state.watcher.set_timing(Timing {
+            root_check: Duration::from_secs(60),
+            first_look: Duration::from_secs(4),
+            ..Default::default()
+        });
         Ok(Self {
             state,
             opts,
@@ -97,6 +104,9 @@ pub fn runtime() -> io::Result<tokio::runtime::Runtime> {
         .build()
 }
 
+/// An app that comes to the front more often than this has just looked at its music.
+const LOOK_AFTER: Duration = Duration::from_secs(5 * 60);
+
 /// `None`: still starting.
 type Outcome = Option<Result<Address, StartError>>;
 
@@ -112,6 +122,8 @@ pub struct Owner {
 struct Running {
     stop: oneshot::Sender<()>,
     stopped: mpsc::Receiver<()>,
+    /// Once the hub is there.
+    watcher: Option<SharedWatcher>,
 }
 
 impl Owner {
@@ -141,7 +153,11 @@ impl Owner {
             if running.is_some() {
                 return;
             }
-            *running = Some(Running { stop, stopped });
+            *running = Some(Running {
+                stop,
+                stopped,
+                watcher: None,
+            });
             self.outcome.send_replace(None);
         }
         let owner = self.clone();
@@ -164,6 +180,9 @@ impl Owner {
         let hub = tokio::task::spawn_blocking(open)
             .await
             .map_err(|e| StartError::new(StartError::OTHER, e.to_string()))??;
+        if let Some(running) = self.running.lock_or_recover().as_mut() {
+            running.watcher = Some(hub.state().watcher.clone());
+        }
         self.outcome.send_replace(Some(Ok(hub.address().clone())));
         let stop = async {
             let _ = stopping.await;
@@ -184,6 +203,14 @@ impl Owner {
     /// Whether the last start failed: worth another try.
     pub fn failed(&self) -> bool {
         matches!(*self.outcome.borrow(), Some(Err(_)))
+    }
+
+    /// The app is in front again: other apps may have copied music meanwhile.
+    pub fn came_to_front(&self) {
+        let running = self.running.lock_or_recover();
+        if let Some(watcher) = running.as_ref().and_then(|r| r.watcher.as_ref()) {
+            watcher.look_again(LOOK_AFTER);
+        }
     }
 
     /// Orderly stop, waiting for `patience` at most.
@@ -282,46 +309,6 @@ mod tests {
         ] {
             assert_eq!(not_prepared(&error).code, code, "{error:#}");
         }
-    }
-
-    /// Two pages in one process, a start that fails and is tried again, the end.
-    #[test]
-    fn a_process_has_one_hub_and_a_failed_start_can_be_tried_again() {
-        let dir = std::env::temp_dir().join(format!("rk-lite-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let in_the_way = dir.join("data");
-        std::fs::write(&in_the_way, b"x").unwrap();
-        let folders = {
-            let dir = dir.clone();
-            move || {
-                Ok(Folders {
-                    data: dir.join("data"),
-                    cache: dir.join("cache"),
-                })
-            }
-        };
-        let owner = Arc::new(Owner::new().unwrap());
-        let ask = || owner.handle().block_on(owner.address());
-
-        owner.start(folders.clone());
-        assert_eq!(ask().unwrap_err().code, StartError::DATA);
-        assert!(owner.failed());
-
-        std::fs::remove_file(&in_the_way).unwrap();
-        owner.start(folders.clone());
-        let first = ask().unwrap();
-        assert!(!owner.failed());
-        owner.start(folders);
-        let second = ask().unwrap();
-        assert_eq!(first.base, second.base);
-        assert_eq!(first.access_key, second.access_key);
-
-        let port = first.base.trim_start_matches("http://").to_string();
-        assert!(std::net::TcpStream::connect(&port).is_ok());
-        owner.stop(Duration::from_secs(20));
-        assert!(std::net::TcpStream::connect(&port).is_err());
-        owner.stop(Duration::from_secs(20));
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

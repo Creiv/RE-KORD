@@ -8,9 +8,10 @@ use axum::http::{Method, StatusCode};
 use rekord_core::access_key::KeySource;
 use rekord_core::backup::{build_backup_zip, restore_backup_zip};
 use rekord_core::desktop_hub::StartError;
-use rekord_core::lite_hub::{Address, Folders, LiteHub};
+use rekord_core::lite_hub::{Address, Folders, LiteHub, Owner};
 use serde_json::{json, Value};
 use std::path::Path;
+use std::sync::Arc;
 use std::time::Duration;
 use support::{req, Hub};
 use tokio::sync::oneshot;
@@ -228,4 +229,44 @@ async fn a_backup_with_a_key_does_not_lock_the_page_out() {
         assert!(!written.contains(key));
         assert!(!written.contains(&sha256_hex(key)), "{written}");
     }
+}
+
+/// Two pages in one process, a start that fails and is tried again, the end.
+#[test]
+fn a_process_has_one_hub_and_a_failed_start_can_be_tried_again() {
+    let dir = std::env::temp_dir().join(format!("rk-lite-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let in_the_way = dir.join("data");
+    std::fs::write(&in_the_way, b"x").unwrap();
+    let folders = {
+        let dir = dir.clone();
+        move || {
+            Ok(Folders {
+                data: dir.join("data"),
+                cache: dir.join("cache"),
+            })
+        }
+    };
+    let owner = Arc::new(Owner::new().unwrap());
+    let ask = || owner.handle().block_on(owner.address());
+
+    owner.start(folders.clone());
+    assert_eq!(ask().unwrap_err().code, StartError::DATA);
+    assert!(owner.failed());
+
+    std::fs::remove_file(&in_the_way).unwrap();
+    owner.start(folders.clone());
+    let first = ask().unwrap();
+    assert!(!owner.failed());
+    owner.start(folders);
+    let second = ask().unwrap();
+    assert_eq!(first.base, second.base);
+    assert_eq!(first.access_key, second.access_key);
+
+    let port = first.base.trim_start_matches("http://").to_string();
+    assert!(std::net::TcpStream::connect(&port).is_ok());
+    owner.stop(Duration::from_secs(20));
+    assert!(std::net::TcpStream::connect(&port).is_err());
+    owner.stop(Duration::from_secs(20));
+    let _ = std::fs::remove_dir_all(&dir);
 }

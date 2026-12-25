@@ -17,7 +17,7 @@ const MS: fn(u64) -> Duration = Duration::from_millis;
 /// A hub with an indexed library, whose watcher does not wait for seconds.
 async fn hub(tag: &str, files: &[&str]) -> Hub {
     let hub = Hub::new(tag);
-    hub.state.watcher.set_timing_for_tests(Timing {
+    hub.state.watcher.set_timing(Timing {
         quiet: MS(300),
         root_check: MS(100),
         first_look: MS(300),
@@ -334,4 +334,24 @@ async fn a_download_is_indexed_once_when_it_is_complete() {
     drop(hold);
     wait_for("the album copied meanwhile", || rel_paths(&hub).len() == 4).await;
     assert_eq!(scans(&hub), before.0);
+}
+
+/// Nobody said a word about it (a phone, other apps): it is found when asked to
+/// look, and not looked for again right after.
+#[tokio::test(flavor = "multi_thread")]
+async fn asked_to_look_again_it_finds_what_nobody_announced() {
+    let hub = hub("watch-again", &["Artist/Album/01.mp3"]).await;
+    watching(&hub).await;
+    settled(&hub).await;
+    let forget = |hub: &Hub| {
+        let sql = "DELETE FROM tracks";
+        hub.state.db.with_conn(|c| Ok(c.execute(sql, [])?)).unwrap();
+    };
+    forget(&hub);
+    let before = scans(&hub);
+    hub.state.watcher.look_again(MS(60_000));
+    tokio::time::sleep(MS(800)).await;
+    assert_eq!(scans(&hub), before, "it had just looked");
+    hub.state.watcher.look_again(Duration::ZERO);
+    wait_for("the look", || rel_paths(&hub).len() == 1).await;
 }
