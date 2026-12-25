@@ -1,6 +1,6 @@
 import { isAccessKeyRefused } from "./accessKey";
-import { getSelectedAccountId } from "./account";
 import { getServerBaseUrl, markNeedsTranscode, mediaUrl } from "./config";
+import { hubScope, localAccountId } from "./hubScope";
 import { trackMoves, type TrackMoves } from "./trackMoves";
 import { ApiError, api, coverUrlFor, type Track } from "./api";
 import {
@@ -331,10 +331,11 @@ function loadPersistedSessionQueue(accountId: string): PersistedSessionQueue | n
   try {
     const own = localStorage.getItem(`${SESSION_QUEUE_KEY}.${accountId}`);
     if (own) return parsePersistedSessionQueue(own);
-    const legacy = localStorage.getItem(SESSION_QUEUE_KEY);
+    // From before there were accounts, so of the first hub.
+    const legacy = hubScope() ? null : localStorage.getItem(SESSION_QUEUE_KEY);
     if (!legacy) return null;
     localStorage.removeItem(SESSION_QUEUE_KEY);
-    if (accountId !== accountSuffix(getSelectedAccountId())) return null;
+    if (accountId !== localAccountId()) return null;
     localStorage.setItem(`${SESSION_QUEUE_KEY}.${accountId}`, legacy);
     const pos = localStorage.getItem(SESSION_POSITION_KEY);
     if (pos) {
@@ -530,7 +531,7 @@ class PlayerController {
   private lastCursorSyncAt = 0;
   private queueSync: ((change: QueueSyncChange) => void) | null = null;
   /** Account the saved queue / position belong to. */
-  private boundAccount = accountSuffix(getSelectedAccountId());
+  private boundAccount = localAccountId();
   /** While true nothing is persisted (account switch in progress). */
   private persistSuspended = false;
   private restoringSession = false;

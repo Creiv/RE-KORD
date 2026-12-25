@@ -67,7 +67,7 @@ class PodcastStore {
   /** Sources and episodes; fetched again only when stale or `force`. */
   load(opts: { force?: boolean } = {}): Promise<void> {
     if (this.inflight) return this.inflight;
-    const account = session.activeAccountId;
+    const account = session.boundKey;
     const fresh =
       this.loaded && account === this.loadedAccount && Date.now() - this.loadedAt < REUSE_MS;
     if (fresh && !opts.force) return Promise.resolve();

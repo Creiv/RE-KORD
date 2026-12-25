@@ -110,6 +110,8 @@ desktop app runs it on its own thread and runtime, so the window never waits for
 
 - **State**: runes-based stores in `src/lib/*.svelte.ts`. Personal state (queue, settings,
   play counts, moods) syncs to the hub per account, with revision-based conflict handling.
+  The copy kept on the device is per hub and account (`src/lib/hubScope.ts`): hubs are told
+  apart by the `hubId` of `/health`, or by address when they do not send one.
 - **Player**: two decks for crossfade and near-gapless playback, a lazily created Web Audio
   graph for the visualizers (fed with a `captureStream` copy of each deck, so the sound
   keeps its own output path; the decks are routed through the graph only where that copy

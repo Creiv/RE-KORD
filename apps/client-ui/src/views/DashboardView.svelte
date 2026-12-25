@@ -67,7 +67,7 @@
   // lists). Loads are single-flight per account in the session, so this and
   // the boot's own refresh share one request.
   $effect(() => {
-    if (!session.activeAccountId) return;
+    if (!session.boundKey) return;
     untrack(() => void loadDashboardData());
   });
 

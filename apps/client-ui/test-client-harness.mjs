@@ -7,9 +7,10 @@
  * Import it first, then the modules under test with `await import(...)`: the
  * browser stand-ins must exist before they load.
  */
+import { execFile } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { registerHooks, stripTypeScriptTypes } from "node:module";
-import { mock } from "node:test";
+import { mock, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { compileModule } from "svelte/compiler";
 
@@ -371,6 +372,34 @@ globalThis.EventSource = class extends EventTarget {
   }
   close() { this.hub?.streams.delete(this); }
 };
+
+// ---- One app per process -----------------------------------------------------
+
+/**
+ * Scenarios that need an app opened from scratch: `file` (the test's own
+ * `import.meta.url`) runs again for each, in its own process, with what the
+ * device kept (`storage`) written by the scenario itself.
+ */
+export async function eachInItsOwnApp(file, scenarios) {
+  const wanted = process.env.REKORD_SCENARIO;
+  if (wanted) {
+    await scenarios[wanted]();
+    process.exit(0);
+  }
+  for (const name of Object.keys(scenarios)) {
+    test(name, async () => {
+      const env = { ...process.env, REKORD_SCENARIO: name };
+      delete env.NODE_TEST_CONTEXT;
+      const args = [...process.execArgv.filter((a) => a !== "--test"), fileURLToPath(file)];
+      const { code, output } = await new Promise((resolve) =>
+        execFile(process.execPath, args, { env }, (e, out, err) =>
+          resolve({ code: e?.code ?? 0, output: out + err }),
+        ),
+      );
+      if (code !== 0) throw new Error(output);
+    });
+  }
+}
 
 // ---- Time --------------------------------------------------------------------
 

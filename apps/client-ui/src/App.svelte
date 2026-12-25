@@ -11,9 +11,10 @@
   import AppShell from "./components/AppShell.svelte";
   import BootSplash from "./components/BootSplash.svelte";
   import ConnectScreen from "./components/ConnectScreen.svelte";
-  import { getSelectedAccountId, setSelectedAccountId } from "./lib/account";
+  import { setSelectedAccountId } from "./lib/account";
   import { connectGate } from "./lib/connect.svelte";
   import { getServerBaseUrl, setServerBaseUrl } from "./lib/config";
+  import { noteHub } from "./lib/hubScope";
   import { t } from "./lib/i18n.svelte";
   import { player } from "./lib/player";
   import { session } from "./lib/session.svelte";
@@ -44,20 +45,18 @@
     };
   });
 
-  function onConnected(base: string, accountId: string) {
-    setServerBaseUrl(base);
-    session.serverUrl = base;
+  function onConnected(base: string, accountId: string, hubId: string | null) {
     connectGate.close();
     if (!started) {
+      noteHub(base, hubId);
+      setServerBaseUrl(base);
       setSelectedAccountId(accountId);
       start();
       return;
     }
-    // Flow reopened with the app running: switching account is not just writing
-    // an id — the leaving account's preferences must be saved and theme,
-    // exclusions and library selection reloaded. If it's the same account, a re-read is enough.
-    if (accountId !== getSelectedAccountId()) void session.switchAccount(accountId);
-    else void session.refreshAll();
+    // Flow reopened with the app running: another hub or account is not just
+    // writing an address or an id (see `connectTo`).
+    void session.connectTo(base, accountId, hubId);
   }
 
   function onKeyAccepted() {

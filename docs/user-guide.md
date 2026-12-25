@@ -66,7 +66,10 @@ The connect screen has two steps.
 2. **"Choose an account"**: tap your profile. A hub with a single account skips this step.
 
 The language switcher at the top of the screen changes the interface language right away.
-To connect to a different hub later, use *Settings › Network › "Change hub"*.
+To connect to a different hub later, use *Settings › Network › "Change hub"*. Queue,
+recent tracks, records and unsent plays of each hub stay apart on this device and are
+there again when you come back to it; the same hub reached another way (home network,
+tunnel) goes on with the same ones, without stopping the music.
 
 ![RE-KORD on a phone](images/screenshots/mobile-dashboard.png)
 

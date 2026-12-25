@@ -1,4 +1,4 @@
-import { getSelectedAccountId } from "./account";
+import { localAccountId } from "./hubScope";
 import {
   applyCustomThemeBgImageCssVars,
   clearCustomThemeBgImageCssVars,
@@ -128,10 +128,6 @@ const LEGACY_GLOBAL_KEY = "rekord.next.userPrefs";
 function prefsKey(accountId?: string | null): string {
   const id = (accountId || "").trim() || "default";
   return `rekord.next.userPrefs.${id}`;
-}
-
-function activeAccountId(): string {
-  return (getSelectedAccountId() || "").trim() || "default";
 }
 
 /** Migrate pre-multi-account prefs blob onto the default account key (once). */
@@ -461,25 +457,25 @@ function cachedPrefs(id: string): UserPrefs {
  * frozen — never mutate them in place.
  */
 export function loadUserPrefs(accountId?: string | null): UserPrefs {
-  const id = (accountId || "").trim() || activeAccountId();
+  const id = (accountId || "").trim() || localAccountId();
   return { ...cachedPrefs(id) };
 }
 
 /** Play counts of the bound account (shared, read-only). */
 export function getPlayCountsMap(accountId?: string | null): Readonly<Record<string, number>> {
-  return cachedPrefs((accountId || "").trim() || activeAccountId()).playCounts;
+  return cachedPrefs((accountId || "").trim() || localAccountId()).playCounts;
 }
 
 /** Personal moods of the bound account (shared, read-only). */
 export function getTrackMoodsMap(
   accountId?: string | null,
 ): Readonly<Record<string, readonly string[]>> {
-  return cachedPrefs((accountId || "").trim() || activeAccountId()).trackMoods;
+  return cachedPrefs((accountId || "").trim() || localAccountId()).trackMoods;
 }
 
 /** Recent paths of the bound account, newest first (shared, read-only). */
 export function getRecentRelPaths(accountId?: string | null): readonly string[] {
-  return cachedPrefs((accountId || "").trim() || activeAccountId()).recentRelPaths;
+  return cachedPrefs((accountId || "").trim() || localAccountId()).recentRelPaths;
 }
 
 /** Changes on every prefs write of any account (not reactive; see prefsRevision). */
@@ -496,7 +492,7 @@ export function playCountIn(
 }
 
 export function saveUserPrefs(prefs: UserPrefs, accountId?: string | null) {
-  const id = (accountId || "").trim() || activeAccountId();
+  const id = (accountId || "").trim() || localAccountId();
   // Our own copy of the object fields that may be live UI state.
   const stored = freezeCollections({
     ...prefs,
@@ -589,7 +585,7 @@ export function adoptPrefsForAccount(_accountId: string) {
  * switch, another tab): every field counts as patched.
  */
 export function notifyUserPrefsReplaced(accountId?: string | null) {
-  const id = (accountId || "").trim() || activeAccountId();
+  const id = (accountId || "").trim() || localAccountId();
   const prefs = loadUserPrefs(id);
   prefsVersion += 1;
   for (const fn of prefsSubscribers) fn(prefs);
@@ -600,7 +596,7 @@ export function patchUserPrefs(
   patch: Partial<UserPrefs>,
   accountId?: string | null,
 ): UserPrefs {
-  const id = (accountId || "").trim() || activeAccountId();
+  const id = (accountId || "").trim() || localAccountId();
   const next: UserPrefs = { ...cachedPrefs(id), ...patch };
   if ("visualizerMode" in patch) {
     next.visualizerMode = normalizeVisualizerMode(next.visualizerMode);

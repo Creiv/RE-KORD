@@ -7,13 +7,16 @@
  * (play counts, moods), hence the debounce.
  */
 
+const HUB_KEY = "rekord.serverBaseUrl";
 const ACCOUNT_KEY = "rekord.next.sessionAccountId";
 const PREFS_PREFIX = "rekord.next.userPrefs.";
 
 export type TabSyncHandlers = {
   /** Another tab bound the client to a different account. */
   onAccount?: (accountId: string) => void;
-  /** Another tab rewrote the prefs of this account. */
+  /** Another tab went to a hub at another address. */
+  onHub?: () => void;
+  /** Another tab rewrote the prefs of this account (its local key, see `hubScope.ts`). */
   onPrefs?: (accountId: string) => void;
 };
 
@@ -25,6 +28,10 @@ export function watchOtherTabs(handlers: TabSyncHandlers): () => void {
 
   const onStorage = (event: StorageEvent) => {
     if (!event.key || event.newValue == null) return;
+    if (event.key === HUB_KEY) {
+      handlers.onHub?.();
+      return;
+    }
     if (event.key === ACCOUNT_KEY) {
       const id = event.newValue.trim();
       if (id) handlers.onAccount?.(id);

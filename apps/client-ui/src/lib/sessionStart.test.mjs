@@ -6,12 +6,10 @@
  * Each scenario runs in its own process: an app starts once per page.
  */
 import assert from "node:assert/strict";
-import { execFile } from "node:child_process";
-import { test } from "node:test";
-import { fileURLToPath } from "node:url";
 import {
   FakeAudio,
   FakeHub,
+  eachInItsOwnApp,
   flush,
   otherTabWrites,
   readJson,
@@ -291,19 +289,4 @@ const scenarios = {
   },
 };
 
-const wanted = process.env.REKORD_SCENARIO;
-if (wanted) {
-  await scenarios[wanted]();
-  process.exit(0);
-}
-for (const name of Object.keys(scenarios)) {
-  test(name, { concurrency: 4 }, async () => {
-    const env = { ...process.env, REKORD_SCENARIO: name };
-    delete env.NODE_TEST_CONTEXT;
-    const args = [...process.execArgv.filter((a) => a !== "--test"), fileURLToPath(import.meta.url)];
-    const { code, output } = await new Promise((resolve) =>
-      execFile(process.execPath, args, { env }, (e, out, err) => resolve({ code: e?.code ?? 0, output: out + err })),
-    );
-    assert.equal(code, 0, output);
-  });
-}
+await eachInItsOwnApp(import.meta.url, scenarios);
