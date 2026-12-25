@@ -65,7 +65,9 @@
     <p class="line">
       {t(
         access === "all"
-          ? "lite.settings.accessAll"
+          ? phoneStorage.lock === "card"
+            ? "lite.listenOnly.cardBody"
+            : "lite.settings.accessAll"
           : access === "listen"
             ? "lite.settings.accessListen"
             : "lite.settings.accessNone",

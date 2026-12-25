@@ -50,7 +50,7 @@ class StudioAccess {
   /** Why writes are off, in plain words; null when allowed. */
   readonly reason = $derived.by(() =>
     phoneStorage.listenOnly
-      ? t("lite.listenOnly.body")
+      ? t(phoneStorage.lock === "card" ? "lite.listenOnly.cardBody" : "lite.listenOnly.body")
       : this.canWrite
         ? null
         : reasonText(this.raw?.libraryDeniedReason, this.raw),

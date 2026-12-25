@@ -224,7 +224,7 @@ knows at once which app it is in.
 
 | Call | What it does |
 |---|---|
-| `state()` | JSON `{ access: "all"\|"listen"\|"none", sdk, roots: [{ path, label, removable }] }` |
+| `state()` | JSON `{ access: "all"\|"listen"\|"none", sdk, roots: [{ path, label, removable, readOnly? }] }` |
 | `requestAllFiles()` | *All files access* in the system settings (Android 11+), the storage permission before |
 | `requestListen()` | the permission to read music only |
 | `pickFolder()` | the system's folder picker, opened on `Music` |
@@ -241,6 +241,10 @@ app's page in the system settings.
 - **Listen only** (`READ_MEDIA_AUDIO` on Android 13+, `READ_EXTERNAL_STORAGE` before): only audio
   files are visible from Android 11 on; pictures in the folders are not, covers inside the files
   are. Whatever needs to write in the music folder answers 403 `music_folder_read_only`.
+- **A card up to Android 10:** the storage permissions are for the internal storage, on a card (or
+  a stick) apps write only in a folder of their own. Such a root says `readOnly: true`, as does a
+  card with its lock on, and the page treats it as listen only, with a text that does not ask for
+  an access already given.
 - From Android 11 the system picker refuses the top of the storage, `Download` and the top of an
   SD card. Those are offered from `roots`, without the picker.
 

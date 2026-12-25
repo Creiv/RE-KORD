@@ -10,6 +10,7 @@ import {
   NO_STORAGE,
   parseStorage,
   storageProblem,
+  writeLock,
   type PhoneStorage,
   type Picked,
 } from "./phoneStorage";
@@ -48,8 +49,9 @@ class Storage {
   choosing = $state(false);
 
   readonly problem = $derived(storageProblem(this.now, this.folder, this.missing));
-  /** Titles, lyrics and covers cannot be written next to the music, nor files deleted. */
-  readonly listenOnly = $derived(this.now.access === "listen");
+  /** Why titles, lyrics and covers cannot be written next to the music, nor files deleted. */
+  readonly lock = $derived(writeLock(this.now, this.folder));
+  readonly listenOnly = $derived(this.lock != null);
 
   private waiting: ((picked: Picked | null) => void) | null = null;
   private heard: (() => void)[] = [];

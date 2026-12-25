@@ -7,6 +7,7 @@ import {
   placeOf,
   rootOf,
   storageProblem,
+  writeLock,
 } from "./phoneStorage.ts";
 
 const PHONE = { path: "/storage/emulated/0", label: "Memoria condivisa interna", removable: false };
@@ -62,6 +63,23 @@ describe("folders", () => {
   test("a card whose name starts like another is not the same card", () => {
     assert.equal(rootOf("/storage/1A2B-3C4D-X/Music", [PHONE, CARD]), null);
     assert.equal(rootOf("/storage/1A2B-3C4D", [PHONE, CARD]), CARD);
+  });
+});
+
+describe("what keeps from writing", () => {
+  test("a card that no app can write on is not a matter of access", () => {
+    const card = { ...CARD, readOnly: true };
+    const old = parseStorage({ access: "all", sdk: 28, roots: [PHONE, card] }).storage;
+    assert.deepEqual(old.roots, [PHONE, card]);
+    assert.equal(writeLock(old, `${CARD.path}/Music`), "card");
+    assert.equal(writeLock({ ...old, access: "listen" }, `${CARD.path}/Music`), "card");
+    assert.equal(writeLock(old, `${PHONE.path}/Music`), null);
+  });
+
+  test("elsewhere it is the access", () => {
+    assert.equal(writeLock(storage({ access: "listen" }), `${PHONE.path}/Music`), "access");
+    assert.equal(writeLock(storage({ roots: [PHONE, CARD] }), `${CARD.path}/Music`), null);
+    assert.equal(writeLock(storage(), null), null);
   });
 });
 

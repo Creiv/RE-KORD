@@ -958,6 +958,9 @@ deleting) the page says what is missing, with **"Allow access"** next to it. Moo
 playlists and statistics are kept in the app, so they need no access. Pictures kept in the music
 folders are not visible, covers inside the files are.
 
+With the music on a **memory card** and Android 8, 9 or 10 it is always so: those versions do not
+let apps write on a card. Move the songs to the internal storage to edit them.
+
 ### Your music
 
 **Settings › Library › Your music** shows the folder, the access and when it was last checked.

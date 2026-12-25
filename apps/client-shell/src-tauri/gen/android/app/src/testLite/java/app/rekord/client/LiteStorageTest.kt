@@ -42,6 +42,23 @@ class LiteStorageTest {
     }
 
     @Test
+    fun aCardCanBeWrittenFromAndroid11On() {
+        fun readOnly(sdk: Int, primary: Boolean, locked: Boolean = false) =
+            LiteStorage.isReadOnly(sdk, primary, mountedReadOnly = locked)
+        for (sdk in 26..29) {
+            assertEquals(true, readOnly(sdk, primary = false))
+            assertEquals(false, readOnly(sdk, primary = true))
+        }
+        assertEquals(false, readOnly(30, primary = false))
+        assertEquals("its switch is on lock", true, readOnly(34, primary = false, locked = true))
+        assertEquals(
+            "{\"access\":\"all\",\"sdk\":29,\"roots\":[" +
+                "{\"path\":\"/storage/1A2B-3C4D\",\"label\":\"SD card\",\"removable\":true,\"readOnly\":true}]}",
+            LiteStorage.json("all", 29, listOf(card.copy(readOnly = true))),
+        )
+    }
+
+    @Test
     fun aChosenFolderHasARealPath() {
         assertEquals("/storage/emulated/0/Music", folder(storage, "primary:Music"))
         assertEquals("/storage/emulated/0/Music/Rock & Roll/70s", folder(storage, "primary:Music/Rock & Roll/70s"))
