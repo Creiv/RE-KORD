@@ -5,8 +5,6 @@ use rekord_core::{prepare_hub_state, run_hub, shutdown_signal, AppConfig, HubOpt
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use tracing::info;
-use tracing_subscriber::layer::SubscriberExt;
-use tracing_subscriber::util::SubscriberInitExt;
 
 #[derive(clap::ValueEnum, Clone, Copy, Debug)]
 enum PreventSleepArg {
@@ -29,15 +27,17 @@ impl PreventSleepArg {
 #[derive(Parser, Debug)]
 #[command(name = "rekord-server", about = "RE-KORD server hub")]
 struct Args {
-    /// Bind address (0.0.0.0 for LAN / remote access; use 127.0.0.1 for local-only)
-    #[arg(long, env = "REKORD_BIND", default_value = "0.0.0.0:7420")]
+    /// Bind address (0.0.0.0 for LAN / remote access; use 127.0.0.1 for local-only).
+    /// Without a port: 7420
+    #[arg(long, env = "REKORD_BIND", default_value = "0.0.0.0:7420", value_parser = bind_address)]
     bind: SocketAddr,
 
     /// Data directory (DB, settings)
     #[arg(long, env = "REKORD_DATA_DIR")]
     data_dir: Option<PathBuf>,
 
-    /// Music library root (optional; can be set via admin API/UI)
+    /// Music library root. While it is set it decides, and the admin panel shows
+    /// it as locked; without it (or empty) the folder is the one saved there
     #[arg(long, env = "REKORD_MUSIC_ROOT")]
     music_root: Option<PathBuf>,
 
@@ -88,6 +88,11 @@ struct Args {
     sync_legacy_exit: bool,
 }
 
+fn bind_address(raw: &str) -> Result<SocketAddr, &'static str> {
+    rekord_core::desktop_hub::parse_bind(raw)
+        .ok_or("not an address to listen on (127.0.0.1:7420, 0.0.0.0, localhost)")
+}
+
 fn resolve_client_ui_dir(args: &Args) -> Option<PathBuf> {
     if let Some(dir) = args.client_ui.clone().filter(|p| p.is_dir()) {
         return Some(dir);
@@ -125,16 +130,17 @@ fn resolve_ui_dirs(args: &Args) -> UiDirs {
 
 fn main() -> Result<()> {
     // Structured logs + recent-errors buffer exposed via /api/v1/diagnostics.
-    tracing_subscriber::registry()
-        .with(
-            tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| "info,tower_http=info".into()),
-        )
-        .with(tracing_subscriber::fmt::layer())
-        .with(rekord_core::errors::ErrorBufferLayer)
-        .init();
+    rekord_core::logging::init(None);
 
+    // Empty is how Compose unsets a variable of the image: the panel decides.
+    if std::env::var_os("REKORD_MUSIC_ROOT").is_some_and(|v| v.is_empty()) {
+        std::env::remove_var("REKORD_MUSIC_ROOT");
+    }
     let args = Args::parse();
+    // The hub reads the music folder from the environment, as in the desktop app.
+    if let Some(root) = &args.music_root {
+        std::env::set_var("REKORD_MUSIC_ROOT", root);
+    }
     // `run_hub` reads the manifest path from the environment; set it before
     // the runtime starts any thread.
     if let Some(manifest) = &args.modules_manifest {
@@ -163,25 +169,20 @@ async fn async_main(args: Args) -> Result<()> {
         admin_ui_dir: ui.admin,
     };
 
-    if let Some(root) = args.music_root.as_deref() {
-        let mut config = AppConfig::resolve(Some(opts.data_dir.clone()), opts.bind, None);
-        config.ensure_dirs()?;
-        config.save_music_root(root.to_path_buf())?;
-    }
-
     // One-shot maintenance tasks run on their own state before serving.
     if args.restore_zip.is_some() || args.sync_legacy_meta {
         let state = prepare_hub_state(&opts, None, args.modules_manifest.clone())?;
 
         if let Some(zip_path) = args.restore_zip.as_ref() {
             info!(path = %zip_path.display(), "restoring backup zip from disk");
-            let bytes = std::fs::read(zip_path)?;
-            let report = backup::restore_backup_zip(&state, bytes).await?;
+            let zip = std::fs::File::open(zip_path)?;
+            let report = backup::restore_backup(&state, zip).await?;
             info!(
                 version = report.version,
                 favorites = report.favorites,
                 playlists = report.playlists,
                 playlist_tracks = report.playlist_tracks,
+                podcast_sources = report.podcast_sources,
                 library_files = report.library_files,
                 scanned_tracks = report.scanned_tracks,
                 album_meta_merged = report.album_meta_merged,

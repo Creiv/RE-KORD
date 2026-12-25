@@ -13,7 +13,6 @@ use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use tokio::io::{AsyncBufReadExt, BufReader};
-use tokio::process::Command;
 use tokio::sync::mpsc;
 use url::Url;
 
@@ -288,7 +287,7 @@ pub fn build_download_args_with(
             tmpl.trim_start_matches('/')
         );
     }
-    let mut args: Vec<String> = vec!["-f".into(), AUDIO_FORMAT.into()];
+    let mut args: Vec<String> = vec![IGNORE_CONFIG.into(), "-f".into(), AUDIO_FORMAT.into()];
     if let Some(ffmpeg) = &toolchain.ffmpeg {
         args.push("--ffmpeg-location".into());
         args.push(ffmpeg.to_string_lossy().into_owned());
@@ -327,6 +326,12 @@ pub fn build_download_args_with(
     args.push(url.to_string());
     Ok(args)
 }
+
+/// First argument of every run. The yt-dlp settings of the user the hub runs as
+/// (`~/.config/yt-dlp/config`, `/etc/yt-dlp.conf`) are for the terminal: with
+/// `-P` the files land outside the library, an archive skips tracks, an output
+/// option breaks what the hub reads back.
+pub const IGNORE_CONFIG: &str = "--ignore-config";
 
 /// Command line for logs and the `done` event: no absolute paths (program,
 /// ffmpeg, cookies, JS runtime are reduced to names), URL omitted.
@@ -934,6 +939,7 @@ impl ProbeError {
 pub async fn run_json_probe(cfg: &AppConfig, url: &str, timeout_ms: u64) -> Result<Value> {
     let program = ytdlp_program(cfg).await;
     let mut args = vec![
+        IGNORE_CONFIG.into(),
         "-J".into(),
         "--flat-playlist".into(),
         "--no-download".into(),
@@ -946,7 +952,7 @@ pub async fn run_json_probe(cfg: &AppConfig, url: &str, timeout_ms: u64) -> Resu
         args.extend(jar.args());
     }
     args.push(url.to_string());
-    let mut cmd = Command::new(&program);
+    let mut cmd = crate::child_group::command(&program);
     cmd.args(&args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -1061,7 +1067,7 @@ async fn terminate_pid(pid: u32) {
     }
     #[cfg(windows)]
     {
-        let _ = tokio::process::Command::new("taskkill")
+        let _ = crate::child_group::command("taskkill")
             .args(["/PID", &pid.to_string(), "/T", "/F"])
             .status()
             .await;
@@ -1101,7 +1107,7 @@ pub async fn run_download(
     )?;
     let command = display_command(&program, &args);
 
-    let mut cmd = Command::new(&program);
+    let mut cmd = crate::child_group::command(&program);
     cmd.args(&args)
         .current_dir(music_root)
         .stdin(Stdio::null())

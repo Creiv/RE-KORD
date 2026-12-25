@@ -58,8 +58,8 @@ export function errorText(e: unknown): string {
 }
 
 type RequestOptions = RequestInit & {
-  /** Milliseconds before giving up. */
-  timeoutMs?: number;
+  /** Milliseconds before giving up; `null`: as long as it takes. */
+  timeoutMs?: number | null;
 };
 
 function httpError(res: Response, body: unknown, fallback?: string): ApiError {
@@ -95,14 +95,18 @@ async function fetchHub<R>(
   const { timeoutMs = DEFAULT_TIMEOUT_MS, ...init } = opts;
   const controller = new AbortController();
   let timedOut = false;
-  const timer = setTimeout(() => {
-    timedOut = true;
-    controller.abort();
-  }, timeoutMs);
+  const timer =
+    timeoutMs == null
+      ? undefined
+      : setTimeout(() => {
+          timedOut = true;
+          controller.abort();
+        }, timeoutMs);
   const fail = (e: unknown): never => {
     if (e instanceof ApiError) throw e;
     if (timedOut) {
-      throw new ApiError("timeout", t("errors.timeout", { seconds: Math.round(timeoutMs / 1000) }));
+      const seconds = Math.round((timeoutMs ?? 0) / 1000);
+      throw new ApiError("timeout", t("errors.timeout", { seconds }));
     }
     throw new ApiError("network", t("errors.network"));
   };
@@ -161,11 +165,13 @@ async function request<T>(path: string, init: RequestOptions = {}): Promise<T> {
 }
 
 /** Multipart upload (no JSON content type). */
-async function upload<T>(path: string, form: FormData): Promise<T> {
-  return fetchHub(
-    path,
-    { method: "POST", body: form, timeoutMs: UPLOAD_TIMEOUT_MS },
-    async (res) => unwrap<T>(res, await readJson(res)),
+async function upload<T>(
+  path: string,
+  form: FormData,
+  timeoutMs: number | null = UPLOAD_TIMEOUT_MS,
+): Promise<T> {
+  return fetchHub(path, { method: "POST", body: form, timeoutMs }, async (res) =>
+    unwrap<T>(res, await readJson(res)),
   );
 }
 
@@ -173,10 +179,14 @@ async function upload<T>(path: string, form: FormData): Promise<T> {
  * Binary download (backups, exports). HTTP errors still read the JSON
  * envelope, so a 403 says why instead of opening a tab full of JSON.
  */
-async function download(path: string, fallbackName: string): Promise<void> {
+async function download(
+  path: string,
+  fallbackName: string,
+  timeoutMs: number | null = UPLOAD_TIMEOUT_MS,
+): Promise<void> {
   const { blob, name } = await fetchHub(
     path,
-    { cache: "no-store", timeoutMs: UPLOAD_TIMEOUT_MS },
+    { cache: "no-store", timeoutMs },
     async (res) => {
       if (!res.ok) throw httpError(res, await readJson(res));
       const cd = res.headers.get("Content-Disposition") || "";
@@ -556,6 +566,8 @@ export type RemoteAccessState = {
   error: string | null;
   /** Stable code for `error`, translated by the panel. */
   errorCode?: string | null;
+  /** cloudflared's own words about it (hub ≥ 6.0). */
+  errorDetail?: string | null;
   startedAt: string | null;
   cloudflaredPath: string | null;
   cloudflareLoggedIn: boolean;
@@ -623,7 +635,9 @@ export const api = {
   health: () => request<Health>("/api/v1/health"),
   stats: () => request<LibraryStats>("/api/v1/library/stats"),
 
-  getPath: () => request<{ music_root: string | null }>("/api/v1/library/path"),
+  /** `lockedByEnv` (hub ≥ 6.0): `REKORD_MUSIC_ROOT` / `--music-root` sets the folder. */
+  getPath: () =>
+    request<{ music_root: string | null; lockedByEnv?: boolean }>("/api/v1/library/path"),
   setPath: (music_root: string) =>
     request<{ music_root: string }>("/api/v1/library/path", {
       method: "PUT",
@@ -720,11 +734,12 @@ export const api = {
   exportAccount: (id: string) =>
     download(`/api/v1/accounts/${encodeURIComponent(id)}/export`, `rekord-account-${id}.zip`),
 
-  downloadBackup: () => download("/api/v1/backup/kord-data", "rekord-backup.zip"),
+  // No timer both ways: a backup has no size limit, and a restore ends with a scan.
+  downloadBackup: () => download("/api/v1/backup/kord-data", "rekord-backup.zip", null),
   restore: (file: File) => {
     const form = new FormData();
     form.append("file", file);
-    return upload<RestoreReport>("/api/v1/backup/kord-restore", form);
+    return upload<RestoreReport>("/api/v1/backup/kord-restore", form, null);
   },
 
   config: () => request<HubConfig>("/api/v1/config"),

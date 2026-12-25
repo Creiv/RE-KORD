@@ -1,6 +1,6 @@
 /**
  * The hub's event stream for the admin panel (`GET /api/v1/events`, hub ≥ 5.3):
- * `jobs` and `library` hints replace the 1.5 s polling while a job runs. Open
+ * hints replace the 1.5 s polling while a job runs, and say how the tunnel is. Open
  * only while the page is visible; the browser reopens it after a drop, and
  * `connected` tells the store whether to poll instead.
  */

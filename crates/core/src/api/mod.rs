@@ -141,18 +141,9 @@ pub fn routes() -> Router<AppState> {
         .route("/api/backup/rekord-data", get(download_backup))
         .route("/api/v1/backup/theme-export", get(download_theme_export))
         .route("/api/backup/theme-export", get(download_theme_export))
-        .route(
-            "/api/v1/backup/kord-restore",
-            post(upload_restore).layer(DefaultBodyLimit::max(512 * 1024 * 1024)),
-        )
-        .route(
-            "/api/backup/kord-restore",
-            post(upload_restore).layer(DefaultBodyLimit::max(512 * 1024 * 1024)),
-        )
-        .route(
-            "/api/backup/rekord-restore",
-            post(upload_restore).layer(DefaultBodyLimit::max(512 * 1024 * 1024)),
-        )
+        .route("/api/v1/backup/kord-restore", post(upload_restore))
+        .route("/api/backup/kord-restore", post(upload_restore))
+        .route("/api/backup/rekord-restore", post(upload_restore))
         .route(
             "/api/v1/my-library-selection",
             get(get_my_library_selection).patch(patch_my_library_selection),

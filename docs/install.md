@@ -224,6 +224,9 @@ The variables can go in a `.env` file next to `docker-compose.yml`.
   music folder would end up belonging to a user you cannot write as.
 - The image includes ffmpeg, yt-dlp (with QuickJS-ng as its JavaScript engine) and
   cloudflared, and has a health check on `/api/v1/health`.
+- The library is `/music` inside the container (`REKORD_MUSIC_ROOT`), and the admin panel
+  shows it as locked: to use another folder, change `REKORD_MUSIC_HOST`. See
+  [DEPLOY.md](DEPLOY.md#music-folder) to choose it in the panel instead.
 - **Machine operations** (choosing the library path, scans, restores, the tunnel) are only
   accepted from the hub machine itself, and inside a container no request is local. Either
   run them from inside the container:
@@ -275,8 +278,8 @@ Your music files are never moved. The hub keeps its own data in a separate folde
 | Docker | the `/data` volume |
 
 `REKORD_DATA_DIR` (or `--data-dir`) overrides it. The RE-KORD Server app reads its settings
-from `hub.json` in the folder above `hub` (`enabled`, `bind`, `dataDir`); see
-[DEPLOY.md](DEPLOY.md#desktop-server-flavor).
+from `hub.json` in the folder above `hub` (`enabled`, `bind`, `dataDir`) and writes its log
+there (`hub.log`); see [DEPLOY.md](DEPLOY.md#desktop-server-flavor).
 
 The library also has a small `.kord` folder of its own (layout and metadata files that
 travel with the music).

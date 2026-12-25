@@ -3,9 +3,9 @@
   import { Banner, BrandLogo, Button, Segmented, TextInput } from "@rekord/ui";
   import AccessKeyScreen from "./AccessKeyScreen.svelte";
   import { clearAccessKey, setAccessKey, type AccessKeyReason } from "../lib/accessKey";
-  import { isDesktopShell } from "../lib/platform/env";
   import type { Account } from "../lib/account";
   import { connectGate, probeHub, type ProbeFailure } from "../lib/connect.svelte";
+  import { embeddedHub } from "../lib/embeddedHub.svelte";
   import {
     DEFAULT_HUB_PORT,
     formatHubLabel,
@@ -52,8 +52,6 @@
   let keyStep = $state<{ base: string; reason: AccessKeyReason; noticeKey?: string } | null>(null);
   /** Key that came with a scanned QR: dropped again if the hub refuses it. */
   let qrKeyBase = "";
-  /** Desktop server flavor: why the built-in hub did not start, if it did not. */
-  let embeddedHubError = $state("");
 
   const candidateBase = $derived(
     mode === "public"
@@ -68,20 +66,12 @@
     void qrScannerAvailable().then((ok) => {
       canScan = ok;
     });
-    void loadEmbeddedHubError();
+    // The hub of the server flavor starts together with this window: a port taken
+    // by a program that does not answer takes it a few seconds to find out.
+    void embeddedHub.check();
+    const again = window.setTimeout(() => void embeddedHub.check(), 4000);
+    return () => window.clearTimeout(again);
   });
-
-  /** Only the server flavor registers the command; elsewhere the call fails quietly. */
-  async function loadEmbeddedHubError() {
-    if (!isDesktopShell()) return;
-    try {
-      const { invoke } = await import("@tauri-apps/api/core");
-      const code = await invoke<string | null>("embedded_hub_error");
-      if (code === "access_key_config") embeddedHubError = t("connect.embeddedHubKeyError");
-    } catch {
-      /* not the server flavor */
-    }
-  }
 
   function applySaved(base: string) {
     const parsed = parseHubAddress(base);
@@ -135,6 +125,7 @@
         return;
       }
       error = describeFailure(probe);
+      void embeddedHub.check();
       return;
     }
     qrKeyBase = "";
@@ -349,9 +340,9 @@
         </div>
       {/if}
 
-      {#if embeddedHubError && step === "address"}
+      {#if embeddedHub.problem && step === "address"}
         <div class="connect__error">
-          <Banner tone="error">{embeddedHubError}</Banner>
+          <Banner tone="error">{embeddedHub.problem}</Banner>
         </div>
       {/if}
       {#if error}

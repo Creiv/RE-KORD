@@ -56,8 +56,10 @@ pub fn subscribe() -> broadcast::Receiver<HubEvent> {
 
 /// `GET /api/v1/events`: `event: <kind>` / `data: <json>` lines, a keep-alive
 /// comment every 25 s, `event: hello` first so the client knows it is live.
+/// The bus lives as long as the process: the stream ends when its hub stops,
+/// or every open page would hold the shutdown for the whole grace period.
 pub async fn sse(
-    State(_state): State<AppState>,
+    State(state): State<AppState>,
 ) -> Sse<impl Stream<Item = Result<Event, std::convert::Infallible>>> {
     let rx = subscribe();
     let hello = futures::stream::once(async {
@@ -73,7 +75,10 @@ pub async fn sse(
             st,
         ))
     });
-    Sse::new(hello.chain(events)).keep_alive(KeepAlive::new().interval(Duration::from_secs(25)))
+    let stream = hello
+        .chain(events)
+        .take_until(state.closing.clone().cancelled_owned());
+    Sse::new(stream).keep_alive(KeepAlive::new().interval(Duration::from_secs(25)))
 }
 
 /// A subscriber's receiver with `jobs` events coalesced: after one is sent,

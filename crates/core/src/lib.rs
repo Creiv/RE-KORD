@@ -7,6 +7,7 @@ pub mod child_group;
 pub mod config;
 pub mod cover;
 pub mod db;
+pub mod desktop_hub;
 pub mod diagnostics;
 pub mod disk_space;
 pub mod download_tags;
@@ -18,6 +19,7 @@ pub mod events;
 pub mod jobs;
 pub mod js_runtime;
 pub mod layout;
+pub mod logging;
 pub mod media;
 pub mod metadata;
 pub mod modules;
@@ -367,7 +369,8 @@ impl Default for HubOptions {
 
 /// Load config + modules and open the DB for `opts.data_dir`.
 ///
-/// `music_root` (when given) is persisted as the library path; the modules
+/// `music_root` (when given) is persisted as the library path; without it the
+/// path is the one of `REKORD_MUSIC_ROOT`, else the saved one. The modules
 /// manifest defaults to `REKORD_MODULES_MANIFEST` or `<data_dir>/modules.manifest.toml`.
 pub fn prepare_hub_state(
     opts: &HubOptions,
@@ -385,6 +388,7 @@ pub fn prepare_hub_state(
     config.ensure_dirs()?;
     modules::write_default_manifest(&config.modules_manifest)?;
     config.set_music_root_if_present(music_root)?;
+    config.settle_music_root()?;
     let registry = modules::load_registry(&config.modules_manifest)?;
     info!(
         data_dir = %config.data_dir.display(),
@@ -454,8 +458,10 @@ pub async fn shutdown_signal() {
 }
 
 /// Stop everything that outlives a request: yt-dlp downloads, cancelable
-/// jobs, the Cloudflare tunnel, the library watcher and the sleep lock.
+/// jobs, the Cloudflare tunnel, the library watcher and the sleep lock. The
+/// event streams of the open pages end too.
 pub async fn stop_background_work(state: &AppState) {
+    state.closing.cancel();
     state.power.shutdown();
     let downloads: Vec<_> = state
         .active_downloads
@@ -498,6 +504,8 @@ pub async fn serve_with_shutdown(
     ui: UiDirs,
     shutdown: impl Future<Output = ()> + Send + 'static,
 ) -> Result<()> {
+    // First: with the port taken nothing below may start for a hub that ends here.
+    let listener = tokio::net::TcpListener::bind(addr).await?;
     // Index library in the background when music_root is set but never scanned,
     // so client/admin UIs don't open against an empty DB until a manual scan.
     state.spawn_initial_scan_if_needed();
@@ -508,7 +516,6 @@ pub async fn serve_with_shutdown(
     embedded::backfill::spawn_if_needed(&state);
 
     let app = build_router(state.clone(), ui);
-    let listener = tokio::net::TcpListener::bind(addr).await?;
     info!(%addr, "RE-KORD server listening");
     // Only a hub that actually serves may keep the computer awake.
     let data_dir = state.config.lock_or_recover().data_dir.clone();

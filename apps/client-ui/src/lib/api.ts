@@ -813,7 +813,8 @@ export const api = {
   /** Download hub backup ZIP (blob + suggested filename). */
   async downloadBackup(): Promise<string> {
     const { blob, name } = await requestBlob("/api/v1/backup/kord-data", {
-      timeoutMs: UPLOAD_TIMEOUT_MS,
+      // No size limit, so no timer.
+      timeoutMs: null,
       fallbackError: t("core.api.backupFailed"),
       fallbackName: "rekord-backup.zip",
     });
@@ -843,6 +844,8 @@ export const api = {
     const path = opts?.themeOnly
       ? "/api/v1/backup/kord-restore?themeOnly=true"
       : "/api/v1/backup/kord-restore";
+    // A full backup has no size limit, and its restore ends with a scan: no timer.
+    const timeoutMs = opts?.themeOnly ? UPLOAD_TIMEOUT_MS : null;
     return request<{
         restored?: boolean;
         version?: number;
@@ -859,7 +862,7 @@ export const api = {
         theme?: string | null;
         glassSurfaces?: boolean;
         glassOpacity?: number;
-      }>(path, { method: "POST", body: fd, timeoutMs: UPLOAD_TIMEOUT_MS });
+      }>(path, { method: "POST", body: fd, timeoutMs });
   },
 
   config: () => request<HubConfig>("/api/v1/config"),
@@ -1399,6 +1402,8 @@ export type RemoteAccessState = {
   error: string | null;
   /** Stable code for `error` (cloudflared_not_found, tunnel_start_timeout, …). */
   errorCode?: string | null;
+  /** cloudflared's own words about it (hub ≥ 6.0). */
+  errorDetail?: string | null;
   startedAt: string | null;
   cloudflaredPath: string | null;
   cloudflareLoggedIn: boolean;

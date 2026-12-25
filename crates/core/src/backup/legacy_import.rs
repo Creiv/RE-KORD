@@ -1783,6 +1783,58 @@ fn write_legacy_import_marker(data_dir: &Path, marker: &LegacyImportMarker) -> R
     Ok(())
 }
 
+/// A restore has just put the personal data in place: the `.kord` folder next to
+/// the music, which came from the same backup, is not to be merged into it by the
+/// next scan (it would bring back what was removed since). Written as if the
+/// files that are there now had been imported.
+pub(super) fn mark_legacy_restored(
+    data_dir: &Path,
+    music_root: &Path,
+    album_meta_merged: u32,
+    track_meta_merged: u32,
+) -> Result<()> {
+    let kord = music_root.join(".kord");
+    if !kord.is_dir() {
+        return Ok(());
+    }
+    // The hub account each legacy one maps to, as a later import works it out.
+    let hub = accounts::ensure_accounts(data_dir)?;
+    let (_, id_map) =
+        resolve_restore_account_targets(&load_legacy_accounts_registry(music_root), &hub);
+    let now = chrono::Utc::now().to_rfc3339();
+    let mut outcomes = BTreeMap::new();
+    for (legacy_id, dir) in legacy_account_dirs(&kord)? {
+        let files = LegacyAccountFiles::load(legacy_id.clone(), dir);
+        let hub_id = id_map.get(&legacy_id).unwrap_or(&legacy_id).clone();
+        // One the restored hub does not have can still be imported by hand.
+        if !files.has_data() || !hub.iter().any(|a| a.id == hub_id) {
+            continue;
+        }
+        outcomes.insert(
+            legacy_id,
+            LegacyAccountOutcome {
+                hub_id,
+                imported: true,
+                reason: None,
+                fingerprint: Some(files.fingerprint()),
+                imported_at: Some(now.clone()),
+            },
+        );
+    }
+    write_legacy_import_marker(
+        data_dir,
+        &LegacyImportMarker {
+            version: LEGACY_IMPORT_MARKER_VERSION,
+            imported_at: Some(now),
+            music_root: Some(music_root.to_string_lossy().into_owned()),
+            album_meta_merged,
+            track_meta_merged,
+            accounts: outcomes,
+            last_report: None,
+        },
+    )
+}
+
 fn legacy_import_opted_out() -> bool {
     std::env::var("REKORD_SKIP_LEGACY_IMPORT")
         .map(|v| !v.trim().is_empty() && v.trim() != "0")

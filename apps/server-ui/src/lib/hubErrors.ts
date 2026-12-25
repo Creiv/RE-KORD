@@ -117,6 +117,7 @@ export function hubErrorKey(
   if (text === "music_root_not_directory" || text.includes("music root is not a directory")) {
     return { key: "errors.musicRootMissing" };
   }
+  if (text === "music_root_locked_by_env") return { key: "errors.musicRootLocked" };
   if (text === "file_too_large") return { key: "errors.tooLarge" };
   if (text === "legacy_data_not_found") return { key: "errors.legacyDataNotFound" };
   if (text === "account not found" || text === "account_not_found") {

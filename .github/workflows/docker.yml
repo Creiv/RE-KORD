@@ -2,10 +2,16 @@
 # Container Registry (ghcr.io/creiv/re-kord), used by docker-compose.yml.
 #
 # Runs when a GitHub release becomes a full release (published as one, or a
-# pre-release promoted), plus a manual run from the Actions tab (e.g. to
-# publish an image for an older tag). Pre-releases (client previews) never
-# move :latest. The arm64 half is built under QEMU, which is slow: hence not
-# on every push.
+# pre-release promoted): only that moves :latest. Pre-releases (client
+# previews) never do. The arm64 half is built under QEMU, which is slow: hence
+# not on every push.
+#
+# By hand, from the Actions tab:
+# - an older release: run it from `main` with its tag in the "tag" field. It
+#   gets its version and its tag, :latest stays. Do not pick the old tag as the
+#   ref to run from: GitHub would use the file as it was then, and up to v5.4
+#   that one moves :latest;
+# - a branch, "tag" left empty: the image is named after the branch.
 
 name: Build Docker Image
 
@@ -13,6 +19,11 @@ on:
   release:
     types: [released]
   workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to publish, e.g. v5.3 (empty: the branch chosen above)"
+        type: string
+        default: ""
 
 permissions:
   contents: read
@@ -30,10 +41,14 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag && format('refs/tags/{0}', inputs.tag) || github.ref }}
 
       - name: Read version
         id: version
-        run: echo "version=$(node -p "require('./package.json').version")" >> "$GITHUB_OUTPUT"
+        run: |
+          echo "version=$(node -p "require('./package.json').version")" >> "$GITHUB_OUTPUT"
+          echo "revision=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
 
       - name: Set up QEMU
         uses: docker/setup-qemu-action@v3
@@ -53,10 +68,18 @@ jobs:
         uses: docker/metadata-action@v5
         with:
           images: ghcr.io/${{ github.repository }}
+          # Never on its own: `latest` is what `docker compose pull` installs.
+          flavor: latest=false
+          # The version is the one of package.json: on a branch, that of the
+          # last release, whose image must stay.
           tags: |
-            type=raw,value=latest
-            type=raw,value=${{ steps.version.outputs.version }}
-            type=ref,event=tag
+            type=raw,value=latest,enable=${{ github.event_name == 'release' }}
+            type=raw,value=${{ steps.version.outputs.version }},enable=${{ inputs.tag != '' || github.ref_type == 'tag' }}
+            type=raw,value=${{ inputs.tag || 'unused' }},enable=${{ inputs.tag != '' }}
+            type=ref,event=tag,enable=${{ inputs.tag == '' }}
+            type=ref,event=branch,enable=${{ inputs.tag == '' }}
+          labels: |
+            org.opencontainers.image.revision=${{ steps.version.outputs.revision }}
 
       - name: Build and push
         uses: docker/build-push-action@v6

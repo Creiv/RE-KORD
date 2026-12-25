@@ -8,6 +8,8 @@
    */
   import { Button, modalSurface, uiLabels } from "@rekord/ui";
   import { connectGate } from "../lib/connect.svelte";
+  import { embeddedHub } from "../lib/embeddedHub.svelte";
+  import { isThisComputer } from "../lib/hubAddress";
   import { t } from "../lib/i18n.svelte";
   import { session } from "../lib/session.svelte";
 
@@ -37,6 +39,13 @@
       !session.hubPanelHidden &&
       connectGate.phase === "app",
   );
+
+  // In RE-KORD Server the missing hub may be the app's own: it says why it did not
+  // start, at times only seconds after this panel is up. Asked again at every attempt.
+  $effect(() => {
+    if (open && !session.hubProbing) void embeddedHub.check();
+  });
+  const problem = $derived(isThisComputer(session.serverUrl) ? embeddedHub.problem : "");
 
   function duration(s: number): string {
     if (s < 60) return `${s}s`;
@@ -99,7 +108,7 @@
         </svg>
       </span>
       <h2 id="hub-offline-title">{t("core.hub.offlineTitle")}</h2>
-      <p id="hub-offline-text">{t("core.hub.offlineText")}</p>
+      <p id="hub-offline-text" class:problem>{problem || t("core.hub.offlineText")}</p>
       <!-- Not announced every second. -->
       <p class="since" aria-hidden="true">{t("core.hub.offlineSince", { time: duration(offlineFor) })}</p>
       <div class="actions">
@@ -187,6 +196,12 @@
     color: var(--rk-muted);
     font-size: var(--rk-fs-base);
     line-height: 1.5;
+  }
+
+  /* Paths and addresses, at times long. */
+  .problem {
+    color: var(--rk-text);
+    overflow-wrap: anywhere;
   }
 
   .since {

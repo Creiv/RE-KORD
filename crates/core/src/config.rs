@@ -171,6 +171,11 @@ impl PodcastSettings {
 pub struct AppConfig {
     pub data_dir: PathBuf,
     pub music_root: Option<PathBuf>,
+    /// `music_root` comes from `REKORD_MUSIC_ROOT` / `--music-root`: it decides
+    /// for as long as it is set, and the folder saved in `settings.json` stays
+    /// there for when it is not.
+    #[serde(skip)]
+    pub music_root_from_env: bool,
     pub bind: SocketAddr,
     pub modules_manifest: PathBuf,
     #[serde(skip)]
@@ -220,6 +225,7 @@ impl AppConfig {
         Self {
             data_dir,
             music_root: None,
+            music_root_from_env: false,
             bind,
             modules_manifest,
             youtube_cookies_path: None,
@@ -356,10 +362,20 @@ impl AppConfig {
         None
     }
 
+    /// The folder `REKORD_MUSIC_ROOT` names; empty is the same as not set (the
+    /// Docker image always sets it, and Compose can only empty it).
+    fn env_music_root() -> Option<PathBuf> {
+        std::env::var_os("REKORD_MUSIC_ROOT")
+            .filter(|v| !v.to_string_lossy().trim().is_empty())
+            .map(PathBuf::from)
+    }
+
     /// Load music_root + cookies + discogs + ytdlp from disk/env into this config.
     pub fn load_persisted_settings(&mut self) -> Result<()> {
         let file = self.read_persisted();
-        if let Some(root) = file.music_root.clone() {
+        let env_root = Self::env_music_root();
+        self.music_root_from_env = env_root.is_some();
+        if let Some(root) = env_root.or_else(|| file.music_root.clone()) {
             self.music_root = Some(root);
         }
 
@@ -454,6 +470,12 @@ impl AppConfig {
         self.load_power_settings(&file);
     }
 
+    /// Re-read `podcasts` from `settings.json` (after a backup restore wrote it).
+    pub fn reload_podcast_settings(&mut self) {
+        let file = self.read_persisted();
+        self.podcasts = lenient::<PodcastSettings>(file.podcasts.as_ref()).clamped();
+    }
+
     /// Persist the power settings. A mode locked by the environment is not
     /// written: the file keeps its own.
     pub fn save_power_settings(&mut self, settings: PowerSettings) -> Result<()> {
@@ -532,10 +554,43 @@ impl AppConfig {
     }
 
     pub fn save_music_root(&mut self, root: PathBuf) -> Result<()> {
-        self.music_root = Some(root.clone());
+        if self.music_root_from_env {
+            anyhow::bail!("music root locked by environment");
+        }
+        self.write_saved_music_root(Some(root.clone()))?;
+        self.music_root = Some(root);
+        Ok(())
+    }
+
+    /// The folder in `settings.json`, whatever the environment says.
+    pub fn saved_music_root(&self) -> Option<PathBuf> {
+        self.read_persisted().music_root
+    }
+
+    pub(crate) fn write_saved_music_root(&self, root: Option<PathBuf>) -> Result<()> {
         let mut s = self.read_persisted();
-        s.music_root = Some(root);
+        s.music_root = root;
         self.write_persisted(&s)
+    }
+
+    /// A folder from the environment does not replace the saved one. With none
+    /// saved yet it becomes that too: the hub still has its library when it is
+    /// next started without the variable.
+    pub(crate) fn settle_music_root(&self) -> Result<()> {
+        let (true, Some(root)) = (self.music_root_from_env, &self.music_root) else {
+            return Ok(());
+        };
+        match self.saved_music_root() {
+            None => self.write_saved_music_root(Some(root.clone()))?,
+            Some(saved) if saved != *root => tracing::warn!(
+                music_root = %root.display(),
+                saved = %saved.display(),
+                "REKORD_MUSIC_ROOT decides the music folder; the one saved in the admin panel is \
+                 kept, and used again when the variable is removed"
+            ),
+            Some(_) => {}
+        }
+        Ok(())
     }
 
     pub fn set_music_root_if_present(&mut self, root: Option<&Path>) -> Result<()> {

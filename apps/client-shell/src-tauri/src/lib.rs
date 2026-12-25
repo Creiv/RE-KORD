@@ -68,16 +68,17 @@ pub fn run() {
     });
 }
 
-/// Why the embedded hub did not start, as a code the page translates
-/// (`access_key_config`). `None` when it started or is not part of this build.
+/// Why the embedded hub did not start: `{ code, detail }`, a code the page
+/// translates and the fact that goes with it (`rekord_core::desktop_hub`).
+/// `None` when it started or is not part of this build.
 #[cfg(desktop)]
 #[derive(Default)]
-pub(crate) struct HubStartError(pub(crate) std::sync::Mutex<Option<&'static str>>);
+pub(crate) struct HubStartError(pub(crate) std::sync::Mutex<Option<serde_json::Value>>);
 
 #[cfg(desktop)]
 #[tauri::command]
-fn embedded_hub_error(state: tauri::State<'_, HubStartError>) -> Option<&'static str> {
-    *state.0.lock().unwrap_or_else(|e| e.into_inner())
+fn embedded_hub_error(state: tauri::State<'_, HubStartError>) -> Option<serde_json::Value> {
+    state.0.lock().unwrap_or_else(|e| e.into_inner()).clone()
 }
 
 #[cfg(desktop)]

@@ -38,12 +38,21 @@
 
 <Panel title={t("library.root.title")}>
   <Field label={t("library.root.field")}>
-    <TextInput bind:value={musicRoot} placeholder={t("library.root.placeholder")} />
+    <TextInput
+      bind:value={musicRoot}
+      placeholder={t("library.root.placeholder")}
+      readonly={admin.musicRootLocked}
+    />
   </Field>
+  {#if admin.musicRootLocked}
+    <div class="note"><Banner tone="info">{t("library.root.lockedByEnv")}</Banner></div>
+  {/if}
   <ActionRow>
-    <Button disabled={locked || !musicRoot.trim()} onclick={onsave}>
-      {t("library.root.save")}
-    </Button>
+    {#if !admin.musicRootLocked}
+      <Button disabled={locked || !musicRoot.trim()} onclick={onsave}>
+        {t("library.root.save")}
+      </Button>
+    {/if}
     <Button
       variant="secondary"
       disabled={locked}
@@ -263,6 +272,10 @@
     color: var(--rk-muted);
     font-size: var(--rk-fs-sm);
     line-height: var(--rk-lh);
+  }
+
+  .note {
+    margin: 0.6rem 0 0.7rem;
   }
 
   .check {

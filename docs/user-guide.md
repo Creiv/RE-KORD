@@ -897,18 +897,22 @@ that address instead (see [DEPLOY.md](DEPLOY.md#reverse-proxy-and-https)).
 ## Backup and restore
 
 A backup is a ZIP with the hub settings, accounts, favorites, playlists, personal data,
-library metadata and the library's `.kord` folder. **Audio files are not included**: back
-up your music folder separately. The ZIP also contains your Discogs token and YouTube
-cookies, so keep it private.
+podcast sources, library metadata, covers and the library's `.kord` folder. **Audio files are
+not included**: back up your music folder separately. The ZIP also contains your Discogs token,
+your YouTube cookies and the addresses of your podcasts, so keep it private.
+
+There is no size limit: the covers of a large library can make a backup of several GB. While
+one is downloaded or restored, the hub's data folder needs that much free space.
 
 - **Download**: admin panel **Backup › Download backup**, or *Settings › System › Backup ›
   "Download backup"*.
 - **Restore**: admin panel **Backup › Restore from ZIP file…**, or *Settings › System ›
   "Restore…"*. The hub's settings, accounts and personal data are replaced; accounts are
-  matched by name. Legacy RE-KORD backups are recognised automatically. The music folder
-  must exist at the path recorded in the backup; if it does not, nothing is changed. The
-  access key set on this hub stays, and so does remote administration; a hub without a key
-  takes the backup's, and asks for it.
+  matched by name. Podcast sources are added to the ones already here. Legacy RE-KORD
+  backups are recognised automatically. The music folder must exist at the path recorded in
+  the backup; if it does not, nothing is changed. With Docker, or when `REKORD_MUSIC_ROOT` sets
+  the folder, that one is used instead. The access key set on this hub stays, and so does
+  remote administration; a hub without a key takes the backup's, and asks for it.
 - **Theme files** exported from *Settings › Interface* are applied with **"Upload theme"**
   by any account; they change only that account's theme.
 
@@ -924,7 +928,7 @@ panel"*). From another device the panel is read-only, unless remote administrati
 | Section | What it does |
 |---|---|
 | **Status** | Service state, track/album/artist counts, last scan, active jobs, free space, uptime, folder watching. **"Update library"** starts a scan. |
-| **Library** | **"Music folder"**: set the path, **"Update (changes only)"** or **"Rebuild everything"**. **"Library structure"**: **"Analyse folders"** and choose how folders are organised ("Artist / Album / Track", "Artist / Track", "Single folder", "File tags only"), and whether subfolders such as CD1 / CD2 are separate albums. **"Automatic updates"**: watch the folder and update on its own. **"Embedded metadata"**: read the tags and covers stored in the files, and their priority (see below). **"Maintenance"**: rebuild cover thumbnails, import data from the previous version, **"Re-read embedded metadata"**. A **scan report** lists what was read, indexed, skipped and removed. |
+| **Library** | **"Music folder"**: set the path (locked when `REKORD_MUSIC_ROOT` sets it, as with Docker), **"Update (changes only)"** or **"Rebuild everything"**. **"Library structure"**: **"Analyse folders"** and choose how folders are organised ("Artist / Album / Track", "Artist / Track", "Single folder", "File tags only"), and whether subfolders such as CD1 / CD2 are separate albums. **"Automatic updates"**: watch the folder and update on its own. **"Embedded metadata"**: read the tags and covers stored in the files, and their priority (see below). **"Maintenance"**: rebuild cover thumbnails, import data from the previous version, **"Re-read embedded metadata"**. A **scan report** lists what was read, indexed, skipped and removed. |
 | **Jobs** | Scans, thumbnails, embedded metadata reads, legacy syncs and restores, with progress and **"Cancel"**. |
 | **Diagnostics** | Hub version, uptime, database, disk space, library structure, the external programs found (ffmpeg, yt-dlp, cloudflared) and recent errors. |
 | **Activity** | The activity log, by day, for the hub and the accounts. |
@@ -1010,6 +1014,7 @@ In Docker it is not available.
 | Problem | What to try |
 |---|---|
 | The connect screen says "Nothing answered at this address" | Check that the hub is running, that both devices are on the same network, and that port 7420 is open in the hub's firewall. |
+| "The built-in hub did not start" (RE-KORD Server) | The message says what to correct; the details are in `hub.log`, next to `hub.json` (see [Where data lives](install.md#where-data-lives)). Then restart the app. |
 | "Something answers at this address, but it is not a RE-KORD hub" | Another service uses that address or port, or a captive portal intercepts it. |
 | The hub stops answering until someone wakes the computer | The computer goes to sleep: turn on **Network › Power › "Prevent sleep"** in the admin panel ("Only when in use" or "Always"). |
 | The library is empty | Set the music folder in the admin panel (**Library › Music folder**), then **Update**. If other accounts see music, check your selection in Studio › Discover › Local. |

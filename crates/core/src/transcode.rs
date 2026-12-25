@@ -177,7 +177,7 @@ async fn transcode(
     let Ok(permit) = semaphore().try_acquire_owned() else {
         return json_err(StatusCode::SERVICE_UNAVAILABLE, "transcode_busy");
     };
-    let mut child = match tokio::process::Command::new(&ffmpeg)
+    let mut child = match crate::child_group::command(&ffmpeg)
         .args(format.ffmpeg_args(&source, kbps))
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -275,7 +275,7 @@ async fn transcode_cached_flac(
             let tmp = dir.join(format!("{key}.part.flac"));
             let status = tokio::time::timeout(
                 FLAC_CONVERT_TIMEOUT,
-                tokio::process::Command::new(ffmpeg)
+                crate::child_group::command(ffmpeg)
                     .args(["-hide_banner", "-loglevel", "error", "-nostdin", "-y", "-i"])
                     .arg(&source)
                     .args([

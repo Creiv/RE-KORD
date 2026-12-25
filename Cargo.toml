@@ -44,3 +44,14 @@ url = "2"
 tokio-stream = "0.1"
 notify = "8"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
+
+# Packages: a quarter less code for about 100 s more per binary (rekord-server:
+# 29.3 -> 22.1 MB, 2 -> 4 minutes with 6 jobs). Unlike `lto = "thin"` alone, which
+# gained nothing here, it is one unit per crate that makes the difference.
+# Never `panic = "abort"`: the hub outlives a panic in a request, a job or a
+# broken tag. Function names stay (`strip = true` would save 2 MB more, 0.4
+# compressed): without them the backtrace in a bug report says nothing.
+[profile.release]
+lto = "fat"
+codegen-units = 1
+strip = "debuginfo"

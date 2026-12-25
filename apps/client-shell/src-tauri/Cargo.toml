@@ -11,7 +11,7 @@ default = []
 # thread, like the Electron "Server" app did. Off by default and never on phones:
 # on Android/iOS the dependencies below don't exist and the code is excluded.
 #   pnpm build:client:server-flavor
-hub = ["dep:rekord-core", "dep:tokio", "dep:anyhow"]
+hub = ["dep:rekord-core", "dep:tokio", "dep:tracing"]
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
@@ -37,7 +37,7 @@ tauri-plugin-single-instance = "2"
 tauri-plugin-dialog = "2"
 rekord-core = { workspace = true, optional = true }
 tokio = { workspace = true, optional = true }
-anyhow = { workspace = true, optional = true }
+tracing = { workspace = true, optional = true }
 
 # Native media controls (MPRIS, src/mpris.rs). Already in the tree through
 # tauri-plugin-single-instance: no new crates.

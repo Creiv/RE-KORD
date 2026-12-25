@@ -18,7 +18,6 @@ use std::collections::{HashMap, HashSet};
 use std::process::Stdio;
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
-use tokio::process::Command;
 
 /// Long enough to cover an audition that stalls, short enough to stay ephemeral:
 /// the browser re-requests ranges with the same token while it plays.
@@ -479,6 +478,7 @@ pub async fn create_preview_token(
     };
     let program = ytdlp_program(cfg).await;
     let mut args = vec![
+        crate::ytdlp::IGNORE_CONFIG.to_string(),
         "-g".to_string(),
         "-f".to_string(),
         PREVIEW_FORMAT.to_string(),
@@ -498,7 +498,7 @@ pub async fn create_preview_token(
     }
     args.push(fetch_url);
 
-    let mut cmd = Command::new(&program);
+    let mut cmd = crate::child_group::command(&program);
     cmd.args(&args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())

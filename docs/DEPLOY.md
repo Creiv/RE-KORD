@@ -14,9 +14,9 @@ with its environment variable.
 
 | Flag | Environment | Default | Meaning |
 |---|---|---|---|
-| `--bind` | `REKORD_BIND` | `0.0.0.0:7420` | Listen address. `127.0.0.1:7420` keeps the hub on this machine. |
+| `--bind` | `REKORD_BIND` | `0.0.0.0:7420` | Listen address. `127.0.0.1:7420` keeps the hub on this machine. An address alone means port 7420, `localhost` means `127.0.0.1`; with anything else the hub does not start. |
 | `--data-dir` | `REKORD_DATA_DIR` | see below | Database, settings, accounts, caches |
-| `--music-root` | `REKORD_MUSIC_ROOT` | unset | Library root. Can also be set from `/admin`. |
+| `--music-root` | `REKORD_MUSIC_ROOT` | admin panel setting (unset) | Library root. Locks the setting in the admin panel. See [Music folder](#music-folder). |
 | `--client-ui` | `REKORD_CLIENT_UI` | next to the binary | Built client, served at `/` |
 | `--admin-ui` | `REKORD_ADMIN_UI` | next to the binary | Built admin panel, served at `/admin` |
 | `--modules-manifest` | `REKORD_MODULES_MANIFEST` | `<data dir>/modules.manifest.toml` | Module manifest (see [MODULES.md](MODULES.md)) |
@@ -35,6 +35,25 @@ The default data directory is `RE-KORD` inside the platform's data folder:
 `--client-ui` and `--admin-ui` fall back to `client-ui/` (or `web/`) and `admin-ui/` next
 to the executable, then to `apps/client-ui/dist` and `apps/server-ui/dist` in the current
 directory. When no client bundle is found, the admin panel also answers on `/`.
+
+### Music folder
+
+The library root is either chosen in the admin panel (*Library › Music folder*) or set with
+`--music-root` / `REKORD_MUSIC_ROOT`, never both at once:
+
+- While the variable is set it decides. The panel shows the folder as locked, and
+  `PUT /api/v1/library/path` answers 409 `music_root_locked_by_env`.
+- A folder saved in the panel before is not lost: it stays in `settings.json`, the log says
+  so at start-up, and it is used again when the hub starts without the variable. On a hub
+  with none saved, the variable's folder is saved too.
+- An empty variable is the same as none.
+- A [restore](API.md#backup--restore) puts its files in the variable's folder, whatever path
+  the backup was made with.
+
+The Docker image sets `REKORD_MUSIC_ROOT=/music`, the path *inside the container*. To use
+another folder of the host, change what is mounted there (`REKORD_MUSIC_HOST`), not the
+variable. To choose the folder in the panel instead, among those mounted in the container,
+set `REKORD_MUSIC_ROOT: ""` in `docker-compose.yml`.
 
 ### Environment only
 
@@ -79,6 +98,11 @@ show which copy is in use. The details are in [API.md](API.md#tools-yt-dlp-ffmpe
 yt-dlp can be updated without reinstalling (client: *Settings › System › Update yt-dlp*,
 or `POST /api/v1/tools/ytdlp/update`): the hub downloads the latest official release,
 verifies its checksum and installs it in `<data dir>/tools/`.
+
+The hub does not read the yt-dlp configuration files of the user it runs as
+(`~/.config/yt-dlp/config`, `/etc/yt-dlp.conf`): options meant for the terminal, such as `-P`,
+would send the downloads outside the library. Cookies are set in the admin panel or with
+`REKORD_YTDLP_COOKIES`; for a proxy set `HTTPS_PROXY` in the hub's environment.
 
 YouTube refuses yt-dlp without a JavaScript runtime ("The page needs to be reloaded").
 The hub picks one in this order and passes it as `--js-runtimes <name>:<path>` to every
@@ -138,9 +162,11 @@ docker compose logs -f
 ```
 
 Compose pulls `ghcr.io/creiv/re-kord:latest`, published for amd64 and arm64 by the
-*Build Docker Image* workflow (`.github/workflows/docker.yml`) on every release tag (`v*`),
-or by hand from the Actions tab. Tags: `latest`, the version (`5.4.0`) and the release tag
-(`v5.1`); pin one in the compose file to stay on a release. Update with
+*Build Docker Image* workflow (`.github/workflows/docker.yml`) at every full release. Tags:
+`latest`, the version (`5.4.0`) and the release tag (`v5.1`); pin one in the compose file to
+stay on a release. Only a release moves `latest`: a run by hand from the Actions tab publishes
+the older release named in its *tag* field (run it from `main`), or a branch under the
+branch's name. Update with
 `docker compose pull && docker compose up -d`. To build locally instead, uncomment `build:`
 in `docker-compose.yml` and add `--build`.
 
@@ -190,19 +216,27 @@ pnpm dev:client:server-flavor
 
 - Separate identifier (`app.rekord.server`) and product name: it installs next to the
   plain client.
-- At start-up it runs `rekord_core::run_hub` on its own thread and runtime. On exit it
+- At start-up it runs `rekord_core::desktop_hub::run` on its own thread and runtime. On exit it
   asks the hub to shut down gracefully (up to 8 s).
 - Configuration: `hub.json` in the app's data folder (`~/.local/share/app.rekord.server/`
   on Linux, `%APPDATA%\app.rekord.server\` on Windows), written on first start:
   `{ "enabled": true, "bind": "0.0.0.0:7420", "dataDir": null }`. Hub data defaults to
   the `hub/` folder next to it. Environment variables win over the file:
-  `REKORD_EMBEDDED_HUB=0` (disable the hub), `REKORD_BIND`, `REKORD_DATA_DIR`.
+  `REKORD_EMBEDDED_HUB=0` (disable the hub), `REKORD_BIND`, `REKORD_DATA_DIR`. A file or an
+  address that cannot be read never turns into the defaults (another data folder, a hub open
+  to the network): the hub does not start. In JSON a Windows path is written with double
+  backslashes: `"dataDir": "D:\\RE-KORD\\hub"`.
+- When the hub does not start, the window says why (settings file, address, port, data
+  folder, access key).
+- Log: `hub.log` next to `hub.json`, with the previous one in `hub.log.old` (1 MB each at
+  most). Its warnings and errors are also in the admin panel, *Diagnostics*. `RUST_LOG`
+  works here too.
 - The admin panel and the web client are bundled as resources and served on `/admin` and
   `/`, so phones and browsers on the LAN can use the hub without installing anything.
 - The bundled `bin/` tools are picked up automatically unless `YTDLP_PATH`,
   `REKORD_YTDLP_JS_BIN`, `REKORD_CLOUDFLARED_BIN` or `REKORD_FFMPEG` are already set.
-- If port 7420 is taken (a standalone hub is already running), the embedded hub logs the
-  error and the window connects to the existing hub.
+- If another hub already has port 7420 (a standalone `rekord-server`), the embedded one does
+  not start and the window connects to that hub. Any other program on the port is reported.
 - Sleep prevention is set in the admin panel; `REKORD_PREVENT_SLEEP` works here too.
 - Desktop only: the feature and its dependencies do not exist on Android.
 
@@ -363,7 +397,8 @@ Any reverse proxy works. Requirements:
 
 - Pass `Range` headers through and do not buffer streaming responses (audio, NDJSON
   download progress).
-- Allow large uploads: backup restores can be up to 512 MiB.
+- Allow large uploads: a backup carries the library's covers, and restoring one sends it
+  all in one request. Raise the proxy's limit above the size of yours.
 - If the public origin differs from the `Host` the hub sees, add it to
   `REKORD_ALLOWED_ORIGINS`. Set `REKORD_PUBLIC_URL` so the client shows and encodes that
   URL.
@@ -385,7 +420,7 @@ music.example.org {
         flush_interval -1
     }
     request_body {
-        max_size 512MB
+        max_size 4GB
     }
 }
 ```
