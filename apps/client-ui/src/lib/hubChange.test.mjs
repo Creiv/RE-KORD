@@ -215,6 +215,62 @@ const scenarios = {
     assert.equal(sounding()?.currentTime, 24);
   },
 
+  "a hub that takes its time over the last edits does not stop the next one from being kept in step": async () => {
+    const { a, b } = twoHubs();
+    const { session, player } = await app();
+    a.delay = () => 12_000;
+    session.setSyncedSetting("libOverviewSort", "plays");
+    await Promise.all([session.connectTo(B, "default", ID_B), tick(6000)]);
+    assert.deepEqual(paths(session.catalogTracks), paths(tracks("B")));
+    // The old hub answers now, the new one goes on being told.
+    await tick(10_000);
+    player.playTracks(session.catalogTracks, 0);
+    await tick(500);
+    await listen(player);
+    await tick(3000);
+    assert.deepEqual(b.state().playCounts, { [paths(tracks("B"))[0]]: 1 });
+  },
+
+  "a slow hub that answers after it was left is not taken for the new one": async () => {
+    const { a, b } = twoHubs();
+    b.write("default", { playCounts: { [paths(tracks("B"))[2]]: 7 } });
+    const { session, player, loadUserPrefs } = await app();
+    player.playTracks(session.catalogTracks, 0);
+    await tick(500);
+    await listen(player);
+    await tick(3000);
+    a.delay = (path) => (path.includes("/health") ? 9000 : 0);
+    void session.refreshAll();
+    await tick(1000);
+    void session.connectTo(B, "default", ID_B);
+    await tick(1000);
+    assert.deepEqual(paths(session.catalogTracks), paths(tracks("B")), "without waiting for the old one");
+    await tick(12_000);
+    assert.equal(session.boundKey, "default@h2");
+    assert.deepEqual(loadUserPrefs().playCounts, { [paths(tracks("B"))[2]]: 7 });
+    assert.deepEqual(readJson("rekord.next.hubs"), [
+      { scope: "", id: ID_A, origins: [A] },
+      { scope: "h2", id: ID_B, origins: [B] },
+    ]);
+    assert.deepEqual(readJson("rekord.next.userPrefs.default").playCounts, { [paths(tracks("A"))[0]]: 1 });
+  },
+
+  "nor is one that is found off after it was left": async () => {
+    const { a, b } = twoHubs();
+    const { session } = await app();
+    a.delay = (path) => (path.includes("/health") ? 9000 : 0);
+    void session.refreshAll();
+    await tick(1000);
+    void session.connectTo(B, "default", ID_B);
+    await tick(1000);
+    a.down = true;
+    const asked = b.count("GET /api/v1/health");
+    await tick(12_000);
+    assert.equal(session.hubOffline, false);
+    assert.equal(session.error, "");
+    assert.equal(b.count("GET /api/v1/health"), asked);
+  },
+
   "a hub that does not say who it is (before 6.0) is known by its address": async () => {
     const { b } = twoHubs({ ids: false });
     from55();

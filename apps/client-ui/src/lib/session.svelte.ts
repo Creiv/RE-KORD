@@ -387,6 +387,8 @@ class ClientSession {
   }
   /** Single-flight refresh; a stronger request waits for it, then runs. */
   private refreshTask: Promise<void> | null = null;
+  /** Address `refreshTask` asks. */
+  private refreshBase = "";
   private refreshQueued: RefreshOptions | null = null;
   private lastRefreshAt = 0;
   private recoveryTimer: ReturnType<typeof setTimeout> | null = null;
@@ -1174,6 +1176,8 @@ class ClientSession {
           revision: typeof res?.revision === "number" ? res.revision : null,
           fields: sent,
         });
+        // Answered after a switch: what is unsent now is the new account's.
+        if (account !== accountKey()) return;
         for (const [key, keySeq] of settingSeqs) {
           if ((this.settingEditSeq.get(key) ?? 0) === keySeq) {
             this.dirtySettingKeys.delete(key);
@@ -1263,10 +1267,12 @@ class ClientSession {
    *
    * Single flight: never two at once. Calls made while one runs are folded
    * into a single follow-up run (their data must be at least as new as the
-   * call), with the strongest options any of them asked for.
+   * call), with the strongest options any of them asked for. One still asking
+   * an address that was left is not waited for: it ends by itself, unused.
    */
   refreshAll(opts?: RefreshOptions & { skipHealth?: boolean }): Promise<void> {
-    if (this.refreshTask) {
+    const base = getServerBaseUrl();
+    if (this.refreshTask && this.refreshBase === base) {
       this.refreshQueued = {
         rescan: Boolean(this.refreshQueued?.rescan || opts?.rescan),
         notify: Boolean(this.refreshQueued?.notify || opts?.notify),
@@ -1283,10 +1289,15 @@ class ClientSession {
       if (this.refreshTask === task) this.refreshTask = null;
     });
     this.refreshTask = task;
+    this.refreshBase = base;
     return task;
   }
 
   private async runRefresh(opts?: RefreshOptions & { skipHealth?: boolean }) {
+    // The client went to another address meanwhile: what comes back (who the
+    // hub is, that it is off) is not about the one in use.
+    const base = getServerBaseUrl();
+    const left = () => base !== getServerBaseUrl();
     // While the hub is known to be down the top bar keeps saying so.
     if (!this.hubDown) {
       this.status = "…";
@@ -1297,8 +1308,8 @@ class ClientSession {
     const goOffline = (e: unknown) => {
       // With a toast up, the banner would say the same thing twice.
       if (job) job.done(t("toast.syncFailed", { error: describeError(e) }), "error");
-      else this.error = describeError(e);
-      this.markHubUnreachable();
+      else if (!left()) this.error = describeError(e);
+      if (!left()) this.markHubUnreachable();
     };
     let scanned = false;
     let report: ScanReport | null = null;
@@ -1306,6 +1317,10 @@ class ClientSession {
       if (!opts?.skipHealth) {
         try {
           const health = await api.health();
+          if (left()) {
+            job?.dismiss();
+            return;
+          }
           this.meetHub(health);
           hubModules.apply(health);
         } catch (e) {
@@ -1345,6 +1360,10 @@ class ClientSession {
         ["userState", () => this.pullUserState()],
       ];
       const results = await Promise.allSettled(loaders.map(([, run]) => run()));
+      if (left()) {
+        job?.dismiss();
+        return;
+      }
       const failures = results.flatMap((r) => (r.status === "rejected" ? [r.reason] : []));
       if (failures.length === results.length && failures.some(isOfflineError)) {
         goOffline(failures.find(isOfflineError));
@@ -1438,7 +1457,8 @@ class ClientSession {
     } else {
       // Often left because it does not answer: what cannot be sent stays with
       // its data here, and goes out when that hub is used again.
-      if (!this.hubDown) await Promise.race([this.releaseAccount(), sleep(HUB_FAREWELL_MS)]);
+      // Only the sending is raced: a late end must find nothing left to do here.
+      if (!this.hubDown) await Promise.race([this.sendLastEdits(), sleep(HUB_FAREWELL_MS)]);
       this.hydrated = false;
       this.clearPendingUserStatePush();
       this.useAddress(base);
@@ -1451,13 +1471,18 @@ class ClientSession {
     this.restoreListeningSession();
   }
 
-  /** Persist the outgoing account before the binding changes. */
-  private async releaseAccount() {
+  /** The edits of this account the hub does not have yet. */
+  private async sendLastEdits() {
     // Settings-only edits (synced settings, a failed push waiting for its
     // retry) and a push already on the wire count too.
     if (this.userStateHydrated && (this.hasPendingPush() || this.pushTask != null)) {
       await this.flushUserStatePush();
     }
+  }
+
+  /** Persist the outgoing account before the binding changes. */
+  private async releaseAccount() {
+    await this.sendLastEdits();
     // Next account must pull before any push (empty local key ≠ server defaults).
     this.hydrated = false;
     this.clearPendingUserStatePush();
@@ -1866,10 +1891,11 @@ class ClientSession {
 
   /** Host-level rights for this client; failures leave the UI unlocked. */
   async loadMachineAccess() {
+    const account = accountKey();
     try {
-      this.machineAccess = await api.machineAccess();
+      await this.shared("machineAccess", () => api.machineAccess(), (v) => (this.machineAccess = v));
     } catch {
-      this.machineAccess = null;
+      if (account === accountKey()) this.machineAccess = null;
     }
   }
 
