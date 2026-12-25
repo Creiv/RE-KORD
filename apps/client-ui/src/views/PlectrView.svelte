@@ -273,6 +273,7 @@
       fullRun: eligible && report.fromStart && report.jumped === 0,
       fc: eligible && report.fc,
       ap: eligible && report.ap,
+      song: report.song,
     });
     if (report.judged > 0) lastRun = { relPath: report.relPath, result: report.result };
     return { eligible, ...out };
@@ -646,6 +647,7 @@
       bind:this={stageRef}
       {chart}
       relPath={target.rel_path}
+      song={session.current}
       title={target.title}
       {startToken}
       {noteSpeed}

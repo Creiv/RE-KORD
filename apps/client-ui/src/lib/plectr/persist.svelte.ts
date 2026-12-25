@@ -16,6 +16,7 @@
 import { ApiError, api } from "../api";
 import { localAccountId } from "../hubScope";
 import { session } from "../session.svelte";
+import { type SongRow, pathNow } from "../trackMoves";
 import { sameJsonValue } from "../userStateMerge";
 import { readLegacyPlectrPlayMode } from "./difficulty";
 import { RecordMoves, movePlectrRecords, recordsWithoutTrack } from "./recordMoves";
@@ -259,12 +260,15 @@ class PlectrPersistence {
     relPath: string,
     result: GameResult,
     difficulty: DifficultyId,
-    opts: RunApplyOptions = {},
+    opts: RunApplyOptions & { song?: SongRow | null } = {},
   ): { newRecord: boolean; previous: GameResult | null } {
     const current = this.store;
-    // The file may have been renamed during the run, unless the name is in use.
+    // The file may have been renamed during the run, and its name be another's now.
+    const { catalogTracks } = session;
+    const now = opts.song && pathNow(opts.song, catalogTracks);
     const moved = this.moves.all.get(relPath);
-    const path = moved && !session.catalogTracks.some((t) => t.rel_path === relPath) ? moved : relPath;
+    const inUse = () => catalogTracks.some((t) => t.rel_path === relPath);
+    const path = now ?? (moved && !inUse() ? moved : relPath);
     const out = applyRunToStore(current, path, result, difficulty, new Date(), opts);
     if (out.store !== current) {
       this.commit((mine) => addRun(mine, current, out.store, path, difficulty));

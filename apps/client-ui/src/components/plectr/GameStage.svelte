@@ -1,5 +1,6 @@
 <script lang="ts" module>
   import type { DifficultyId, GameResult } from "../../lib/plectr/types";
+  import type { SongRow } from "../../lib/trackMoves";
 
   export type RunEndReason = "end" | "interrupted";
   /**
@@ -13,6 +14,8 @@
   export type RunReport = {
     result: GameResult;
     relPath: string;
+    /** As it was at the start: its file may get another name during the run. */
+    song: SongRow | null;
     difficulty: DifficultyId;
     perfects: number;
     goods: number;
@@ -111,6 +114,7 @@
   let {
     chart,
     relPath,
+    song = null,
     title = "",
     /** Bump to start a new run on the same chart (replay). */
     startToken = 0,
@@ -147,6 +151,7 @@
   }: {
     chart: Chart | null;
     relPath: string;
+    song?: SongRow | null;
     title?: string;
     startToken?: number;
     noteSpeed?: number;
@@ -208,6 +213,7 @@
   let bridge: PlectrPlayerBridge | null = null;
   let runChart: Chart | null = null;
   let runRelPath = "";
+  let runSong: SongRow | null = null;
   let runFromStart = false;
   let raf = 0;
   let mounted = false;
@@ -338,6 +344,7 @@
     return {
       result: runResultOf(s, failed),
       relPath: runRelPath,
+      song: runSong,
       difficulty: runChart.difficulty.id,
       perfects: s.perfects,
       goods: s.goods,
@@ -374,10 +381,11 @@
     return s.songTime >= s.lastEnd - 1 || (d > 0 && d - s.songTime <= 15);
   }
 
-  function startRun(nextChart: Chart, nextRelPath: string) {
+  function startRun(nextChart: Chart, nextRelPath: string, nextSong: SongRow | null) {
     if (run && !run.finished) finishRun(runRelPath !== nextRelPath && reachedEnd(run) ? "end" : "interrupted");
     runChart = nextChart;
     runRelPath = nextRelPath;
+    runSong = nextSong;
     bridge = createPlayerBridge(nextRelPath);
     const now = performance.now();
     const from = bridge.isOnTrack() ? bridge.getCurrentTime() : 0;
@@ -672,7 +680,7 @@
       // Seek back (or the track looped): a fresh run from here.
       const looped = audioNow < 2 && nearTrackEnd(lastAudioTime);
       finishRun(looped ? "end" : "interrupted");
-      if (runChart) startRun(runChart, runRelPath);
+      if (runChart) startRun(runChart, runRelPath, runSong);
       return;
     }
     const wall = lastAudioPerf ? (now - lastAudioPerf) / 1000 : 0;
@@ -885,7 +893,7 @@
     const rel = relPath;
     void startToken;
     untrack(() => {
-      if (c) startRun(c, rel);
+      if (c) startRun(c, rel, song);
       else {
         if (run && !run.finished) finishRun(runRelPath !== rel && reachedEnd(run) ? "end" : "interrupted");
         run = null;

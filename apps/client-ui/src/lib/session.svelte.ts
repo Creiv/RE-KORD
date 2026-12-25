@@ -60,7 +60,7 @@ import {
   type UserPrefs,
 } from "./userPrefs";
 import { SyncBaseStore } from "./syncBase";
-import { movedUserFields, movedValue, movesAhead, trackMoves, type TrackMoves } from "./trackMoves";
+import { movedUserFields, movedValue, movesAhead, pathNow, trackMoves, type TrackMoves } from "./trackMoves";
 import {
   agreedBase,
   changedCounts,
@@ -898,7 +898,7 @@ class ClientSession {
    * like were moved by the hub itself and come with its state: moving them here
    * too, before that arrives, would count every play twice.
    */
-  private followMoves(moves: TrackMoves, hubDone: boolean, catalog: Iterable<Track>) {
+  private followMoves(moves: TrackMoves, hubDone: boolean, catalog: readonly Track[]) {
     if (!moves.size) return;
     const follow = (list: Track[]) =>
       list.some((t) => moves.has(t.rel_path))
@@ -908,7 +908,10 @@ class ClientSession {
     this.tracks = follow(this.tracks);
     this.playlistTracks = follow(this.playlistTracks);
     // Saved by path: what is typed must not end up on the file that has the old one now.
-    if (this.editTrack) [this.editTrack] = follow([this.editTrack]) as [Track];
+    // Not with `moves`: it may come from a list that had the new path before the catalog.
+    const { editTrack } = this;
+    const editPath = editTrack && pathNow(editTrack, catalog);
+    if (editPath && editPath !== editTrack.rel_path) this.editTrack = { ...editTrack, rel_path: editPath };
     player.moveTracks(moves);
     // A queue still to be sent goes with the paths of now.
     for (const key of ["queue", "queueCursor"]) {
@@ -2141,7 +2144,7 @@ class ClientSession {
     const moves = trackMoves(known, changes.updated, (rel) => removed.has(rel));
     for (const rel of changes.removed) byPath.delete(rel);
     for (const track of changes.updated) byPath.set(track.rel_path, track);
-    this.followMoves(moves, !changes.scanning, byPath.values());
+    this.followMoves(moves, !changes.scanning, [...byPath.values()]);
     // Edited tracks (here, in Studio or on another client) also reach the
     // lists on screen and the player queue / bar / OS media controls.
     if (changes.updated.length) {

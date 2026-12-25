@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-const { movedUserFields, movedValue, movesAhead, trackMoves } = await import("./trackMoves.ts");
+const { movedUserFields, movedValue, movesAhead, pathNow, trackMoves } = await import("./trackMoves.ts");
 
 const row = (id, rel_path, title = `T${id}`, duration_ms = 100_000 + id) => ({ id, rel_path, title, duration_ms });
 const none = () => false;
@@ -39,6 +39,13 @@ const fields = (over) => ({
   excludedRelPaths: [],
   excludedAlbumIds: [],
   ...over,
+});
+
+test("the path a song has now, by its id if it is the same song", () => {
+  const now = [row(1, "A/2.mp3"), row(2, "A/1.mp3")];
+  assert.equal(pathNow(row(1, "A/1.mp3"), now), "A/2.mp3");
+  assert.equal(pathNow(row(2, "A/2.mp3", "Gone", 5_000), now), null, "its id was given out again");
+  assert.equal(pathNow(row(3, "A/1.mp3"), now), null);
 });
 
 test("what an account keeps by path follows; plays on both paths add up", () => {

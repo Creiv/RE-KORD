@@ -8,7 +8,8 @@ import type { SyncedUserFields } from "./userStateMerge";
 /** Old path → new path. */
 export type TrackMoves = ReadonlyMap<string, string>;
 
-type TrackRow = { id: number; rel_path: string; title: string; duration_ms: number };
+export type SongRow = { id: number; title: string; duration_ms: number };
+type TrackRow = SongRow & { rel_path: string };
 
 /** As the hub allows when the tags were rewritten too. */
 const LENGTH_SLACK_MS = 1000;
@@ -17,13 +18,21 @@ const LENGTH_SLACK_MS = 1000;
  * An id alone does not prove it: the highest one is given out again once its
  * track is deleted, so a new file may carry it.
  */
-function sameSong(a: TrackRow, b: TrackRow): boolean {
+function sameSong(a: SongRow, b: SongRow): boolean {
   const apart = Math.abs(a.duration_ms - b.duration_ms);
   if (a.duration_ms > 0 && b.duration_ms > 0) {
     if (apart === 0) return true;
     if (apart > LENGTH_SLACK_MS) return false;
   }
   return a.title.trim().toLowerCase() === b.title.trim().toLowerCase();
+}
+
+/** The path `song` has in the catalog, whatever it was when it was taken from there. */
+export function pathNow(song: SongRow, catalog: readonly TrackRow[]): string | null {
+  for (const track of catalog) {
+    if (track.id === song.id) return sameSong(song, track) ? track.rel_path : null;
+  }
+  return null;
 }
 
 /**

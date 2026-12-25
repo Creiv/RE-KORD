@@ -384,3 +384,28 @@ test("the track being edited is the same one after the names were swapped", asyn
   assert.equal(session.editTrack.rel_path, oldOf(2), "a save or a delete is by path");
   session.closeEdit();
 });
+
+test("what is kept by path goes with the files also while a track is edited", async () => {
+  hub.write("default", kept());
+  await tick(1000);
+  session.openTrackEdit(session.catalogTracks[3]);
+  reorder(SWAP);
+  await tick(5000);
+  assert.deepEqual(fieldsOf(hub.state()), swapped);
+  assert.deepEqual(fieldsOf(loadUserPrefs()), swapped);
+  session.closeEdit();
+});
+
+test("also when the list it was opened from had the new names before the catalog", async () => {
+  reorder(SWAP, { closed: true });
+  await session.openAlbum({ id: 7, name: "Album", artist_name: "Artist" });
+  await tick(300);
+  session.openTrackEdit(session.tracks.find((t) => t.id === 1));
+  assert.equal(session.editTrack.rel_path, oldOf(2));
+  assert.equal(session.catalogTracks.find((t) => t.id === 1).rel_path, oldOf(1));
+  await session.loadCatalogTracks();
+  await tick(3000);
+  assert.equal(session.editTrack.id, 1);
+  assert.equal(session.editTrack.rel_path, oldOf(2));
+  session.closeEdit();
+});
