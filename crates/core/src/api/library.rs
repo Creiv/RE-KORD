@@ -901,9 +901,7 @@ pub(super) async fn set_embedded(
     }
     // Reading settings changed: re-read the library.
     if next.enabled != current.enabled || next.priority != current.priority {
-        state.db.set_prefer_embedded(
-            next.enabled && next.priority == crate::embedded::EmbeddedPriority::Embedded,
-        );
+        state.db.set_prefer_embedded(next.prefers_tags());
         if let Err(e) = crate::embedded::backfill::request_reread(&state, false) {
             return internal(e.to_string());
         }

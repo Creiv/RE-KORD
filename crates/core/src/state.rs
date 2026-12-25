@@ -78,10 +78,7 @@ impl AppState {
         }
         let power = crate::power::PowerManager::for_platform();
         power.configure(config.power);
-        db.set_prefer_embedded(
-            config.embedded.enabled
-                && config.embedded.priority == crate::embedded::EmbeddedPriority::Embedded,
-        );
+        db.set_prefer_embedded(config.embedded.prefers_tags());
         let hub_id = db.hub_id()?.into();
         Ok(Self {
             config: Arc::new(Mutex::new(config)),

@@ -17,6 +17,7 @@ use rekord_core::user_state;
 use serde_json::json;
 use std::io::{Cursor, Read, Write};
 use std::path::Path;
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 use support::{multipart_file, req, From, Hub};
 use zip::write::SimpleFileOptions;
@@ -475,4 +476,47 @@ async fn legacy_favorites_are_listed_newest_first() {
     let hub = legacy_library("bk-fav-legacy");
     hub.state.run_scan_blocking().await.unwrap();
     assert_eq!(listed_favorites(&hub), [TWO, ONE]);
+}
+
+/// How the library is read and followed comes back with the backup at once, not at
+/// the next start.
+#[tokio::test]
+async fn library_settings_are_used_at_once_after_a_restore() {
+    use rekord_core::embedded::{EmbeddedPriority, EmbeddedSettings};
+    let asked_again = |hub: &Hub| hub.state.embedded_reread_gen.load(Ordering::SeqCst);
+    let settings = EmbeddedSettings {
+        priority: EmbeddedPriority::Embedded,
+        embed_downloads: false,
+        ..Default::default()
+    };
+    let old = Hub::new("bk-library-settings");
+    {
+        let mut cfg = old.state.config.lock().unwrap();
+        cfg.save_embedded_settings(settings).unwrap();
+        cfg.save_watch_library(false).unwrap();
+    }
+    let (zip, _) = build_backup_zip(&old.state).unwrap();
+    std::fs::remove_dir_all(&old.root).unwrap();
+
+    let new = Hub::new("bk-library-settings-new");
+    new.file(ONE, &wav());
+    new.state.run_scan_blocking().await.unwrap();
+    restore_backup_zip(&new.state, &zip).await.unwrap();
+    // The songs it already had were read with the other priority.
+    assert_eq!(asked_again(&new), 1);
+    {
+        let cfg = new.state.config.lock().unwrap();
+        assert_eq!(cfg.embedded, settings);
+        assert!(!cfg.watch_library);
+    }
+    assert!(new.state.db.prefers_embedded());
+    restore_backup_zip(&new.state, &zip).await.unwrap();
+    assert_eq!(asked_again(&new), 1, "nothing changed this time");
+
+    // On a phone there is no switch for these: a computer's must not get there.
+    let (phone, _) = Hub::lite("bk-library-settings-lite");
+    restore_backup_zip(&phone.state, &zip).await.unwrap();
+    let cfg = phone.state.config.lock().unwrap();
+    assert_eq!(cfg.embedded, EmbeddedSettings::default());
+    assert!(cfg.watch_library);
 }
