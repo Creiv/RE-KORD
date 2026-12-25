@@ -2,6 +2,7 @@ package app.rekord.client
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /** When [RekordStandby] gives up a file that makes no sound and says nothing. */
@@ -39,5 +40,20 @@ class StandbyStallTest {
         stall.from(66_000L, 1_000L)
         assertFalse("moved back", stall.stuck(71_000L, 6_000L))
         assertFalse("asked again at once", stall.stuck(71_100L, 6_000L))
+    }
+
+    @Test
+    fun aSongPlaysOnlyOnceItMoves() {
+        val stall = StandbyStall()
+        stall.from(0L, 0L)
+        assertEquals(5_000L, stall.waitMs(0L))
+        stall.stuck(3_000L, 3_000L)
+        assertFalse("too early to say", stall.plays)
+        assertEquals("the beat of the service puts nothing off", 2_000L, stall.waitMs(3_000L))
+        stall.stuck(5_000L, 4_800L)
+        assertTrue(stall.plays)
+        stall.stuck(10_000L, 5_000L)
+        assertFalse(stall.plays)
+        assertEquals(0L, stall.waitMs(60_000L))
     }
 }
