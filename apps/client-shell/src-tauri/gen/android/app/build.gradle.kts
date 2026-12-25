@@ -31,7 +31,9 @@ val lite = rekordApp == "lite"
 val keystoreFile = rootProject.file(if (lite) "keystore-lite.properties" else "keystore.properties")
 val keystore = Properties().apply {
     if (keystoreFile.exists()) {
-        keystoreFile.inputStream().use { load(it) }
+        // As UTF-8: from a plain stream Java reads Latin-1, and the key is not found in a
+        // folder with an accent in its name.
+        keystoreFile.bufferedReader().use { load(it) }
     }
 }
 

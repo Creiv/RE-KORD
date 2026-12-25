@@ -1,6 +1,6 @@
 # RE-KORD user guide
 
-Everything you can do in RE-KORD 5, view by view. Labels are quoted as they appear in the
+Everything you can do in RE-KORD 6, view by view. Labels are quoted as they appear in the
 English interface.
 
 - [Concepts](#concepts)
@@ -147,8 +147,8 @@ The dashboard is the starting point.
   with a small bonus for the same artist). Recently played tracks go last and the same
   artist is spread out. The last tile, **"Random"**, shuffles the whole library. Click
   "Home" again for new picks.
-- **"Instant playlist", "Genres and moods"**: pick genres and/or moods, then **"Shuffle
-  the selection"**. Multi-genre tracks count for each of their genres.
+- **"Instant playlist", "Genres and moods"**: pick genres and/or moods, then **"Start
+  playlist"**, or **"Add to queue"**. Multi-genre tracks count for each of their genres.
 - **"Nebula", "The universe of your music"**: a live preview of
   [Sonic Nebula](#nebula). Click it to open the Nebula full screen.
 - **"Updated albums"**: the 12 most recently changed albums. Badges flag missing metadata,
@@ -189,8 +189,8 @@ The Library has four tabs: **"Artists"**, **"Genres"**, **"Moods"** and **"Nebul
 
 A grid of artists, sortable by **"Name"** or **"Plays"** (remembered per account).
 
-An **artist page** lists the albums, sortable by **"Date"**, **"Name"** or **"Plays"**, with
-**"Play artist"** and **"Trivia"**.
+An **artist page** lists the albums, sortable by **"Date"**, **"Added"**, **"Name"** or
+**"Plays"**, with **"Play artist"** and **"Trivia"**.
 
 ### Albums
 
@@ -275,9 +275,9 @@ Moods are personal tags, at most three per track, set in the track editor:
 > Sad / melancholy · Dark / tense · Aggressive / heavy · Dreamy / ethereal · Epic /
 > cinematic · Nostalgia / retro · Fun / quirky · Soulful / groovy · Motivational
 
-The Moods tab filters the library: tap one or more moods, choose **"Match"** "Any" or "All",
-then **"Listen"**. Each mood button shows how many of your tracks carry it. Moods also feed
-Smart Radio, the instant playlist and the Nebula's colors.
+The Moods tab filters the library: tap one or more moods, choose **"At least one"** or **"All
+together"**, then **"Listen"**. Each mood button shows how many of your tracks carry it. Moods
+also feed Smart Radio, the instant playlist and the Nebula's colors.
 
 ### Nebula
 
@@ -360,24 +360,29 @@ and find everything else under **"More track actions"**.
 - **System media controls**: the lock screen, notification shade, keyboard media keys and
   headset buttons control RE-KORD. On Android, a media notification keeps playing with
   the screen off; unplugging headphones or a phone call pauses the music.
+- **From the car or a headset with the app closed** (Android): *Play* starts the queue the app
+  left behind, without touching the phone. Lyrics, visualizers and crossfade need the app: when
+  you open it, it goes on from the same second.
 
 ## Queue, playlists, favorites and recent
 
 ### Queue
 
 **"Queue"** lists what plays next. Drag rows (or use the up and down arrows) to reorder,
-remove tracks, **"Go to current track"**, **"Clear"**, or type a name and **"Save as
-playlist"**. The queue is saved per account on the hub, so it follows you to other
-devices. The app opens with the queue, track and position it had on this device, at once
-and paused, even while the hub does not answer; a newer queue left by another device
-takes its place when the hub answers, unless you started playing in the meantime.
+remove tracks, **"Go to current track"**, **"Clear"** (**"Undo"** in the message puts everything
+back), or type a name and **"Save as playlist"**. The queue is saved per account on the hub, so
+it follows you to other devices. The app opens with the queue, track and position it had on
+this device, at once and paused, even while the hub does not answer; a newer queue left by
+another device takes its place when the hub answers, unless you started playing in the
+meantime.
 
 ### Playlists
 
 Type a name under **"New playlist"** and choose **"Create"**. Each playlist has
 **"Play"** and, under **"More actions"**, **"Add the playing track"**, **"Rename
-playlist"** and **"Delete"**. Open a playlist to reorder its tracks. Tracks can also be
-added from any track row (**"Playlists"**).
+playlist"** and **"Delete"**. Open a playlist to reorder its tracks: on a phone it opens as a
+page of its own, with an arrow back to the list. Tracks can also be added from any track row
+(**"Playlists"**).
 
 ### Favorites
 
@@ -605,7 +610,8 @@ emptied are filled again only by a fetch for the selected album, not by the auto
 **"Optional"**
 
 - **"File titles"** removes numbering, YouTube tags and artist prefixes from titles.
-  **"Preview"** first, then **"Apply"**, for one album or the whole library.
+  **"Preview album"** or **"Preview library"** first, then **"Apply to album"** or **"Apply to
+  library"**.
 - **"Info and trivia"** searches the web (Wikipedia, Wikiquote, TheAudioDB, Discogs, and
   Last.fm when configured) for stories about an artist and its albums, in your interface
   language. Pick an artist and a scope, **"Find info"**, edit the texts you want, then
@@ -811,7 +817,7 @@ not loaded; the choice is saved with the account and follows you on every device
   secondary text follows it); **"Automatic"** goes back to the color derived from the
   sections. Below 4.5:1 contrast on the sections (the WCAG AA level) a warning tells you the
   text may be hard to read. **"Accent wash on background"** adds a soft gradient.
-- **Glass style**: semi-transparent cards, with an adjustable **"Glass opacity"**. The top
+- **Glass style**: semi-transparent cards, with an adjustable **"Glass transparency"**. The top
   bar, the player bar, the sidebar and the first card of each page are frosted (blurred);
   the cards further down are only see-through, which keeps scrolling fast.
 - **"Export theme"** saves your look as a `.zip`; **"Upload theme"** applies a theme file
@@ -1029,7 +1035,7 @@ panel"*). From another device the panel is read-only, unless remote administrati
 | **Jobs** | Scans, thumbnails, embedded metadata reads, legacy syncs and restores, with progress and **"Cancel"**. |
 | **Diagnostics** | Hub version, uptime, database, disk space, library structure, the external programs found (ffmpeg, yt-dlp, cloudflared) and recent errors. |
 | **Activity** | The activity log, by day, for the hub and the accounts. |
-| **Backup** | **"Download backup"**, **"Restore from ZIP file…"**, and **"Restore from the previous version"** (import from a legacy `.kord` folder). |
+| **Backup** | **"Download backup"**, **"Restore from ZIP file…"**, and **"Import from legacy RE-KORD"** (from a legacy `.kord` folder). |
 | **Accounts** | Create, rename, export and delete accounts. |
 | **Integrations** | YouTube cookies for yt-dlp and the Discogs token. |
 | **Podcasts & news** | Turn the optional module on or off, the cache lifetime, and the sources (add with a **"Test"** preview, rename, episodes per source, order, remove). See [Podcasts & news](#podcasts--news). |
@@ -1065,8 +1071,8 @@ covers of the previous version, then the embedded picture.
 device must present: useful when the hub is reachable from outside, through the tunnel or a
 reverse proxy (always over HTTPS). **"Generate"** makes a random key, **"Set the key"** turns
 it on at once: this browser keeps it, every other device asks for it on its next request (scan
-the panel's QR with *include access key* on, or type it in the app's key screen). **"Replace"**
-rotates it and **"Remove the key"** opens the hub again. The hub stores only a digest of the
+the panel's QR with *Include the access key in the QR* on, or type it in the app's key screen).
+**"Replace"** rotates it and **"Remove the key"** opens the hub again. The hub stores only a digest of the
 key, so copy it before saving. It is a machine operation, and a key set with
 `REKORD_ACCESS_KEY` can only be changed there. Accounts stay profiles without passwords: the
 key is about who can reach the hub, not who you are.

@@ -13,7 +13,7 @@ one version number covers the hub, the clients and the packages.
   - One page at the first start: where the music is (the *Music* folder is proposed) and the
     access to the files. With *Listen only* RE-KORD cannot change or delete anything.
   - Artists and albums come from the songs' tags, wherever the files are in the folder. New
-    songs are found when the app comes back to the front.
+    songs copied to the phone appear by themselves.
   - With the access taken back, the memory card out or the folder moved, a notice has the
     button that fixes it; library, favourites and playlists stay. When many files disappear
     at once they stay in the library until you confirm that you deleted them.
@@ -32,9 +32,9 @@ one version number covers the hub, the clients and the packages.
   with *Undo* now stays for a few seconds: the queue comes back with its order, the current
   track and the point it had reached.
 - **RE-KORD Server says why its hub did not start** (settings file, address, port, data
-  folder, access key), on the connect screen and in the *Hub not reachable* panel. The hub
-  also keeps a log, `hub.log` next to `hub.json` (1 MB plus the previous one); its warnings
-  and errors are in the admin panel under *Diagnostics*.
+  folder, access key), on the connect screen and in the *Hub unreachable* panel. It also
+  keeps a log, `hub.log` next to `hub.json` (1 MB plus the previous one); the warnings and
+  errors of every hub are in the admin panel under *Diagnostics*.
 - **Backups include the podcast sources**, which come back with a restore.
 - **The hub tells who it is**: `/api/v1/health` has a stable `hubId`, the same at every
   address of that hub (hidden without the access key when one is set).
@@ -80,8 +80,8 @@ one version number covers the hub, the clients and the packages.
 - **Studio: yt-dlp no longer reads the personal configuration** of the user running the hub,
   which could send downloads to another folder or format. If you set a proxy there, set
   `HTTPS_PROXY` for the hub instead.
-- **The hub's program is about a quarter smaller** (22.1 MB on Linux), and the Android Client
-  about 30% (10.1 MB to download).
+- **The hub's program is about a quarter smaller** (from 30 to 23 MB on Linux), and the
+  Android Client about 30% (from 14.4 to 10.1 MB to download).
 - **Docker: `latest` moves only when a release is published**; an image built by hand no
   longer replaces it.
 - **Android: the app keeps its own media log** (the last few hundred lines of what the
@@ -180,12 +180,12 @@ one version number covers the hub, the clients and the packages.
   outside: the hub stopped reading cloudflared's log once it had the address, and with the
   pipe full cloudflared blocked on its next line.
 - **The connect screen no longer opens by itself when the hub is lost.** In 5.4 it came up
-  after ten seconds, could not be closed and stayed there when the hub was back, hiding the
-  player. In its place, and in place of the banner at the top of the page, a panel in the
-  middle of the screen, over everything: since when, *Retry now*, *Change hub*. It closes
-  by itself when the hub answers; closed by hand, *Hub offline* in the top bar brings it
-  back. Back from the background the app asks the hub at once, and with the hub on the same
-  computer losing the network no longer counts as losing the hub.
+  after ten seconds, opened again as soon as it was closed and stayed there when the hub was
+  back, hiding the player. In its place, and in place of the banner at the top of the page, a
+  panel in the middle of the screen, over everything: since when, *Retry now*, *Change hub*.
+  It closes by itself when the hub answers; closed by hand, *Hub offline* in the top bar
+  brings it back. Back from the background the app asks the hub at once, and with the hub on
+  the same computer losing the network no longer counts as losing the hub.
 - **Removing the only queued track while it played** left the phone "playing" for ever, with
   CPU and Wi-Fi kept awake.
 - **Android packages are signed with the same key whatever the environment of the build.**
@@ -226,8 +226,8 @@ one version number covers the hub, the clients and the packages.
 - **The title shown and the song playing could differ.** While a track was loading,
   *Previous*, *Next*, *Play* or starting the same track again left one title on screen and
   another song playing; so did editing or shuffling the queue during a crossfade. *Previous*
-  now goes to the track before the one asked for, and *Repeat one* chosen during a crossfade
-  repeats the incoming track instead of ending in silence.
+  now goes to the track before the one asked for, and the repeat of a single track, chosen
+  during a crossfade, repeats the incoming one instead of ending in silence.
 - **Playback resumes where it was.** A track or podcast episode that was slow or failed to
   load while resuming, or that the hub had to convert first, could start again from the
   beginning; an episode could also be skipped. Reopening the app past the middle of a track
@@ -254,8 +254,9 @@ one version number covers the hub, the clients and the packages.
   dialog, with its buttons out of sight.
 - **A podcast feed or a lyrics site that did not answer** was taken for the hub being gone, and
   every list was loaded again.
-- **A scan that failed** no longer ends with *Library synced*, and the *More* menu of a phone
-  held on its side fits the screen.
+- **A scan that failed** no longer ends with *Library synced*.
+- **On small screens** the *More* menu fits a phone held on its side, *Achievements* stays
+  inside its tile, and a long path in a notice wraps instead of running over the edge.
 - **An album or artist page left open** closes when a scan or another music folder takes it out
   of the library, instead of showing what is no longer there.
 - **Album pages lead to the right place.** From an album found by search or opened from

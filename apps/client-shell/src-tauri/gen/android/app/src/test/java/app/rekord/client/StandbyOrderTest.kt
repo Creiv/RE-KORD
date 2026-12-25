@@ -25,6 +25,18 @@ class StandbyOrderTest {
     }
 
     @Test
+    fun previousGoesBackPastWhatDoesNotPlay() {
+        fun before(index: Int, repeat: String, positionMs: Long = 0L, there: Set<Int>) =
+            StandbyOrder.previousThere(index, 4, repeat, positionMs) { it in there }
+        assertEquals(0, before(3, "all", there = setOf(0, 3)))
+        assertEquals("round the queue", 3, before(0, "all", there = setOf(0, 3)))
+        assertEquals("starts over first", 3, before(3, "all", positionMs = 40_000L, there = setOf(0, 3)))
+        assertEquals("nothing before it", 2, before(2, "off", there = setOf(2, 3)))
+        assertEquals("nothing else at all", 1, before(1, "all", there = setOf(1)))
+        assertEquals("not even this one", 1, before(1, "all", there = emptySet()))
+    }
+
+    @Test
     fun aTunnelIsWaitedOutABadFileIsNot() {
         val waits = (1..5).map { StandbyOrder.retryDelayMs(it) }
         assertEquals(listOf(1_000L, 3_000L, 8_000L, 20_000L, null), waits)

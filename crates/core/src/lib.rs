@@ -68,6 +68,7 @@ use std::future::{Future, IntoFuture};
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::time::Duration;
+use tower::util::MapRequest;
 use tower::ServiceExt;
 use tower_http::services::{ServeDir, ServeFile};
 use tower_http::trace::TraceLayer;
@@ -206,16 +207,55 @@ fn compression_layer() -> tower_http::compression::CompressionLayer<
     tower_http::compression::CompressionLayer::new().compress_when(SizeAbove::new(1024).and(pred))
 }
 
+/// Vite's files: the hash of the content is in the name.
+fn is_build_file(path: &str) -> bool {
+    path.starts_with("/assets/") || path.starts_with("/admin/assets/")
+}
+
+/// What changes with the version of the hub and keeps its address: the pages
+/// (every address without an extension is one), the service worker, the manifest.
+fn is_page(path: &str) -> bool {
+    let name = path.rsplit('/').next().unwrap_or_default();
+    !name.contains('.')
+        || matches!(name, "sw.js" | "manifest.json")
+        || name.ends_with(".html")
+        || name.ends_with(".webmanifest")
+}
+
+type OnRequest = fn(Request<Body>) -> Request<Body>;
+
+/// Asked for whole, whatever the browser has.
+fn without_date(mut req: Request<Body>) -> Request<Body> {
+    req.headers_mut()
+        .remove(axum::http::header::IF_MODIFIED_SINCE);
+    req
+}
+
+/// The page of the app, which stands for every address that is not a file. By its
+/// date it would confirm what the browser has for *that* address: another page, or a
+/// build file that is not here.
+fn page_of(dir: &std::path::Path) -> MapRequest<ServeFile, OnRequest> {
+    MapRequest::new(ServeFile::new(dir.join("index.html")), without_date)
+}
+
 /// Cache policy of the served UIs: Vite's hashed `/assets/*` never change
-/// (cache for a year), `index.html` / `sw.js` (and SPA fallbacks) are always
-/// revalidated so a new build is picked up at once.
-async fn static_cache_headers(req: Request<Body>, next: axum::middleware::Next) -> Response {
+/// (cache for a year), the pages and `sw.js` are asked for every time so a new
+/// build is picked up at once. Their date says nothing: after going back to an
+/// older hub its files are older than the page the browser has, which was then
+/// confirmed. A build file of another version is not there: the page of the app
+/// in its place would be kept as a script.
+async fn static_cache_headers(mut req: Request<Body>, next: axum::middleware::Next) -> Response {
     use axum::http::{header, HeaderValue};
     let path = req.uri().path().to_string();
+    if path.starts_with("/api/") || path.starts_with("/media/") {
+        return next.run(req).await;
+    }
+    let page = is_page(&path);
+    if page {
+        req = without_date(req);
+    }
     let mut res = next.run(req).await;
-    if path.starts_with("/api/")
-        || path.starts_with("/media/")
-        || res.headers().contains_key(header::CACHE_CONTROL)
+    if res.headers().contains_key(header::CACHE_CONTROL)
         || !(res.status().is_success() || res.status() == StatusCode::NOT_MODIFIED)
     {
         return res;
@@ -225,13 +265,13 @@ async fn static_cache_headers(req: Request<Body>, next: axum::middleware::Next) 
         .get(header::CONTENT_TYPE)
         .and_then(|v| v.to_str().ok())
         .is_some_and(|ct| ct.starts_with("text/html"));
-    let value = if path.contains("/assets/") && !is_html {
+    let value = if is_build_file(&path) {
+        if is_html {
+            return StatusCode::NOT_FOUND.into_response();
+        }
         "public, max-age=31536000, immutable"
-    } else if is_html
-        || path.ends_with("/sw.js")
-        || path.ends_with(".webmanifest")
-        || path.ends_with("/manifest.json")
-    {
+    } else if is_html || page {
+        res.headers_mut().remove(header::LAST_MODIFIED);
         "no-cache"
     } else {
         return res;
@@ -278,8 +318,7 @@ pub fn build_router(state: AppState, ui: UiDirs) -> Router {
 
     if let Some(dir) = ui.admin.filter(|d| d.is_dir()) {
         info!(path = %dir.display(), "serving admin panel at /admin");
-        let index = dir.join("index.html");
-        let serve = ServeDir::new(dir).fallback(ServeFile::new(index));
+        let serve = ServeDir::new(&dir).fallback(page_of(&dir));
         app = app.nest_service("/admin", serve);
     }
 
@@ -288,7 +327,7 @@ pub fn build_router(state: AppState, ui: UiDirs) -> Router {
             info!(path = %dir.display(), "serving public UI");
             // Same-origin SPA for LAN / Cloudflare tunnel (API is relative when base URL empty).
             // API misses must not fall through to ServeDir (empty 404 → client `.json()` crash).
-            let serve = ServeDir::new(&dir).fallback(ServeFile::new(dir.join("index.html")));
+            let serve = ServeDir::new(&dir).fallback(page_of(&dir));
             app = app.fallback(move |req: Request<Body>| {
                 let serve = serve.clone();
                 async move {
@@ -576,17 +615,22 @@ async fn serve_on(
     .into_future();
     tokio::pin!(server);
 
-    tokio::select! {
-        res = &mut server => res?,
-        Ok(()) = signal_rx => {
-            info!("shutdown requested: stopping background work");
-            // Ends yt-dlp NDJSON streams too, so graceful shutdown can finish.
-            stop_background_work(&state).await;
-            match tokio::time::timeout(SHUTDOWN_GRACE, &mut server).await {
-                Ok(res) => res?,
-                Err(_) => warn!("open connections did not close in time; stopping anyway"),
-            }
-        }
+    // With nobody connected the server ends in the same moment it is asked to:
+    // the background work is stopped and the database closed all the same.
+    let ended = tokio::select! {
+        biased;
+        Ok(()) = signal_rx => None,
+        res = &mut server => Some(res),
+    };
+    info!("shutdown requested: stopping background work");
+    // Ends yt-dlp NDJSON streams too, so graceful shutdown can finish.
+    stop_background_work(&state).await;
+    match ended {
+        Some(res) => res?,
+        None => match tokio::time::timeout(SHUTDOWN_GRACE, &mut server).await {
+            Ok(res) => res?,
+            Err(_) => warn!("open connections did not close in time; stopping anyway"),
+        },
     }
     info!("RE-KORD server stopped");
     Ok(())

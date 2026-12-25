@@ -36,8 +36,8 @@ reached and from the operation levels below.
 
 A shared secret in front of the whole API, set either from the admin panel (**Network ›
 Access key**, a machine operation) or with `REKORD_ACCESS_KEY`. Without one, nothing
-changes. Set, every request to `/api` (including the legacy `/api/*` aliases without `v1`)
-and to `/media` must present the key; the static UI (`/`, `/assets`, the `/admin` page shell,
+changes. Set, every request to `/api` (addresses that do not exist included) and to `/media`
+must present the key; the static UI (`/`, `/assets`, the `/admin` page shell,
 service worker, manifest) and CORS preflights stay public, because they carry no data and
 are needed to ask for the key.
 
@@ -82,8 +82,8 @@ are needed to ask for the key.
 - **Cast:** the stream and cover URLs handed to a Chromecast carry the key, so the key
   reaches the Cast device and the receiver app running on it. The client warns before
   casting to a hub that has a key.
-- **QR pairing:** the admin panel's QR can include the key (*Network*, "include access key
-  in QR", off by default). It is put in the URL fragment (`#rekordKey=...`), which browsers
+- **QR pairing:** the admin panel's QR can include the key (*Network*, "Include the
+  access key in the QR", off by default). It is put in the URL fragment (`#rekordKey=...`), which browsers
   never send to servers or proxies, and the clients remove it from the address bar once
   read. Anyone who sees or photographs that QR has the key.
 - **On the device:** clients (web, PWA, desktop, Android) store the key in the WebView's

@@ -41,9 +41,11 @@ RestrictSUIDSGID=true
 LockPersonality=true
 StateDirectory=rekord
 ReadWritePaths=/var/lib/rekord
-# Library on an external disk or in /home? Add it here (and remove
-# ProtectHome=read-only if it lives in /home and must be writable):
-# ReadWritePaths=/srv/music
+# Studio, downloads and covers write to the library: add its folder with
+# `sudo systemctl edit rekord-server`, which an update never touches (for a
+# library in /home also ProtectHome=false):
+#   [Service]
+#   ReadWritePaths=/srv/music
 
 [Install]
 WantedBy=multi-user.target

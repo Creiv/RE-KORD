@@ -187,6 +187,8 @@ impl KeyOutcome {
 struct RestoredSettings {
     remote_admin_ignored: bool,
     access_key: Option<KeyOutcome>,
+    /// The tags count more, or less, than they did here.
+    read_again: bool,
 }
 
 impl RestoredSettings {
@@ -280,10 +282,18 @@ fn restore_settings(state: &AppState, raw: &str) -> Result<RestoredSettings> {
     let tmp = dest.with_extension("json.tmp");
     fs::write(&tmp, body)?;
     fs::rename(&tmp, &dest)?;
-    // Sleep prevention and the podcast module follow the restored settings at once.
+    // Sleep prevention, the podcast module and the library follow the restored
+    // settings at once: the scan of this restore already reads the tags as they say.
     cfg.reload_power_settings();
     state.power.configure(cfg.power);
     cfg.reload_podcast_settings();
+    let read_as = |tags: crate::embedded::EmbeddedSettings| (tags.enabled, tags.priority);
+    let before = read_as(cfg.embedded);
+    if !state.edition.is_lite() {
+        cfg.reload_library_settings();
+        state.db.set_prefer_embedded(cfg.embedded.prefers_tags());
+    }
+    let read_again = read_as(cfg.embedded) != before;
     drop(cfg);
 
     match outcome {
@@ -306,6 +316,7 @@ fn restore_settings(state: &AppState, raw: &str) -> Result<RestoredSettings> {
     Ok(RestoredSettings {
         remote_admin_ignored,
         access_key: outcome,
+        read_again,
     })
 }
 
@@ -1281,6 +1292,13 @@ pub async fn restore_backup(state: &AppState, zip: impl Read + Seek) -> Result<R
         album_meta_merged,
         track_meta_merged, "restore: library metadata synced"
     );
+    // The songs this hub already had were read as its own settings said. The accounts
+    // are still to come: a failure here must not cost them.
+    if own_settings.read_again && report.unchanged > 0 {
+        if let Err(e) = crate::embedded::backfill::request_reread(state, false) {
+            warn!(error = %e, "restore: the tags are not read again");
+        }
+    }
 
     // Files this scan found under another name: what the accounts have follows,
     // and so does what the backup brings them. On a phone the folder has the same

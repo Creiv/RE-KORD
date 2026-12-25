@@ -430,16 +430,12 @@ impl AppConfig {
             self.ytdlp_path = Some(p);
         }
 
-        self.watch_library = match Self::env_first(&["REKORD_WATCH_LIBRARY"]) {
-            Some(v) => !matches!(v.as_str(), "0" | "false" | "off"),
-            None => file.watch_library.unwrap_or(true),
-        };
+        self.load_library_settings(&file);
         self.allow_remote_admin = match Self::env_first(&["REKORD_ALLOW_REMOTE_ADMIN"]) {
             Some(v) => matches!(v.as_str(), "1" | "true" | "on"),
             None => file.allow_remote_admin.unwrap_or(false),
         };
         self.podcasts = lenient::<PodcastSettings>(file.podcasts.as_ref()).clamped();
-        self.embedded = lenient(file.embedded_metadata.as_ref());
         self.load_power_settings(&file);
 
         Ok(())
@@ -451,6 +447,21 @@ impl AppConfig {
     pub(crate) fn leave_computer_settings_alone(&mut self) {
         self.watch_library = true;
         self.embedded = Default::default();
+    }
+
+    /// How the library is followed (`REKORD_WATCH_LIBRARY` decides) and its tags read.
+    fn load_library_settings(&mut self, file: &PersistedSettings) {
+        self.watch_library = match Self::env_first(&["REKORD_WATCH_LIBRARY"]) {
+            Some(v) => !matches!(v.as_str(), "0" | "false" | "off"),
+            None => file.watch_library.unwrap_or(true),
+        };
+        self.embedded = lenient(file.embedded_metadata.as_ref());
+    }
+
+    /// Re-read them from `settings.json` (after a backup restore wrote it).
+    pub fn reload_library_settings(&mut self) {
+        let file = self.read_persisted();
+        self.load_library_settings(&file);
     }
 
     /// `power` from the file, then the mode from `REKORD_PREVENT_SLEEP`

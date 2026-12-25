@@ -76,3 +76,34 @@ test("a hub that says a site does not answer is there: nothing is reloaded", asy
   }
   hub.handle = answer;
 });
+
+// Last: the page left open while the hub is updated is the old one, and the files of
+// the sections it has not opened yet are gone.
+test("a hub that comes back updated: the open page offers to reload at once", async () => {
+  const { compat, watchHubCompat } = await import("./platform/compatState.svelte.ts");
+  const stop = watchHubCompat();
+  await tick(1000);
+  assert.equal(compat.visible, false);
+  // Away for long enough to be missed.
+  hub.down = true;
+  await api.stats().catch(() => {});
+  assert.equal(session.hubOffline, true);
+  hub.version = "99.0.0";
+  hub.down = false;
+  await tick(60_000);
+  assert.equal(session.hubOffline, false);
+  assert.deepEqual({ ...compat.verdict }, { kind: "reload", hubVersion: "99.0.0" });
+  assert.equal(compat.visible, true);
+  // Restarted before anyone asked it anything: only the event stream knows.
+  hub.version = "99.1.0";
+  const asked = hub.count("GET /api/v1/health");
+  hub.publish("hello", { version: hub.version });
+  await tick(100);
+  assert.equal(compat.verdict.hubVersion, "99.1.0");
+  assert.equal(hub.count("GET /api/v1/health"), asked + 1);
+  // The same hub saying hello again (back in view, a drop of the network): no request.
+  hub.publish("hello", { version: hub.version });
+  await tick(100);
+  assert.equal(hub.count("GET /api/v1/health"), asked + 1);
+  stop();
+});

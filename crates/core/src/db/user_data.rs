@@ -55,7 +55,7 @@ fn insert_playlist_at(
 }
 
 /// `created_at` stamps that keep an imported list in its original order
-/// under the newest-first listing: the first playlist gets `now`.
+/// under the newest-first listing: the first playlist (or favorite) gets `now`.
 fn import_stamps(n: usize) -> Vec<String> {
     let now = chrono::Utc::now();
     (0..n)
@@ -176,8 +176,9 @@ impl Db {
         Ok(ids.into_iter().collect())
     }
 
-    /// Replace favorites for one account from stable rel_path keys. Paths not
-    /// in the catalog yet are parked; returns how many were linked now.
+    /// Replace favorites for one account from stable rel_path keys, newest
+    /// first. Paths not in the catalog yet are parked; returns how many were
+    /// linked now.
     pub fn replace_favorites_by_rel_paths(
         &self,
         account_id: &str,
@@ -198,7 +199,7 @@ impl Db {
         Ok(linked)
     }
 
-    /// Add favorites by rel_path, keeping the ones already there (union).
+    /// Add favorites by rel_path, newest first, keeping the ones already there (union).
     /// Returns how many new favorites were linked to indexed tracks.
     pub fn merge_favorites_by_rel_paths(&self, account_id: &str, paths: &[String]) -> Result<u32> {
         let mut conn = self.lock();
@@ -612,9 +613,8 @@ impl Db {
 
 /// Link (or park) favorites by rel_path; returns how many were newly linked.
 fn insert_favorites(conn: &Connection, account_id: &str, paths: &[String]) -> Result<u32> {
-    let now = chrono::Utc::now().to_rfc3339();
     let mut linked = 0u32;
-    for rel in paths {
+    for (rel, at) in paths.iter().zip(import_stamps(paths.len())) {
         let rel = rel.trim();
         if rel.is_empty() {
             continue;
@@ -623,10 +623,10 @@ fn insert_favorites(conn: &Connection, account_id: &str, paths: &[String]) -> Re
             Some(id) => {
                 linked += conn.execute(
                     "INSERT OR IGNORE INTO favorites(account_id, track_id, created_at) VALUES (?1, ?2, ?3)",
-                    params![account_id, id, now],
+                    params![account_id, id, at],
                 )? as u32;
             }
-            None => park_favorite(conn, account_id, rel, &now)?,
+            None => park_favorite(conn, account_id, rel, &at)?,
         }
     }
     Ok(linked)

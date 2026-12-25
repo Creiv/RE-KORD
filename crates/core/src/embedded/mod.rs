@@ -76,6 +76,13 @@ impl Default for EmbeddedSettings {
     }
 }
 
+impl EmbeddedSettings {
+    /// The tags win over what Studio fetched.
+    pub fn prefers_tags(&self) -> bool {
+        self.enabled && self.priority == EmbeddedPriority::Embedded
+    }
+}
+
 /// How a scan (or the backfill) treats embedded tags and pictures.
 #[derive(Debug, Clone)]
 pub struct EmbeddedOptions {

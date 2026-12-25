@@ -18,6 +18,10 @@ apps/client-shell/src-tauri/target/
 release/
 .env
 .env.*
+# Keys that sign the Android apps, wherever they end up
+*.jks
+*.keystore
+keystore*.properties
 
 # docker-compose.yml volumes (test data and music)
 docker-data/
