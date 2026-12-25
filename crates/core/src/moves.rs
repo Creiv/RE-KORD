@@ -248,7 +248,7 @@ fn recorded(db: &Db) -> Option<PendingMoves> {
 /// still to come).
 pub fn follow_in_sidecars(db: &Db, music_root: &Path) {
     if let Some(pending) = recorded(db) {
-        move_in_sidecars(music_root, &pending);
+        move_in_sidecars(db, music_root, &pending);
     }
 }
 
@@ -257,7 +257,7 @@ pub fn follow_in_sidecars(db: &Db, music_root: &Path) {
 /// between finishes at its next scan; doing it twice changes nothing.
 pub fn follow_moves(db: &Db, data_dir: &Path, music_root: &Path) {
     let Some(pending) = recorded(db) else { return };
-    move_in_sidecars(music_root, &pending);
+    move_in_sidecars(db, music_root, &pending);
     match follow_in_accounts(db, data_dir, &pending) {
         Ok(accounts) => {
             info!(
@@ -277,7 +277,7 @@ pub fn follow_moves(db: &Db, data_dir: &Path, music_root: &Path) {
 /// What a person typed or emptied is also in the folder, for the day the
 /// catalog is made anew. A read-only folder keeps its old rows: the catalog
 /// has the values all the same.
-fn move_in_sidecars(music_root: &Path, pending: &PendingMoves) {
+fn move_in_sidecars(db: &Db, music_root: &Path, pending: &PendingMoves) {
     let mut by_folders: BTreeMap<(PathBuf, PathBuf), Vec<(String, String)>> = BTreeMap::new();
     for (old, new) in final_paths(&pending.tracks) {
         let (from, to) = (music_root.join(old), music_root.join(new));
@@ -291,8 +291,17 @@ fn move_in_sidecars(music_root: &Path, pending: &PendingMoves) {
             continue;
         };
         let names = (old_name, new_name);
-        if names.0 != names.1 && old_dir != new_dir && !new_dir.join(&names.0).exists() {
-            // The folder was renamed too, and took its sidecar along.
+        // The folder was renamed too, and took its sidecar along: the row is
+        // there under the old name. Unless a track of that folder had it.
+        let same_name = new
+            .rsplit_once('/')
+            .map(|(dir, _)| format!("{dir}/{}", names.0));
+        let is_ours = |rel: String| !db.had_track_at(&rel).unwrap_or(true);
+        if names.0 != names.1
+            && old_dir != new_dir
+            && !new_dir.join(&names.0).exists()
+            && same_name.is_some_and(is_ours)
+        {
             by_folders
                 .entry((new_dir.clone(), new_dir.clone()))
                 .or_default()

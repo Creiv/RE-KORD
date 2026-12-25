@@ -595,6 +595,36 @@ async fn an_album_moved_file_by_file_takes_its_values_along() {
     }
 }
 
+/// The same file name in two folders: each row goes with its own track.
+#[tokio::test]
+async fn two_discs_put_together_keep_their_own_values() {
+    let hub = Hub::new("emptied-discs");
+    let (one, two) = ("Art/Alb CD1/01.mp3", "Art/Alb CD2/01.mp3");
+    let song = |title: &str, n: usize| mp3(&[("TIT2", title), ("TALB", "Alb")], None, n);
+    hub.file(one, &song("One", 8));
+    hub.file(two, &song("Two", 12));
+    scan(&hub).await;
+    save(&hub, one, json!({ "title": "Typed", "genre": "Polka" })).await;
+    let (new_one, new_two) = ("Art/Alb CD1/01 - One.mp3", "Art/Alb CD1/11 - Two.mp3");
+    for (from, to) in [(one, new_one), (two, new_two)] {
+        fs::rename(hub.root.join(from), hub.root.join(to)).unwrap();
+    }
+    fs::remove_dir(hub.root.join("Art/Alb CD2")).unwrap();
+    scan(&hub).await;
+    let other = newcomer(&hub, "emptied-discs-new").await;
+    for hub in [&hub, &other] {
+        let (one, two) = (track(hub, new_one).await, track(hub, new_two).await);
+        assert_eq!(
+            (&one["title"], &one["genre"]),
+            (&json!("Typed"), &json!("Polka"))
+        );
+        assert_eq!(
+            (&two["title"], &two["genre"]),
+            (&json!("Two"), &Value::Null)
+        );
+    }
+}
+
 /// A file replaced by another copy of the song, whose words were emptied.
 #[tokio::test]
 async fn a_move_onto_a_track_with_emptied_words_leaves_them_empty() {

@@ -283,6 +283,16 @@ impl Db {
         Ok(out)
     }
 
+    /// The catalog has, or had, a track at this path.
+    pub fn had_track_at(&self, rel: &str) -> Result<bool> {
+        Ok(self.read().query_row(
+            "SELECT EXISTS (SELECT 1 FROM tracks WHERE rel_path = ?1)
+                 OR EXISTS (SELECT 1 FROM track_tombstones WHERE rel_path = ?1)",
+            params![rel],
+            |r| r.get(0),
+        )?)
+    }
+
     /// Moves the accounts' files have not followed yet.
     pub fn pending_moves(&self) -> Result<PendingMoves> {
         read_pending(&self.lock())
