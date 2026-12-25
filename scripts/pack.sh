@@ -360,6 +360,21 @@ windows_server() {
   echo "  $OUT/$name.zip"
 }
 
+# SHA-256 of the certificate of every APK published since 5.1. Android refuses an update
+# signed with another key, and nobody notices before the first phone: stop here instead.
+# Another signer on purpose (a fork, a new key): REKORD_ANDROID_SIGNER=<sha256>, or "any".
+ANDROID_SIGNER="${REKORD_ANDROID_SIGNER:-db32ecede8d43e1055b1176b6917498819b727bee3a26b547c00819b12cce80e}"
+check_android_signer() {
+  [[ "$ANDROID_SIGNER" == any ]] && return 0
+  local sdk tool found
+  sdk="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-$HOME/Android/Sdk}}"
+  tool="$(ls -1 "$sdk"/build-tools/*/apksigner 2>/dev/null | sort -V | tail -1)"
+  [[ -n "$tool" ]] || die "apksigner not found in $sdk/build-tools: cannot check the APK's signature"
+  found="$("$tool" verify --print-certs "$1" | sed -n 's/.*certificate SHA-256 digest: //p' | head -1)"
+  [[ "$found" == "$ANDROID_SIGNER" ]] || die "the APK is signed with another key ($found): phones would refuse it as an update of the published app. See docs/ANDROID.md, Signing."
+  echo "  signature: same key as the published APKs"
+}
+
 android_client() {
   step "Android client (arm64 APK, optimized build)"
   touch "$MARKER"
@@ -367,6 +382,7 @@ android_client() {
   local apk
   apk="$(find apps/client-shell/src-tauri/gen/android/app/build/outputs/apk -type f -name '*.apk' -newer "$MARKER" | head -n1)"
   [[ -n "$apk" ]] || die "no APK produced"
+  check_android_signer "$apk"
   cp -f "$apk" "$OUT/RE-KORD-Client-$VERSION-android-arm64.apk"
   echo "  $OUT/RE-KORD-Client-$VERSION-android-arm64.apk"
 }

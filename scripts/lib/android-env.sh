@@ -31,6 +31,14 @@ rk_android_sdk() {
   rk_die "Android SDK not found. Install the command line tools and export ANDROID_HOME."
 }
 
+# Every APK published so far is signed with the debug key of the maintainer's
+# ~/.android (no keystore.properties: see docs/ANDROID.md, "Signing"). Gradle looks for
+# that key in $XDG_CONFIG_HOME/.android when the variable is set, and there it creates
+# another one: an APK signed with it does not install over the published app.
+rk_android_signing_home() {
+  export ANDROID_USER_HOME="${ANDROID_USER_HOME:-$HOME/.android}"
+}
+
 rk_android_ndk() {
   if [[ -n "${NDK_HOME:-}" && -d "$NDK_HOME" ]]; then
     echo "NDK:  $NDK_HOME (from NDK_HOME)"
@@ -93,6 +101,7 @@ rk_android_preflight() {
   rk_android_sdk
   rk_android_ndk
   rk_android_jdk
+  rk_android_signing_home
   command -v pnpm >/dev/null 2>&1 || rk_die "pnpm not found: corepack enable or npm i -g pnpm"
   rk_android_rust_targets "$@"
 }
