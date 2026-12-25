@@ -331,7 +331,7 @@ mod tests {
             Ok(a) => a,
             Err(_) => return Ok(None),
         };
-        let Some(json_name) = find_theme_json_entry(&mut archive) else {
+        let Some(json_name) = find_theme_json_entry(&archive) else {
             return Ok(None);
         };
         let raw = {
