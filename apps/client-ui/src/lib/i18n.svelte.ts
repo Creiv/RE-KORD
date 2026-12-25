@@ -163,6 +163,8 @@ const DATE_STYLES: Record<DateStyle, Intl.DateTimeFormatOptions> = {
 class I18nStore {
   /** Locale whose table is loaded and used. */
   locale = $state<AppLocale>("it");
+  /** Its texts: those of LITE arrive after the first paint, also with the same locale. */
+  private table = $state.raw<Table>(TABLES.it!);
 
   /**
    * Resolves once the saved locale's table is loaded. Wait for it before
@@ -187,13 +189,13 @@ class I18nStore {
   private ensureLocale(next: AppLocale): Promise<void> {
     this.wanted = next;
     if (loaded.has(next)) {
-      this.locale = next;
+      this.use(next);
       return Promise.resolve();
     }
     return loadTable(next)
       .then(() => {
         // A later choice wins over a slow load.
-        if (this.wanted === next) this.locale = next;
+        if (this.wanted === next) this.use(next);
       })
       .catch(() => {
         /* chunk unreachable: stay on the Italian fallback */
@@ -202,14 +204,18 @@ class I18nStore {
 
   private wanted: AppLocale = "it";
 
+  private use(locale: AppLocale) {
+    this.locale = locale;
+    this.table = TABLES[locale] ?? TABLES.it!;
+  }
+
   /**
    * Plural-aware lookup: picks `${key}.${category}` (`one`, `other`, …) from
    * `Intl.PluralRules`, falling back to `${key}.other`. `{{n}}` is always set.
    */
   tp = (key: string, n: number, vars?: Record<string, string | number>): string => {
-    const table = TABLES[this.locale] ?? TABLES.it!;
     const pick = pluralKey(key, n, this.formatLocale, this.has);
-    return translate(table, pick, { n: this.formatNumber(n), ...vars });
+    return translate(this.table, pick, { n: this.formatNumber(n), ...vars });
   };
 
   formatNumber(n: number, opts?: Intl.NumberFormatOptions): string {
@@ -252,13 +258,11 @@ class I18nStore {
 
   /** Whether a key exists (current locale or the Italian fallback). */
   has = (key: string): boolean => {
-    const table = TABLES[this.locale] ?? TABLES.it!;
-    return key in table || key in TABLES.it!;
+    return key in this.table || key in TABLES.it!;
   };
 
   t = (key: string, vars?: Record<string, string | number>): string => {
-    const table = TABLES[this.locale] ?? TABLES.it!;
-    return translate(table, key, vars);
+    return translate(this.table, key, vars);
   };
 
   setLocale(next: AppLocale) {

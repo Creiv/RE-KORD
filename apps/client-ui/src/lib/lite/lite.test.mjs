@@ -168,6 +168,21 @@ const scenarios = {
     assert.equal(phoneStorage.listenOnly, true);
   },
 
+  "what is on screen before the texts of LITE are in is said its way as they come": async () => {
+    phone();
+    const { effect_root, flush: paint, render_effect } = await import("svelte/internal/client");
+    const { i18n, t } = await import("../i18n.svelte.ts");
+    let shown = "";
+    const stop = effect_root(() => render_effect(() => void (shown = t("ui.splash.status"))));
+    const before = shown;
+    await i18n.ready;
+    const { default: own } = await import("../../locales/lite/it.json");
+    assert.notEqual(before, own["ui.splash.status"]);
+    paint();
+    assert.equal(shown, own["ui.splash.status"]);
+    stop();
+  },
+
   "while the hub inside starts, and on the first page, nobody is asked anything": async () => {
     const hub = ownHub();
     const page = new FakeHub(location.origin);
