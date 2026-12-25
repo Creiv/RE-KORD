@@ -1,7 +1,11 @@
 //! Restore of next v3 and legacy v2 backup ZIPs.
 
 use super::*;
+use crate::metadata::sidecar;
+use crate::relocate::{Compared, Relocated};
 use crate::sync::LockRecover;
+use serde_json::Map;
+use std::collections::{BTreeSet, HashMap};
 
 #[derive(Default)]
 struct AccountRestoreBundle {
@@ -381,18 +385,7 @@ fn follow_in_bundles(db: &Db, accounts: &mut BTreeMap<String, AccountRestoreBund
             continue;
         }
         let now = crate::moves::paths_now(&rounds);
-        let follow = |rel: &mut String| match now.get(rel.as_str()) {
-            Some(Some(now)) => {
-                *rel = now.to_string();
-                true
-            }
-            Some(None) => false,
-            None => true,
-        };
-        bundle.favorites.retain_mut(follow);
-        for playlist in &mut bundle.playlists {
-            playlist.tracks.retain_mut(|t| follow(&mut t.rel_path));
-        }
+        bundle.move_lists(|rel| now.get(rel).map(|now| now.map(str::to_string)));
         if let Some(sel) = &mut bundle.selection {
             crate::moves::follow_in_selection(sel, &rounds, &catalog);
         }
@@ -403,42 +396,145 @@ fn follow_in_bundles(db: &Db, accounts: &mut BTreeMap<String, AccountRestoreBund
     Ok(())
 }
 
-/// The songs of the backup under the folders of this library: favorites, playlists,
-/// play counts and the rest follow. What is not here keeps its old path.
-fn relocate(
+impl AccountRestoreBundle {
+    /// Favorites and playlists. `now`: the new path; `Some(None)`, it goes away.
+    fn move_lists(&mut self, now: impl Fn(&str) -> Option<Option<String>>) {
+        let follow = |rel: &mut String| match now(rel) {
+            Some(Some(now)) => {
+                *rel = now;
+                true
+            }
+            Some(None) => false,
+            None => true,
+        };
+        self.favorites.retain_mut(follow);
+        for playlist in &mut self.playlists {
+            playlist.tracks.retain_mut(|t| follow(&mut t.rel_path));
+        }
+    }
+
+    /// All but the selection. `lost`: these go away.
+    fn rename(&mut self, tracks: &HashMap<String, String>, lost: &[String]) {
+        let gone: HashSet<&str> = lost.iter().map(String::as_str).collect();
+        self.move_lists(|rel| match tracks.get(rel) {
+            Some(new) => Some(Some(new.clone())),
+            None => gone.contains(rel).then_some(None),
+        });
+        if let Some(ustate) = &mut self.user_state {
+            crate::moves::move_in_state(ustate, &crate::moves::Paths::elsewhere(tracks, lost));
+        }
+    }
+
+    /// Every song the account speaks of.
+    fn paths(&self) -> impl Iterator<Item = &str> {
+        let lists = self.playlists.iter().flat_map(|p| &p.tracks);
+        let selected = self.selection.iter().flat_map(|s| &s.tracks);
+        let states = self.user_state.iter();
+        self.favorites
+            .iter()
+            .chain(lists.map(|t| &t.rel_path))
+            .chain(selected)
+            .map(String::as_str)
+            .chain(states.flat_map(crate::relocate::paths_in_state))
+    }
+}
+
+/// What the accounts of the backup say, by the paths of now. A song that was here
+/// under that path follows what this hub saw move; any other is looked for by what
+/// it is, even where its path is there and is another song. One that is not here
+/// keeps the path it had. Returns how many were found elsewhere.
+fn relink(
     db: &Db,
     songs: &[SongName],
+    before: &Compared,
     accounts: &mut BTreeMap<String, AccountRestoreBundle>,
+    other_folders: bool,
 ) -> Result<u32> {
-    let mut wanted: Vec<&str> = Vec::new();
-    for bundle in accounts.values() {
-        wanted.extend(bundle.favorites.iter().map(String::as_str));
-        let tracks = bundle.playlists.iter().flat_map(|p| &p.tracks);
-        wanted.extend(tracks.map(|t| t.rel_path.as_str()));
-        let selected = bundle.selection.iter().flat_map(|s| &s.tracks);
-        wanted.extend(selected.map(String::as_str));
-        let states = bundle.user_state.iter();
-        wanted.extend(states.flat_map(crate::relocate::paths_in_state));
-    }
-    let relocated = crate::relocate::Relocated::find(db, songs, wanted)?;
-    if relocated.is_empty() {
-        return Ok(0);
-    }
+    // Out of the way meanwhile: the names of here go round without them.
+    const ASIDE: &str = "\u{1}/";
+    let not_ours =
+        |rel: &str| before.is_theirs(rel) && (!before.is_ours(rel) || before.is_another(rel));
+    let mut selected: Vec<Vec<String>> = Vec::new();
     for bundle in accounts.values_mut() {
-        relocated.in_paths(&mut bundle.favorites);
-        for playlist in &mut bundle.playlists {
-            for track in &mut playlist.tracks {
-                relocated.in_path(&mut track.rel_path);
-            }
+        let aside: HashMap<String, String> = bundle
+            .paths()
+            .filter(|rel| not_ours(rel))
+            .map(|rel| (rel.to_string(), format!("{ASIDE}{rel}")))
+            .collect();
+        bundle.rename(&aside, &[]);
+        let tracks = bundle.selection.as_mut().map(|sel| &mut sel.tracks);
+        selected.push(tracks.map_or_else(Vec::new, |tracks| {
+            let (aside, ours) = std::mem::take(tracks)
+                .into_iter()
+                .partition(|rel| not_ours(rel));
+            *tracks = ours;
+            aside
+        }));
+    }
+    follow_in_bundles(db, accounts)?;
+
+    let now = Compared::new(songs, db.song_names()?);
+    let mut wanted: HashSet<&str> = HashSet::new();
+    for (bundle, selected) in accounts.values().zip(&selected) {
+        wanted.extend(selected.iter().map(String::as_str));
+        for rel in bundle.paths() {
+            match rel.strip_prefix(ASIDE) {
+                Some(rel) => wanted.insert(rel),
+                // An old backup does not say what it was: in the folder it comes
+                // from, a path that is not here waits for its file.
+                None if now.is_ours(rel) || !(other_folders || now.is_theirs(rel)) => false,
+                None => wanted.insert(rel),
+            };
         }
-        if let Some(sel) = bundle.selection.as_mut().filter(|sel| !sel.include_all) {
-            relocated.in_selection(sel);
-        }
-        if let Some(ustate) = &mut bundle.user_state {
-            relocated.in_state(ustate);
+        // Whoever chose an album has not said its songs.
+        if let Some(sel) = bundle.selection.as_ref().filter(|sel| !sel.include_all) {
+            let chosen = |song: &&SongName| {
+                let artist = song.rel_path.split('/').next().unwrap_or_default();
+                let folder = crate::places::song_dir(&song.rel_path);
+                sel.albums.iter().any(|a| a == folder) || sel.artists.iter().any(|a| a == artist)
+            };
+            wanted.extend(songs.iter().filter(chosen).map(|s| s.rel_path.as_str()));
         }
     }
-    Ok(relocated.len() as u32)
+    let found = Relocated::find(db, songs, wanted)?;
+    for (bundle, selected) in accounts.values_mut().zip(selected) {
+        let mut tracks: HashMap<String, String> = HashMap::new();
+        let mut lost: Vec<String> = Vec::new();
+        for path in bundle.paths() {
+            let new = match path.strip_prefix(ASIDE) {
+                Some(rel) => match found.get(rel) {
+                    Some(new) => new,
+                    None if now.is_another(rel) => {
+                        lost.push(path.to_string());
+                        continue;
+                    }
+                    None => rel,
+                },
+                None if now.is_ours(path) => continue,
+                None => match found.get(path) {
+                    Some(new) => new,
+                    None => continue,
+                },
+            };
+            tracks.insert(path.to_string(), new.to_string());
+        }
+        bundle.rename(&tracks, &lost);
+        let mut seen = HashSet::new();
+        bundle.favorites.retain(|rel| seen.insert(rel.clone()));
+        if let Some(sel) = bundle.selection.as_mut().filter(|sel| !sel.include_all) {
+            let (here, mut others): (Vec<String>, Vec<String>) = std::mem::take(&mut sel.tracks)
+                .into_iter()
+                .partition(|rel| now.is_ours(rel));
+            others.extend(selected);
+            others.retain(|rel| found.get(rel).is_some() || !now.is_another(rel));
+            sel.tracks = others;
+            found.in_selection(sel);
+            let more = here.into_iter().filter(|rel| !sel.tracks.contains(rel));
+            let more: Vec<String> = more.collect();
+            sel.tracks.extend(more);
+        }
+    }
+    Ok(found.count() as u32)
 }
 
 fn is_image(rel: &str) -> bool {
@@ -461,12 +557,38 @@ struct Unpack {
     /// Only next to music that is here: a phone has a part of the library, and
     /// must not fill up with the covers of the rest.
     only_with_music: bool,
+    /// The songs of the backup and those of here, before the scan.
+    songs: Compared,
+    /// Folders of the backup that are another album here.
+    others: HashSet<String>,
+    /// Details of songs and albums put next to the music, by path.
+    details: BTreeSet<String>,
     written: u32,
     skipped: u32,
 }
 
+/// What a file next to the music is about.
+#[derive(Clone, Copy, PartialEq)]
+enum Details {
+    Songs,
+    Album,
+}
+
+impl Details {
+    fn of(rel: &str) -> Option<Self> {
+        if rel.starts_with(".kord/") {
+            return None;
+        }
+        match rel.rsplit('/').next()? {
+            sidecar::FILE_TRACK | sidecar::FILE_TRACK_WPP => Some(Self::Songs),
+            sidecar::FILE_ALBUM | sidecar::FILE_ALBUM_WPP => Some(Self::Album),
+            _ => None,
+        }
+    }
+}
+
 impl Unpack {
-    fn new(state: &AppState, music_root: &Path, moved: bool) -> Result<Self> {
+    fn new(state: &AppState, music_root: &Path, moved: bool, songs: Compared) -> Result<Self> {
         let probe = music_root.join(format!(".write-test-{}.tmp", uuid::Uuid::new_v4().simple()));
         let writable = match File::create(&probe) {
             Ok(_) => {
@@ -490,6 +612,9 @@ impl Unpack {
             aside,
             moved,
             only_with_music: state.edition.is_lite(),
+            others: songs.folders_of_others(),
+            songs,
+            details: BTreeSet::new(),
             written: 0,
             skipped: 0,
         })
@@ -534,12 +659,93 @@ impl Unpack {
         if let Some(parent) = dest.parent() {
             fs::create_dir_all(parent)?;
         }
-        let mut file = archive.by_name(name)?;
-        let mut out = File::create(&dest)?;
-        std::io::copy(&mut file, &mut out)?;
+        let details = Details::of(rel);
+        let folder = crate::moves::folder_of(rel);
+        if details == Some(Details::Album) && self.others.contains(folder) {
+            self.skipped += 1;
+            return Ok(());
+        }
+        let rows = match details {
+            Some(Details::Songs) => read_zip_string(archive, name)?
+                .and_then(|raw| serde_json::from_str::<Map<String, Value>>(&raw).ok()),
+            _ => None,
+        };
+        match rows {
+            Some(rows) => {
+                let rows = self.rows_for_here(folder, rows, dest.parent());
+                sidecar::write_atomic(&dest, &serde_json::to_vec_pretty(&rows)?)?;
+            }
+            None => {
+                let mut file = archive.by_name(name)?;
+                let mut out = File::create(&dest)?;
+                std::io::copy(&mut file, &mut out)?;
+            }
+        }
+        if details.is_some() {
+            self.details.insert(rel.to_string());
+        }
         match self.aside {
             None => self.written += 1,
             Some(_) => self.skipped += 1,
+        }
+        Ok(())
+    }
+}
+
+impl Unpack {
+    /// The rows of the backup for the songs of a folder, without those of other
+    /// songs than the ones here, and with what is here of songs it does not know.
+    fn rows_for_here(
+        &self,
+        folder: &str,
+        mut rows: Map<String, Value>,
+        dir: Option<&Path>,
+    ) -> Map<String, Value> {
+        let path = |name: &str| self.songs.path_in(folder, name);
+        rows.retain(|name, _| !self.songs.is_another(&path(name)));
+        let there = dir.map(|dir| sidecar::read_object(&sidecar::track_read_path(dir)));
+        if let Some(Value::Object(there)) = there {
+            for (name, row) in there {
+                let rel = path(&name);
+                let not_theirs = !self.songs.is_theirs(&rel) || self.songs.is_another(&rel);
+                if self.songs.knows_theirs() && self.songs.is_ours(&rel) && not_theirs {
+                    rows.entry(name).or_insert(row);
+                }
+            }
+        }
+        rows
+    }
+
+    /// After the scan, which knows the songs that were not in the catalog before: the
+    /// details of another song or album are not left to them. What was unpacked aside
+    /// goes by the names of before, and has been read by those.
+    fn look_again(&mut self, now: &Compared) -> Result<()> {
+        let others = now.folders_of_others();
+        let known = self.songs.our_folders();
+        for rel in &self.details {
+            let file = self.root().join(rel);
+            let folder = crate::moves::folder_of(rel);
+            let drop = |before: bool, another: bool| match self.aside {
+                Some(_) => before || another,
+                None => !before && another,
+            };
+            if Details::of(rel) == Some(Details::Album) {
+                if drop(known.contains(folder), others.contains(folder)) && file.is_file() {
+                    fs::remove_file(&file)?;
+                }
+                continue;
+            }
+            let Value::Object(mut rows) = sidecar::read_object(&file) else {
+                continue;
+            };
+            let had = rows.len();
+            rows.retain(|name, _| {
+                let path = now.path_in(folder, name);
+                !drop(self.songs.is_ours(&path), now.is_another(&path))
+            });
+            if rows.len() < had {
+                sidecar::write_atomic(&file, &serde_json::to_vec_pretty(&rows)?)?;
+            }
         }
         Ok(())
     }
@@ -744,7 +950,8 @@ pub async fn restore_backup(state: &AppState, zip: impl Read + Seek) -> Result<R
     // Only now: the backup's own log has just replaced this hub's.
     own_settings.log(&data_dir);
 
-    let mut unpack = Unpack::new(state, &music_root, moved)?;
+    let before = Compared::new(&songs, state.db.song_names()?);
+    let mut unpack = Unpack::new(state, &music_root, moved, before)?;
     let zip_names = zip_names(&archive);
     // The files of the library, shared first.
     let shared = |name: &str| name.starts_with("libraries/shared/");
@@ -1055,6 +1262,10 @@ pub async fn restore_backup(state: &AppState, zip: impl Read + Seek) -> Result<R
         Err(e) => bail!("scan join error: {e}"),
     };
 
+    if let Err(e) = unpack.look_again(&Compared::new(&songs, state.db.song_names()?)) {
+        warn!(error = %e, "restore: sidecars not looked at after the scan");
+    }
+
     // Legacy v2 stores fetched album/track meta in `.kord/rekord.db` (and sparsely in sidecars).
     // Next scans into its own hub DB — merge those fields after indexing paths.
     crate::moves::follow_in_sidecars(&state.db, &music_root);
@@ -1072,16 +1283,17 @@ pub async fn restore_backup(state: &AppState, zip: impl Read + Seek) -> Result<R
     );
 
     // Files this scan found under another name: what the accounts have follows,
-    // and so does what the backup brings them, before it is looked for in other
-    // folders. After that a name of now could be taken for one of before.
-    follow_in_bundles(&state.db, &mut per_account)?;
+    // and so does what the backup brings them. On a phone the folder has the same
+    // name as on any other.
+    let other_folders = moved || state.edition.is_lite();
+    let relocated_tracks = relink(
+        &state.db,
+        &songs,
+        &unpack.songs,
+        &mut per_account,
+        other_folders,
+    )?;
     crate::moves::follow_moves(&state.db, &data_dir, Some(&music_root));
-    // On a phone the folder has the same name as on any other.
-    let relocated_tracks = if moved || state.edition.is_lite() {
-        relocate(&state.db, &songs, &mut per_account)?
-    } else {
-        0
-    };
 
     let album_folder_to_id: BTreeMap<String, i64> = state
         .db

@@ -129,12 +129,16 @@ one version number covers the hub, the clients and the packages.
 - **A backup of another computer was refused, after leaving its settings behind**, when its
   music folder did not exist on this one. The hub now keeps the folder it has and says which
   one it is; when both are there, the one that has the songs is used. Favourites, playlists,
-  play counts, moods and library selections find their songs in other folders too, by
-  artist, album, title and length; those of songs that are not here wait for them. A music
+  play counts, moods, Plectr records and library selections find their songs in other
+  folders too, by artist, album, title and length, also when a folder got another name
+  after the backup; those of songs that are not here wait for them. Another song that has
+  the same path here (every phone has a `Download/01.mp3`) no longer takes the hearts, the
+  plays and the typed titles of the one in the backup. A music
   folder that cannot be written no longer stops a restore half way, and a restore on a hub
   that already had the library no longer says "0 tracks".
 - **A music folder that can only be read** is now named as the reason when an edit, a cover,
-  lyrics or a deletion cannot be saved, instead of a generic error.
+  lyrics or a deletion cannot be saved, instead of a generic error. And when files in it get
+  other names, a title typed for one is no longer given to the file that has its old name.
 - **Lyrics, genres, dates and labels you emptied came back.** An empty box in the track or
   album editor was taken for "nothing to say": the old value stayed, or the next scan
   brought it back from the file. What you empty now stays empty, also after a scan, a

@@ -25,8 +25,10 @@ type Spot<'a> = (&'a str, &'a str);
 /// What happened to the files of one folder.
 #[derive(Default)]
 pub(super) struct Folder<'a> {
-    /// Files that moved here, and where their rows are.
-    arrived: BTreeMap<&'a str, Spot<'a>>,
+    /// Files that moved here, and where their rows may be: where all that was in
+    /// their folder is now, and in the folder they were in. Two that trade all of
+    /// their files one by one look like two that trade their names.
+    arrived: BTreeMap<&'a str, [Spot<'a>; 2]>,
     /// Names of files that are not here any more.
     left: BTreeSet<&'a str>,
     /// Other folders that files came here from, by the name they had and by
@@ -93,7 +95,7 @@ pub(super) fn follow(
         let ((from, old), (to, new)) = (split(t.old), split(t.new));
         let at = moved.place(from);
         let here = folders.entry(to).or_default();
-        here.arrived.insert(new, (at, old));
+        here.arrived.insert(new, [(at, old), (from, old)]);
         if from != to {
             here.sources.extend([from, at].iter().filter(|s| **s != to));
             here.joined |= at != to;
@@ -114,16 +116,17 @@ pub(super) fn follow(
     // The rows that change folder are read before anything is written.
     let mut wanted: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
     for (to, folder) in &folders {
-        for (from, old) in folder.arrived.values().filter(|(from, _)| from != to) {
+        let spots = folder.arrived.values().flatten();
+        for (from, old) in spots.filter(|(from, _)| from != to) {
             wanted.entry(from).or_default().push(old);
         }
     }
     let mut away: HashMap<Spot<'_>, Value> = HashMap::new();
     for (from, names) in wanted {
-        let mut rows = sidecar::read_object(&sidecar::track_read_path(&root.join(from)));
+        let rows = sidecar::read_object(&sidecar::track_read_path(&root.join(from)));
         let taken = names.iter().filter_map(|&old| {
-            let row = rows.as_object_mut()?.remove(old)?;
-            Some(((from, old), row))
+            let row = rows.get(old)?;
+            Some(((from, old), row.clone()))
         });
         away.extend(taken);
     }
@@ -193,14 +196,14 @@ fn is_away(db: &Db, root: &Path, folders: &BTreeMap<&str, Folder<'_>>) -> Result
     Ok(false)
 }
 
-impl Folder<'_> {
+impl<'a> Folder<'a> {
     /// The rows this folder should have, given those it has.
     fn rows(
         &self,
         at: &str,
         there: &Row,
         known: &HashMap<String, Curated>,
-        away: &HashMap<Spot<'_>, Value>,
+        away: &HashMap<Spot<'a>, Value>,
     ) -> Row {
         let mut rows = there.clone();
         for name in &self.left {
@@ -208,16 +211,23 @@ impl Folder<'_> {
         }
         for (name, track) in known {
             let name = name.as_str();
-            let (row, was) = match self.arrived.get(name) {
-                Some(&(from, old)) if from == at => (there.get(old), old),
-                Some(spot) => (away.get(spot), spot.1),
+            let row_at = |(from, old): Spot<'a>| match from == at {
+                true => there.get(old),
+                false => away.get(&(from, old)),
+            };
+            let row = match self.arrived.get(name) {
+                Some(&[spot, before]) => {
+                    let row = track_row(row_at(spot), spot.1, name, track);
+                    let known = row_at(before).filter(|_| spot != before && row.is_none());
+                    row.or_else(|| known.and_then(|row| track_row(Some(row), spot.1, name, track)))
+                }
                 // A file that came after.
-                None if self.left.contains(name) => (None, name),
+                None if self.left.contains(name) => track_row(None, name, name, track),
                 // One that was here all along.
-                None if self.mixed => (there.get(name), name),
+                None if self.mixed => track_row(there.get(name), name, name, track),
                 None => continue,
             };
-            match track_row(row, was, name, track) {
+            match row {
                 Some(row) => rows.insert(name.to_string(), Value::Object(row)),
                 None => rows.remove(name),
             };

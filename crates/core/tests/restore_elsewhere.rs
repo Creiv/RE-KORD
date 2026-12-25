@@ -403,13 +403,13 @@ async fn between_two_phones_the_songs_are_looked_for_in_the_same_folder_too() {
     assert!(!report.music_root_kept);
 }
 
-/// Nobody did anything with any song: nothing says whose folder that is. A phone has
-/// just been told where its music is; a hub gets back the folder it had.
+/// The backup of a hub that had not looked at its music yet: nothing says whose folder
+/// that is. A phone has just been told where its music is; a hub gets back the folder
+/// it had.
 #[tokio::test]
 async fn with_no_song_to_look_for_a_phone_keeps_its_folder() {
     let old = Hub::new("else-none-named-old");
     old.file("Abba/Gold/SOS.mp3", &mp3("Abba", "Gold", "SOS"));
-    old.state.run_scan_mode(ScanMode::Full).await.unwrap();
     let (zip, _) = build_backup_zip(&old.state).unwrap();
     let (phone, _) = Hub::lite("else-none-named");
     // Still empty: better the folder with music in it.

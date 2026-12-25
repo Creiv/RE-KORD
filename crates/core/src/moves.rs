@@ -722,11 +722,11 @@ impl<'a> Paths<'a> {
         }
     }
 
-    /// Songs of another library, old → new: none of them took a place here.
-    pub(crate) fn elsewhere(tracks: &'a HashMap<String, String>) -> Self {
+    /// Songs of another library, old → new; `lost`: nowhere here.
+    pub(crate) fn elsewhere(tracks: &'a HashMap<String, String>, lost: &'a [String]) -> Self {
         Self {
             tracks: tracks.iter().map(|(a, b)| (&**a, &**b)).collect(),
-            taken: HashSet::new(),
+            taken: lost.iter().map(String::as_str).collect(),
             albums: HashMap::new(),
         }
     }

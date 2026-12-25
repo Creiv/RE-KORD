@@ -187,7 +187,7 @@ pub(super) fn settle(
                     let stale = behind.contains(&*place.to_string_lossy());
                     let of_others = !its_own && owners.contains_key(*place);
                     // One nobody has read yet is not for the catalog to judge.
-                    sure || !(stale || of_others || (!its_own && !known))
+                    sure || (its_own || known) && !stale && !of_others
                 })
                 .find_map(|place| {
                     let row = its_row(files.get(place)?, key, one.was, &one.album, sure)?;

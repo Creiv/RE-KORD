@@ -3,7 +3,7 @@
 
 use crate::db::text::fold_search;
 use crate::db::{Db, SongName};
-use crate::moves::{self, path_affinity, Paths, Place};
+use crate::moves::{self, path_affinity, Place};
 use crate::selection::LibrarySelection;
 use crate::user_state::UserStateV1;
 use anyhow::Result;
@@ -18,6 +18,80 @@ pub fn count_here(db: &Db, names: &[SongName]) -> Result<usize> {
     Ok(paths()
         .filter(|path| here.contains(*path) || moved.contains_key(*path))
         .count())
+}
+
+/// The songs of a backup and the ones of this library, by path. Every phone has a
+/// `Download/01.mp3`: the same path says nothing by itself.
+pub struct Compared {
+    theirs: HashMap<String, SongPlace>,
+    ours: HashMap<String, SongPlace>,
+}
+
+impl Compared {
+    /// `theirs` is empty when the backup is an old one, and does not say.
+    pub fn new(theirs: &[SongName], ours: Vec<SongName>) -> Self {
+        let by_path = |names: &mut dyn Iterator<Item = SongName>| {
+            let places = names.map(|name| (name.rel_path.clone(), SongPlace::of(name)));
+            places.collect::<HashMap<_, _>>()
+        };
+        Self {
+            theirs: by_path(&mut theirs.iter().cloned()),
+            ours: by_path(&mut ours.into_iter()),
+        }
+    }
+
+    /// Older backups do not say what their songs are.
+    pub fn knows_theirs(&self) -> bool {
+        !self.theirs.is_empty()
+    }
+
+    pub fn is_theirs(&self, rel: &str) -> bool {
+        self.theirs.contains_key(rel)
+    }
+
+    pub fn is_ours(&self, rel: &str) -> bool {
+        self.ours.contains_key(rel)
+    }
+
+    /// This path is a song of the backup, and another one here.
+    pub fn is_another(&self, rel: &str) -> bool {
+        let both = self.theirs.get(rel).zip(self.ours.get(rel));
+        both.is_some_and(|(theirs, ours)| theirs.is_another(ours))
+    }
+
+    /// Path of the file `name` in a folder of the backup: loose songs have a level
+    /// more than on disk.
+    pub fn path_in(&self, folder: &str, name: &str) -> String {
+        let loose = format!("{folder}/{}/{name}", crate::layout::LOOSE_ALBUM_FOLDER);
+        if self.theirs.contains_key(&loose) || self.ours.contains_key(&loose) {
+            return loose;
+        }
+        format!("{folder}/{name}")
+            .trim_start_matches('/')
+            .to_string()
+    }
+
+    /// Folders with songs of the backup and of this library under the same names,
+    /// none of them the same song.
+    pub fn folders_of_others(&self) -> HashSet<String> {
+        let mut same: HashMap<&str, bool> = HashMap::new();
+        for (rel, theirs) in &self.theirs {
+            if let Some(ours) = self.ours.get(rel) {
+                let folder = same.entry(crate::places::song_dir(rel)).or_default();
+                *folder |= !theirs.is_another(ours);
+            }
+        }
+        let others = same.into_iter().filter(|(_, same)| !same);
+        others.map(|(folder, _)| folder.to_string()).collect()
+    }
+
+    /// Folders with songs of this library.
+    pub fn our_folders(&self) -> HashSet<&str> {
+        self.ours
+            .keys()
+            .map(|rel| crate::places::song_dir(rel))
+            .collect()
+    }
 }
 
 /// Songs of a library kept in other folders (a backup restored on another
@@ -38,7 +112,7 @@ impl Relocated {
         wanted: impl IntoIterator<Item = &'a str>,
     ) -> Result<Self> {
         let songs: Vec<SongPlace> = db.song_names()?.into_iter().map(SongPlace::of).collect();
-        let here: HashSet<&str> = songs.iter().map(|s| s.rel.as_str()).collect();
+        let here: HashMap<&str, &SongPlace> = songs.iter().map(|s| (s.rel.as_str(), s)).collect();
         let mut by_file: HashMap<&str, Vec<&SongPlace>> = HashMap::new();
         let mut by_title: HashMap<&str, Vec<&SongPlace>> = HashMap::new();
         for song in &songs {
@@ -48,12 +122,28 @@ impl Relocated {
         let names: HashMap<&str, &SongName> =
             names.iter().map(|n| (n.rel_path.as_str(), n)).collect();
         let wanted: HashSet<&str> = wanted.into_iter().collect();
+        // What this hub saw move comes first, whatever was typed meanwhile.
+        let asked: Vec<String> = wanted.iter().map(|old| old.to_string()).collect();
+        let seen = db.tracks_moved_from(&asked)?;
+        let seen: HashMap<&str, &SongPlace> = seen
+            .iter()
+            .filter_map(|(old, new)| Some((old.as_str(), *here.get(new.rel_path.as_str())?)))
+            .collect();
+        const SEEN: PlaceScore = (true, true, true, true, (usize::MAX, usize::MAX));
         let mut claims: HashMap<&str, Vec<(PlaceScore, &str)>> = HashMap::new();
-        for old in wanted.into_iter().filter(|w| !here.contains(w)) {
-            let place = match names.get(old) {
-                Some(name) => SongPlace::of((*name).clone()),
-                None => SongPlace::of_path(old),
+        for old in wanted {
+            let place = match (names.get(old), here.get(old)) {
+                (Some(name), _) => SongPlace::of((*name).clone()),
+                (None, None) => SongPlace::of_path(old),
+                (None, Some(_)) => continue,
             };
+            if here.get(old).is_some_and(|song| !place.is_another(song)) {
+                continue;
+            }
+            if let Some(song) = seen.get(old).filter(|song| !place.is_another(song)) {
+                claims.entry(&song.rel).or_default().push((SEEN, old));
+                continue;
+            }
             let same_file = by_file.get(place.file.as_str());
             let same_title = by_title
                 .get(place.title.as_str())
@@ -82,26 +172,13 @@ impl Relocated {
         })
     }
 
-    pub fn len(&self) -> usize {
+    pub fn count(&self) -> usize {
         self.tracks.len()
     }
 
-    pub fn is_empty(&self) -> bool {
-        self.tracks.is_empty()
-    }
-
-    pub fn in_path(&self, path: &mut String) {
-        if let Some(new) = self.tracks.get(path) {
-            path.clone_from(new);
-        }
-    }
-
-    pub fn in_paths(&self, paths: &mut Vec<String>) {
-        moves::move_in_list(paths, &Paths::elsewhere(&self.tracks));
-    }
-
-    pub fn in_state(&self, state: &mut UserStateV1) {
-        moves::move_in_state(state, &Paths::elsewhere(&self.tracks));
+    /// Where the song that was at `old` is.
+    pub fn get(&self, old: &str) -> Option<&String> {
+        self.tracks.get(old)
     }
 
     pub fn in_selection(&self, sel: &mut LibrarySelection) {
@@ -139,6 +216,9 @@ pub fn paths_in_state(state: &UserStateV1) -> Vec<&str> {
 /// Same song and same album by name, same song, same folder, artist named in the
 /// path, path in common.
 type PlaceScore = (bool, bool, bool, bool, (usize, usize));
+
+/// The same file, measured by another version of the hub.
+const SAME_FILE_MS: i64 = 1000;
 
 /// Another copy of a song can be a little longer or shorter.
 const COPY_SLACK_MS: i64 = 3000;
@@ -241,9 +321,21 @@ impl SongPlace {
             || (self.duration_ms - song.duration_ms).abs() <= COPY_SLACK_MS
     }
 
+    /// Certainly not the same. A title alone does not tell: it may have been typed in
+    /// one of the two libraries, or be the name of the file.
+    fn is_another(&self, song: &SongPlace) -> bool {
+        let known = |place: &SongPlace| !place.artist.is_empty() || !place.singer.is_empty();
+        let strangers = known(self) && known(song) && !self.shares_artist(song);
+        if self.title.is_empty() || song.title.is_empty() || meet(&self.title, &song.title) {
+            return strangers && !self.lasts_as(song);
+        }
+        let apart = (self.duration_ms - song.duration_ms).abs() > SAME_FILE_MS;
+        strangers || (self.duration_ms != 0 && song.duration_ms != 0 && apart)
+    }
+
     /// `None`: another song, or nothing but the file name in common.
     fn score(&self, song: &SongPlace) -> Option<PlaceScore> {
-        if !self.lasts_as(song) {
+        if !self.lasts_as(song) || self.is_another(song) {
             return None;
         }
         let same = self.is_same_song(song);
