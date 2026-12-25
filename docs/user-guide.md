@@ -981,7 +981,7 @@ let apps write on a card. Move the songs to the internal storage to edit them.
 - **WMA, AIFF and raw ALAC** need a converter that phones do not have: the songs are listed,
   marked as not playable, and left out when shuffling. ALAC inside an `.m4a` is only found out when
   it is played for the first time. With the
-  app closed (a *play* from the car) such a song is passed over after about ten seconds.
+  app closed (a *play* from the car) such a song is passed over in about fifteen seconds.
 
 ### Podcasts and radio
 
