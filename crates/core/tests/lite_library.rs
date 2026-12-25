@@ -268,6 +268,52 @@ async fn a_folder_that_went_away_keeps_the_library() {
     assert_eq!((opened(&back), back.removed_tracks), (0, 0), "{back:?}");
 }
 
+/// The page asks when a song does not open: a hub that looks at the folder once a
+/// minute would say that all is well.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn whether_the_folder_is_there_is_said_as_of_now() {
+    let phone = Phone::new("lite-now");
+    let state = &phone.hub.state;
+    state.watcher.set_timing(rekord_core::watcher::Timing {
+        root_check: std::time::Duration::from_secs(600),
+        first_look: std::time::Duration::from_millis(100),
+        quiet: std::time::Duration::from_millis(100),
+        ..Default::default()
+    });
+    phone.scan(ScanMode::Full).await;
+    rekord_core::watcher::start_and_wait(state).await;
+    let missing = || async {
+        let status = phone.call(Method::GET, "/api/v1/library/watch", None).await;
+        status.json()["data"]["rootMissing"] == true
+    };
+    assert!(!missing().await);
+    // The folder above: no event says that the music went with it.
+    let card = phone.hub.base.join("card");
+    std::fs::create_dir(&card).unwrap();
+    std::fs::rename(&phone.hub.root, card.join("Music")).unwrap();
+    std::os::unix::fs::symlink(card.join("Music"), &phone.hub.root).unwrap();
+    assert!(!missing().await);
+    std::fs::rename(&card, phone.hub.base.join("out")).unwrap();
+    assert!(missing().await);
+    // Back with one more song: found at once too.
+    let out = phone.hub.base.join("out");
+    std::fs::write(
+        out.join("Music/new.mp3"),
+        song("Low", "Hey What", "Days", 6),
+    )
+    .unwrap();
+    std::fs::rename(&out, &card).unwrap();
+    assert!(!missing().await);
+    for _ in 0..100 {
+        if state.db.count_tracks().unwrap() == 6 {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    panic!("the new song was not found");
+}
+
 /// Only listening is allowed: everything can be heard and seen, what would write
 /// says why it cannot, and nothing is lost.
 #[cfg(unix)]

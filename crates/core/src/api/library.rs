@@ -780,8 +780,7 @@ pub(super) async fn set_library_layout(
 }
 
 pub(super) async fn get_watch(State(state): State<AppState>) -> impl IntoResponse {
-    let enabled = state.config.lock_or_recover().watch_library;
-    ok(state.watcher.status(enabled))
+    ok(crate::watcher::status(&state).await)
 }
 
 pub(super) async fn set_watch(
