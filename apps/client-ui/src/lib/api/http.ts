@@ -261,7 +261,9 @@ export async function parseJsonBody<T>(res: Response): Promise<T> {
     // A gateway's HTML error page while the hub is down still means "offline".
     throw new ApiError(
       res.ok ? "parse" : "http",
-      t("core.api.notJson", { status: res.status, body: text.slice(0, 120) }),
+      isProxyStatus(res.status)
+        ? t("core.api.unreachableStatus", { status: res.status })
+        : t("core.api.notJson", { status: res.status, body: text.slice(0, 120) }),
       { status: res.status },
     );
   }
