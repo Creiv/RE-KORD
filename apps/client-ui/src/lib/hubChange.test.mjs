@@ -271,6 +271,30 @@ const scenarios = {
     assert.equal(b.count("GET /api/v1/health"), asked);
   },
 
+  "shows of one hub do not stay on the page of the other": async () => {
+    const { a, b } = twoHubs();
+    const show = (name) => ({ sources: [{ id: 1, name, episodes: [] }] });
+    a.extra = (_method, path) => (path === "/api/v1/podcasts" ? show("A show") : undefined);
+    b.extra = (_method, path) => (path === "/api/v1/podcasts" ? show("B show") : undefined);
+    const { session } = await app();
+    const { podcasts } = await import("./podcasts/store.svelte.ts");
+    const names = () => podcasts.sources.map((s) => s.name);
+    void podcasts.load();
+    await tick(500);
+    assert.deepEqual(names(), ["A show"]);
+    // Asked again, answered after the change.
+    a.delay = (path) => (path.includes("/podcasts") ? 9000 : 0);
+    void podcasts.load({ force: true });
+    await Promise.all([session.connectTo(B, "default", ID_B), tick(2000)]);
+    b.delay = () => 300;
+    void podcasts.load();
+    assert.deepEqual(names(), []);
+    await tick(1000);
+    assert.deepEqual(names(), ["B show"]);
+    await tick(10_000);
+    assert.deepEqual(names(), ["B show"]);
+  },
+
   "a hub that does not say who it is (before 6.0) is known by its address": async () => {
     const { b } = twoHubs({ ids: false });
     from55();

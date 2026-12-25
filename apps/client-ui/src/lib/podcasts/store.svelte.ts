@@ -9,6 +9,7 @@
  * - A tracker on the player's own events while an episode plays: no timer.
  */
 import { request } from "../api/http";
+import { hubScope } from "../hubScope";
 import {
   isExternalTrack,
   makeExternalTrack,
@@ -50,8 +51,11 @@ class PodcastStore {
   requestedSource = $state<number | null>(null);
 
   private inflight: Promise<void> | null = null;
+  private inflightHub = "";
   private loadedAt = 0;
   private loadedAccount: string | null = null;
+  /** Hub the sources come from: their ids mean nothing on another one. */
+  private loadedHub = "";
   private stateCache: { raw: unknown; state: PodcastState } | null = null;
   private trackerBound = false;
   /** Live position of the playing episode, committed every SAVE_EVERY_MS. */
@@ -66,8 +70,13 @@ class PodcastStore {
 
   /** Sources and episodes; fetched again only when stale or `force`. */
   load(opts: { force?: boolean } = {}): Promise<void> {
-    if (this.inflight) return this.inflight;
+    const hub = hubScope();
+    if (this.inflight && this.inflightHub === hub) return this.inflight;
     const account = session.boundKey;
+    if (this.loaded && this.loadedHub !== hub) {
+      this.sources = [];
+      this.loaded = false;
+    }
     const fresh =
       this.loaded && account === this.loadedAccount && Date.now() - this.loadedAt < REUSE_MS;
     if (fresh && !opts.force) return Promise.resolve();
@@ -76,20 +85,25 @@ class PodcastStore {
       timeoutMs: LIST_TIMEOUT_MS,
     })
       .then((list) => {
+        if (hub !== hubScope()) return;
         this.sources = Array.isArray(list?.sources) ? list.sources : [];
         this.error = null;
         this.loaded = true;
         this.loadedAt = Date.now();
         this.loadedAccount = account;
+        this.loadedHub = hub;
       })
       .catch((e: unknown) => {
+        if (hub !== hubScope()) return;
         this.error = e instanceof Error ? e.message : String(e);
       })
       .finally(() => {
+        if (this.inflight !== task) return;
         this.loading = false;
         this.inflight = null;
       });
     this.inflight = task;
+    this.inflightHub = hub;
     return task;
   }
 
