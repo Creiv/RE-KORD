@@ -9,6 +9,7 @@ use rekord_core::backup::{build_backup_zip, restore_backup_zip};
 use rekord_core::metadata::{album_info_save, track_info_save, AlbumMetaPatch, TrackMetaPatch};
 use rekord_core::moves::follow_moves;
 use rekord_core::scan::scan_library;
+use rekord_core::selection::{read_library_selection, write_library_selection, LibrarySelection};
 use rekord_core::user_state::{load_user_state, update_user_state};
 use serde_json::{json, Value};
 use std::fs;
@@ -799,4 +800,75 @@ async fn a_new_track_as_long_as_the_deleted_one_is_not_it() {
         }
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// One file of an album is tagged again and put in a folder of its own, and the
+/// folder of the others gets another name, or changes it with another one: the album
+/// is where the others are, and who had chosen it still sees all of them.
+#[tokio::test]
+async fn an_album_renamed_and_one_retagged_file_gone_elsewhere() {
+    for swapped in [false, true] {
+        let hub = Hub::new("edge-split");
+        let rel = |folder: &str, n: usize| format!("{folder}/0{n}.mp3");
+        for n in 1..=4 {
+            let title = format!("Song {n}");
+            put_mp3(
+                &hub.root,
+                &rel("ArtA/One", n),
+                &title,
+                "ArtA",
+                40 + n * 9,
+                0,
+            );
+        }
+        put(&hub.root, "ArtA/Two/01.wav", 2500);
+        scan(&hub).await;
+        let patch = AlbumMetaPatch {
+            title: Some("Typed for One".into()),
+            ..Default::default()
+        };
+        album_info_save(&hub.root, &hub.state.db, "ArtA/One", patch).unwrap();
+        let kid = rekord_core::accounts::create_account(&hub.data, "Kid").unwrap();
+        let kid = kid.created_account_id.unwrap();
+        let chosen = LibrarySelection {
+            include_all: false,
+            albums: vec!["ArtA/One".into()],
+            ..Default::default()
+        };
+        write_library_selection(&hub.data, &kid, &chosen).unwrap();
+
+        fs::remove_file(hub.root.join("ArtA/One/04.mp3")).unwrap();
+        put_mp3(
+            &hub.root,
+            "ArtA/Six/02.mp3",
+            "Song 4",
+            "ArtA",
+            40 + 4 * 9,
+            300,
+        );
+        let mut albums = vec!["ArtA/Six = Six".to_string()];
+        if swapped {
+            swap(&hub.root, "ArtA/One", "ArtA/Two");
+            albums.insert(0, "ArtA/One = One".into());
+            albums.push("ArtA/Two = Typed for One".into());
+        } else {
+            mv(&hub.root, "ArtA/One", "ArtA/Ten");
+            albums.push("ArtA/Ten = Typed for One".into());
+            albums.push("ArtA/Two = Two".into());
+        }
+        scan(&hub).await;
+        let now = hub.state.db.list_albums().unwrap().into_iter();
+        let mut now: Vec<String> = now
+            .map(|a| format!("{} = {}", a.folder_key, a.name))
+            .collect();
+        now.sort();
+        assert_eq!(now, albums);
+        let mut sel = read_library_selection(&hub.data, &kid).unwrap();
+        sel.albums.sort();
+        let home = if swapped { "ArtA/Two" } else { "ArtA/Ten" };
+        assert_eq!(
+            (sel.albums, sel.tracks),
+            (vec!["ArtA/Six".into(), home.into()], vec![])
+        );
+    }
 }

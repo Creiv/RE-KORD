@@ -185,6 +185,8 @@ fn arrive(conn: &Connection, id: i64, mv: &TrackMove<'_>) -> Result<()> {
 struct AlbumMove<'a> {
     id: i64,
     old_key: String,
+    /// `old_key` when the scan began.
+    name: String,
     folder: &'a str,
 }
 
@@ -193,20 +195,26 @@ struct AlbumMove<'a> {
 /// Tracks whose files are `gone` altogether do not hold it back, as long as
 /// they are not most of it, nor do those that came to its folder in this scan.
 /// One whose tracks went into other albums leaves the folder to who is there now.
-/// `earlier`: what was found before in the same scan.
+/// `earlier`: what was found before in the same scan, under the names of before.
 fn move_albums(
     conn: &Connection,
     left: &BTreeMap<i64, HashMap<&str, usize>>,
     moved: &HashSet<i64>,
     scene: &MoveScene<'_>,
-    earlier: &[MovedTrack],
+    earlier: &MovedFiles,
 ) -> Result<Vec<(String, String)>> {
     let gone = &scene.gone;
     // Where those that were found first come from.
     let found_first: HashMap<&str, &str> = earlier
+        .tracks
         .iter()
         .map(|t| (t.new.as_str(), t.from.album.as_str()))
         .collect();
+    // It may have another name since: its tracks come from the one of before.
+    let name_before = |key: &str| {
+        let renamed = earlier.albums.iter().rfind(|(_, new)| new == key);
+        renamed.map_or(key, |(old, _)| old).to_string()
+    };
     let is_newcomer = |rel: &str, album: &str| {
         let from = found_first.get(rel);
         scene.new.contains(rel) || from.is_some_and(|from| *from != album)
@@ -219,6 +227,12 @@ fn move_albums(
         let key: Option<String> = key.query_row(params![id], |r| r.get(0)).optional()?;
         let Some(key) = key else { continue };
         let old_key = own_key(&key).to_string();
+        // One put aside keeps its own: the name went to another.
+        let name = if key == old_key {
+            name_before(&old_key)
+        } else {
+            old_key.clone()
+        };
         let arrived: usize = folders.values().sum();
         let mut lost = 0;
         let mut stay = false;
@@ -230,7 +244,7 @@ fn move_albums(
             let rel = r.get_ref(1)?.as_str()?;
             if gone.contains(rel) {
                 lost += 1;
-            } else if !is_newcomer(rel, &old_key) {
+            } else if !is_newcomer(rel, &name) {
                 stay = true;
             }
         }
@@ -252,6 +266,7 @@ fn move_albums(
                 going.push(AlbumMove {
                     id,
                     old_key,
+                    name,
                     folder,
                 });
             }
@@ -280,7 +295,7 @@ fn move_albums(
             let mut rows = tracks.query(params![there])?;
             while let Some(r) = rows.next()? {
                 let rel = r.get_ref(1)?.as_str()?;
-                let is_ours = found_first.get(rel) == Some(&a.old_key.as_str());
+                let is_ours = found_first.get(rel) == Some(&a.name.as_str());
                 let is_new = scene.new.contains(rel);
                 if !moved.contains(&r.get(0)?) && !gone.contains(rel) && !is_ours && !is_new {
                     blocked.insert(a.id);
@@ -460,7 +475,7 @@ impl Db {
         for (id, mv) in &moving {
             arrive(&tx, *id, mv)?;
         }
-        let albums = move_albums(&tx, &left, &ids, scene, &earlier.tracks)?;
+        let albums = move_albums(&tx, &left, &ids, scene, &earlier)?;
         let count = done.len() as u64;
         let news: Vec<(String, String)> = done
             .iter()
