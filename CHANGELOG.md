@@ -107,13 +107,12 @@ one version number covers the hub, the clients and the packages.
 
 - **Renaming or moving music folders lost what you had done with them.** An album renamed in
   the file manager came back as new: out of favourites and playlists, with no play counts,
-  moods or shuffle exclusions, and at the top of *Recently added*. RE-KORD now recognises
+  moods or shuffle exclusions, and first among the *Updated albums*. RE-KORD now recognises
   the same files under another name or folder, also when a tag editor (Picard, beets)
   rewrote the tags on the way or the album went to another disk, and everything follows
   them: favourites, playlists, counts, moods, exclusions, the queue, Plectr records (also
-  those of a device that was off meanwhile), typed details, the
-  "added" date and the libraries chosen for the other accounts, which never see more than
-  before. Names may also go round (track 1 becomes 2 and 2 becomes 3, two albums that swap
+  those of a device that was off meanwhile), typed details, the "added" date and the
+  libraries chosen for the other accounts, which never see more than before. Names may also go round (track 1 becomes 2 and 2 becomes 3, two albums that swap
   names). When two files cannot be told apart they are treated as new, as before.
 - **Docker: the first start failed over and over on Linux.** Docker creates the missing
   `docker-data` folders as root, and the hub, which is not root, could not write in them. The
@@ -271,6 +270,12 @@ one version number covers the hub, the clients and the packages.
 - **Studio › Listen shows the current state.** The exclude button did not change after a
   tap, and moods edited on another device did not appear on the playing track. Both now
   update at once; when the whole album is excluded the button says so.
+- **The order of the favourites was lost** after restoring a backup or importing from
+  RE-KORD 4: the last ones you added come first again. The library settings of a backup
+  (automatic updates, how the tags in the files are used) now apply at once, not from the
+  next start of the hub.
+- **Linux server installed with `install.sh`**: updating it went back to the default folders
+  when you had chosen others, and overwrote a service file changed by hand. Both now stay.
 - **Large backups can be downloaded and restored** from the client and the admin panel, also
   when they take longer than ten minutes, and an upload that is too large says so. A file
   that cannot be read is left out instead of making the backup fail. If the page is closed
@@ -289,6 +294,11 @@ one version number covers the hub, the clients and the packages.
   that cannot work, and the size of the database counts all of it.
 - **The hub stops at once even with pages open**, instead of waiting 10 seconds, and leaving
   an artist's releases in Studio stops the track counts still to do.
+- **Stopping the hub with no page open** could leave the remote-access tunnel or a download
+  running: everything is now closed, the database included.
+- **After going back to an older version of the hub** the browser kept the newer page. It now
+  loads the right one, and a page left open while the hub is updated offers to reload as
+  soon as the hub is back (from this version on).
 - **RE-KORD Server for Windows**: yt-dlp, ffmpeg and cloudflared no longer open console
   windows.
 - **Docker and variables**: an empty `REKORD_MUSIC_ROOT` no longer stops the hub from
