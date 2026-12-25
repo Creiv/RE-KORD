@@ -487,6 +487,12 @@ class PlayerController {
   private prefetchedRelPath: string | null = null;
   /** Cancels in-flight dual-deck loads when the user skips again. */
   private loadGen = 0;
+  /**
+   * The active deck while load `gen` prepares the other one: what it plays is on
+   * its way out, also when it is the very track asked for (played again, or
+   * twice in the queue).
+   */
+  private outgoing: { deck: HTMLAudioElement; gen: number } | null = null;
   private listeners = new Set<Listener>();
   /** Progress-only listeners (timeupdate) — must not drive full app re-renders. */
   private progressListeners = new Set<Listener>();
@@ -829,7 +835,7 @@ class PlayerController {
       });
     }
     on("error", () => {
-      if (this.remote) return;
+      if (this.remote || this.isOutgoing(audio)) return;
       const src = audio.getAttribute("src");
       if (!src) return;
       const cur = this.current;
@@ -3295,6 +3301,12 @@ class PlayerController {
       await this.reloadCurrentAt(this.resumePoint(), true);
       return;
     }
+    if (a.getAttribute("src") && !this.holdsCurrent(a)) {
+      // The deck still has the previous track: this one is loading, paused, or
+      // would not load.
+      await this.reloadCurrentAt(this.resumePoint(), true);
+      return;
+    }
     if (isLiveTrack(this.current) && (a.ended || Date.now() - this.stoppedAt > LIVE_PAUSE_MAX_MS)) {
       // Its buffer is minutes old and the hub has let go of it: back to what is on air.
       await this.reloadCurrentAt(0, true);
@@ -3379,20 +3391,23 @@ class PlayerController {
       this.finalizeCrossfade();
       return;
     }
+    const last = this.index >= this.queue.length - 1;
+    // Nowhere to go: the last track, maybe still loading, is left alone.
+    if (last && this.repeat !== "all") return;
     this.cancelPendingLoad();
     this.abortCrossfade();
-    if (this.index < this.queue.length - 1) this.index += 1;
-    else if (this.repeat === "all") this.index = 0;
-    else return;
+    this.index = last ? 0 : this.index + 1;
     await this.loadCurrent(true);
   }
 
   async prev() {
     if (!this.queue.length) return;
     const wasFading = this.crossfadeBusy;
+    const a = this.activeAudio();
+    // Still loading: it has not started, whatever the previous track plays.
+    const position = this.remote ? this.currentTime : this.holdsCurrent(a) ? a.currentTime : 0;
     this.cancelPendingLoad();
     this.abortCrossfade();
-    const position = this.remote ? this.currentTime : this.activeAudio().currentTime;
     if (!wasFading && position > 3) {
       this.seek(0);
       return;
@@ -3609,7 +3624,11 @@ class PlayerController {
   /** `audio` is loaded with the current track (not the previous one, not empty). */
   private holdsCurrent(audio: HTMLAudioElement): boolean {
     const cur = this.current;
-    return !!cur && this.holds(audio, cur.rel_path);
+    return !!cur && !this.isOutgoing(audio) && this.holds(audio, cur.rel_path);
+  }
+
+  private isOutgoing(audio: HTMLAudioElement): boolean {
+    return this.outgoing?.deck === audio && this.outgoing.gen === this.loadGen;
   }
 
   /** The queued track `audio` is loaded with, if any. */
@@ -3786,6 +3805,8 @@ class PlayerController {
     this.snapSolo(inIx);
     if (nextTr) {
       this.index = nextIdx;
+      // Repeat may have been set while it was coming in.
+      inEl.loop = this.loopsCurrent();
       this.duration = this.deckDuration(inEl, nextTr);
       this.currentTime = inEl.currentTime;
       this.playing = !inEl.paused;
@@ -4008,6 +4029,7 @@ class PlayerController {
     const inEl = inIx === 0 ? this.deck0 : this.deck1;
     const path = track.rel_path;
 
+    this.outgoing = { deck: outEl, gen };
     this.heldEndedFlag = false;
     this.playRetry = false;
     this.stoppedAt = Date.now();
@@ -4073,6 +4095,7 @@ class PlayerController {
         this.prefetchedRelPath = null;
         inEl.removeAttribute("src");
         void inEl.load();
+        this.outgoing = null;
         outEl.loop = this.loopsCurrent();
         this.setSrc(outEl, path);
         if (autoplayNow()) {
@@ -4114,6 +4137,7 @@ class PlayerController {
 
     this.snapSolo(inIx);
     this.active = inIx;
+    this.outgoing = null;
 
     const length = this.deckDuration(inEl, track);
     if (length > 0) this.duration = length;
@@ -4213,7 +4237,15 @@ class PlayerController {
       void (this.remote ? this.loadCurrent(true) : this.reconnectLive());
       return;
     }
-    if (this.repeat === "one" && !live) return;
+    if (this.repeat === "one" && !live) {
+      // The deck loops by itself, unless its end came before it was told to.
+      const a = this.activeAudio();
+      if (!this.remote && a.ended && this.playing) {
+        a.loop = this.loopsCurrent();
+        void a.play().catch((e: unknown) => this.onAutoplayFailed(e));
+      }
+      return;
+    }
     if (this.index < this.queue.length - 1 || (this.repeat === "all" && !(live && this.queue.length === 1))) {
       await this.next();
     } else {
