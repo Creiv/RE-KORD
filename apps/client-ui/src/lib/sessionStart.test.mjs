@@ -28,12 +28,12 @@ const POSITION = "rekord.next.sessionPosition.default";
 const paths = (list) => list.map((t) => t.rel_path);
 
 /** What the previous run of the app left on this device: song 2 at 12 s. */
-function lastSession({ account = "default", at = NOW - 60_000 } = {}) {
+function lastSession({ account = "default", at = NOW - 60_000, time = 12 } = {}) {
   storage.setItem("rekord.next.sessionAccountId", account);
   // Titles as they were then: the hub may have better ones now.
   const tracks = [1, 2, 3].map((n) => ({ ...song(n), title: `Kept ${n}` }));
   writeJson(`rekord.next.sessionQueue.${account}`, { version: 1, tracks, currentIndex: 1, updatedAt: at });
-  writeJson(`rekord.next.sessionPosition.${account}`, { relPath: rel(2), time: 12, updatedAt: at });
+  writeJson(`rekord.next.sessionPosition.${account}`, { relPath: rel(2), time, updatedAt: at });
   // Agreed with the hub then: plays made since are told apart from it.
   writeJson(`rekord.next.userStateSync.${account}`, { revision: 1, fields: {} });
 }
@@ -269,8 +269,45 @@ const scenarios = {
     await tick(6000);
     assert.equal(player.current.title, "Song 3");
     assert.equal(sounding()?.currentTime, 25);
-    assert.deepEqual(hub.state().playCounts, { [rel(2)]: 1 });
+    // Song 3 passed its half too, a moment ago: the shell had not counted it yet.
+    assert.deepEqual(hub.state().playCounts, { [rel(2)]: 1, [rel(3)]: 1 });
     assert.equal(hub.state().settings.queueCursor.relPath, rel(3));
+  },
+
+  "reopened past the half of a track: its play was counted when it got there": async () => {
+    const hub = new FakeHub(location.origin, { accounts: { default: library(6) } });
+    hub.write("default", { playCounts: { [rel(2)]: 1 } });
+    lastSession({ time: 30 });
+    const { session, player } = await app();
+    session.restoreOnDevice();
+    void session.bootstrap();
+    await tick(6000);
+    assert.equal(player.currentTime, 30);
+    void player.toggle();
+    await tick(500);
+    sounding().currentTime = 34;
+    await tick(3000);
+    assert.deepEqual(hub.state().playCounts, { [rel(2)]: 1 });
+    // From the start again: another listen.
+    player.seek(1);
+    await tick(300);
+    sounding().currentTime = 21;
+    await tick(3000);
+    assert.deepEqual(hub.state().playCounts, { [rel(2)]: 2 });
+  },
+
+  "the shell went on with a track counted here, then with one it counted itself": async () => {
+    const hub = new FakeHub(location.origin, { accounts: { default: library(6) } });
+    hub.write("default", { playCounts: { [rel(2)]: 1 } });
+    lastSession({ time: 30 });
+    const { session, player } = await app();
+    session.restoreOnDevice();
+    const detail = { path: rel(3), time: 25, playing: true, played: [rel(2), rel(3)] };
+    dispatchEvent(new CustomEvent("rekord:standby", { detail }));
+    void session.bootstrap();
+    await tick(6000);
+    assert.equal(player.current.title, "Song 3");
+    assert.deepEqual(hub.state().playCounts, { [rel(2)]: 1, [rel(3)]: 1 });
   },
 
   "another tab changes account before this one has started": async () => {

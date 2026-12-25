@@ -136,7 +136,7 @@ export class FakeAudio extends EventTarget {
     super();
     FakeAudio.all.push(this);
     this.paused = true;
-    this.currentTime = 0;
+    this._at = 0;
     this.duration = NaN;
     this.ended = false;
     this.error = null;
@@ -156,6 +156,12 @@ export class FakeAudio extends EventTarget {
     FakeAudio.requested.push(decodeURIComponent(v));
   }
   get currentSrc() { return this.src; }
+  get currentTime() { return this._at; }
+  /** A seek reports the new position also while paused, as in browsers. */
+  set currentTime(v) {
+    this._at = v;
+    if (this.readyState > 0) queueMicrotask(() => this.fire("timeupdate"));
+  }
   getAttribute(k) { return k === "src" ? this._src : null; }
   setAttribute(k, v) { if (k === "src") this.src = v; }
   removeAttribute(k) { if (k === "src") this._src = null; }
@@ -177,7 +183,7 @@ export class FakeAudio extends EventTarget {
     this.paused = true;
     this.ended = false;
     this.error = null;
-    this.currentTime = 0;
+    this._at = 0;
     this.readyState = 0;
     this.duration = NaN;
     this.wantsPlay = false;

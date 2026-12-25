@@ -1366,11 +1366,7 @@ class PlayerController {
     const track = this.queue[at]!;
     this.index = at;
     this.duration = this.knownDuration(track);
-    this.resetHalfListen(track);
-    // Past half already: counted when it got there, unless this page was gone.
-    // Never twice.
-    const length = state.duration || this.duration;
-    this.halfListenCounted = length > 0 && state.currentTime >= length * 0.5;
+    this.resumeHalfListen(track, state.currentTime, state.duration || this.duration);
     this.updateMediaSession(track);
     this.reportRemoteState(state);
     this.emit();
@@ -1669,10 +1665,12 @@ class PlayerController {
     forgetNativeQueue();
     // The shell may still name files by the path they had before a move.
     d = { ...d, path: d.path && (this.lastMoves.get(d.path) ?? d.path) };
-    for (const played of d.played ?? []) {
-      const path = this.lastMoves.get(played) ?? played;
+    const played = new Set((d.played ?? []).map((p) => this.lastMoves.get(p) ?? p));
+    // The track left here past its half was counted here: the shell went on with it.
+    const counted = this.halfListenCounted ? this.halfListenPath : null;
+    for (const path of played) {
       const track = this.queue.find((t) => t.rel_path === path);
-      if (track) this.bumpPlayCount(track);
+      if (track && path !== counted) this.bumpPlayCount(track);
     }
     // The same track may be queued twice: the nearest one from here on.
     const ahead = this.queue.findIndex((t, i) => i >= this.index && t.rel_path === d.path);
@@ -1690,6 +1688,9 @@ class PlayerController {
     const time = d.time ?? 0;
     this.startAtNext = time >= 1 && d.path ? { relPath: d.path, time } : null;
     void this.loadCurrent(!!d.playing);
+    if (d.path && (played.has(d.path) || counted === d.path)) {
+      this.resumeHalfListen(this.current!, time, this.duration);
+    }
     this.syncNativeQueue();
   }
 
@@ -1918,6 +1919,7 @@ class PlayerController {
           // Show it at once; the element seeks when metadata arrives.
           this.currentTime = at;
         }
+        this.resumeHalfListen(track, at, this.knownDuration(track));
         if (!this.provisional) this.setSrc(audio, track.rel_path);
         this.updateMediaSession(track);
       }
@@ -2687,6 +2689,12 @@ class PlayerController {
     this.halfListenCounted = false;
   }
 
+  /** Found again past its half: it was counted when it got there, never twice. */
+  private resumeHalfListen(track: Track, time: number, length: number) {
+    this.halfListenPath = track.rel_path;
+    this.halfListenCounted = length > 0 && time >= length * 0.5;
+  }
+
   /** Legacy PlayerContext: increment at ≥50% duration; re-arm if seeked <10%. */
   private maybeCountHalfListen() {
     const track = this.current;
@@ -3169,7 +3177,9 @@ class PlayerController {
       // Asked for a moment ago and still loading from the old address.
       const at = this.resumePoint();
       this.startAtNext = at > 0 ? { relPath: this.current!.rel_path, time: at } : null;
+      const counted = this.halfListenCounted;
       void this.loadCurrent(this.wantsPlay());
+      this.halfListenCounted = counted;
     }
   }
 
