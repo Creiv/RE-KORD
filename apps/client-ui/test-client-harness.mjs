@@ -80,6 +80,8 @@ Object.assign(globalThis, {
   removeEventListener: winEvents.removeEventListener.bind(winEvents),
   dispatchEvent: winEvents.dispatchEvent.bind(winEvents),
   matchMedia: () => ({ matches: false, addEventListener() {}, removeEventListener() {} }),
+  requestAnimationFrame: (fn) => setTimeout(() => fn(Date.now()), 16),
+  cancelAnimationFrame: (id) => clearTimeout(id),
   localStorage: storage,
   sessionStorage: new FakeStorage(),
   location: new URL("http://127.0.0.1:7422/"),

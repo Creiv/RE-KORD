@@ -1301,11 +1301,12 @@ class PlayerController {
    * Route playback to a remote output (`null` → back to local audio).
    *
    * Installing it pauses the decks and hands over the current track at the
-   * current position (playing if it was playing). Removing it resumes the
-   * decks at the last position the remote reported, playing if the remote was.
-   * All other player APIs keep working unchanged.
+   * current position (playing if it was playing); `handOver: false` leaves the
+   * remote alone (see `adoptRemoteTrack`). Removing it resumes the decks at the
+   * last position the remote reported, playing if the remote was. All other
+   * player APIs keep working unchanged.
    */
-  setRemoteOutput(output: RemoteOutput | null): void {
+  setRemoteOutput(output: RemoteOutput | null, opts: { handOver?: boolean } = {}): void {
     if (output === this.remote) return;
     if (output) {
       const wasPlaying = this.playing;
@@ -1320,7 +1321,7 @@ class PlayerController {
       this.currentTime = pos;
       this.emit();
       const cur = this.current;
-      if (cur) output.loadTrack(cur, pos, wasPlaying);
+      if (cur && opts.handOver !== false) output.loadTrack(cur, pos, wasPlaying);
       return;
     }
     const pos = this.currentTime;
@@ -1329,6 +1330,32 @@ class PlayerController {
     this.playing = false;
     this.syncMediaPlaybackState();
     void this.resumeLocalAt(pos, resume);
+  }
+
+  /**
+   * The remote already plays a track of this queue (the app was reopened while
+   * casting): follow it from there. False when the queue does not have it.
+   */
+  adoptRemoteTrack(
+    relPath: string,
+    state: { playing: boolean; currentTime: number; duration?: number },
+  ): boolean {
+    if (!this.remote) return false;
+    const ahead = this.queue.findIndex((t, i) => i >= this.index && t.rel_path === relPath);
+    const at = ahead >= 0 ? ahead : this.queue.findIndex((t) => t.rel_path === relPath);
+    if (at < 0) return false;
+    const track = this.queue[at]!;
+    this.index = at;
+    this.duration = this.knownDuration(track);
+    this.resetHalfListen(track);
+    // Past half already: counted when it got there, unless this page was gone.
+    // Never twice.
+    const length = state.duration || this.duration;
+    this.halfListenCounted = length > 0 && state.currentTime >= length * 0.5;
+    this.updateMediaSession(track);
+    this.reportRemoteState(state);
+    this.emit();
+    return true;
   }
 
   /** Back from remote: make sure the active deck holds the current track, seek, play. */
