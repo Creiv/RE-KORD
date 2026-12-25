@@ -249,6 +249,62 @@ async fn whoever_holds_the_phone_looks_after_it() {
     }
 }
 
+/// A phone has no yt-dlp. A page without a feed is refused for what it is, and the
+/// channels of a computer's backup wait out of sight for the day it goes back there.
+#[tokio::test]
+async fn what_only_yt_dlp_can_read_is_not_offered() {
+    use rekord_core::podcasts::net::{NetPolicy, Validators};
+    use rekord_core::podcasts::store::{self, NewSource};
+    use rekord_core::podcasts::SourceKind;
+    let site = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let page = format!("http://{}/show", site.local_addr().unwrap());
+    let html = || async { axum::response::Html("<html><title>A show</title></html>") };
+    let app = axum::Router::new().route("/show", axum::routing::get(html));
+    tokio::spawn(async move { axum::serve(site, app).await.unwrap() });
+    let (hub, key) = Hub::lite("lite-podcasts");
+    hub.state.podcasts.set_policy_for_tests(NetPolicy {
+        extra_allowed: vec!["127.0.0.1".parse().unwrap()],
+        ..Default::default()
+    });
+    let ask = |method: Method, path: &str| req(method, path).header(HEADER, &key);
+    let on = ask(Method::PUT, "/api/v1/podcasts/admin/settings").json(json!({ "enabled": true }));
+    assert_eq!(hub.send(on.build()).await.status, StatusCode::OK);
+
+    let add = ask(Method::POST, "/api/v1/podcasts/admin/sources").json(json!({ "url": page }));
+    let refused = hub.send(add.build()).await;
+    assert_eq!(refused.status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(refused.json()["error"], "podcast_unsupported_url");
+
+    for (name, kind) in [("Channel", SourceKind::Ytdlp), ("Radio", SourceKind::Live)] {
+        let source = NewSource {
+            url: &format!("{page}?{name}"),
+            name,
+            name_custom: true,
+            kind,
+            feed_url: &page,
+            episode_count: 3,
+            artwork_url: None,
+            episodes: &[],
+            validators: &Validators::default(),
+            fetched_at: None,
+        };
+        store::insert(&hub.state.db, &source).unwrap();
+    }
+    let names = |list: Value| -> Vec<String> {
+        let sources = list["data"]["sources"].as_array().unwrap().iter();
+        sources
+            .map(|s| s["name"].as_str().unwrap().into())
+            .collect()
+    };
+    let heard = hub.send(ask(Method::GET, "/api/v1/podcasts").build()).await;
+    assert_eq!(names(heard.json()), ["Radio"]);
+    let set_up = ask(Method::GET, "/api/v1/podcasts/admin").build();
+    let set_up = hub.send(set_up).await.json();
+    assert_eq!(set_up["data"]["ytdlpEnabled"], false);
+    assert_eq!(names(set_up), ["Channel", "Radio"]);
+    assert_eq!(store::export(&hub.state.db).unwrap().len(), 2);
+}
+
 /// The backup of a protected hub, restored on the phone: the page must go on, and
 /// the backup made here later must not bring that key to a third machine.
 #[tokio::test]

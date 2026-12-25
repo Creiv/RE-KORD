@@ -71,6 +71,7 @@
   "lite.podcasts.urlLabel": "Indirizzo del podcast (feed RSS) o della radio",
   "lite.podcasts.urlHint": "Lo trovi sul sito del podcast, alla voce «RSS» o «Feed».",
   "lite.podcasts.youtube": "I canali YouTube non si possono ascoltare da qui: serve l’indirizzo RSS del podcast.",
+  "lite.podcasts.notHere": "Non si può ascoltare da qui: serve l’indirizzo RSS.",
   "lite.podcasts.remove": "Togli «{{name}}»",
   "lite.podcasts.removeTitle": "Togliere «{{name}}»?",
   "lite.podcasts.removeBody": "Sparisce dai podcast di RE-KORD. Puoi aggiungerlo di nuovo quando vuoi.",

@@ -409,6 +409,7 @@ pub fn prepare_hub_state(
     config.set_music_root_if_present(music_root)?;
     if opts.edition.is_lite() {
         config.leave_computer_settings_alone();
+        config.without_ytdlp = true;
     }
     config.settle_music_root()?;
     let registry = modules::load_registry(&config.modules_manifest)?;

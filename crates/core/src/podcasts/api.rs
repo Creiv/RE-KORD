@@ -140,8 +140,12 @@ async fn list_sources(State(state): State<AppState>, Query(q): Query<RefreshQuer
         Err(e) => return error_response(&e),
     };
     let ttl = state.config.lock_or_recover().podcasts.cache_ttl_minutes;
+    // What a computer listened to through yt-dlp came with its backup, and goes back
+    // with the phone's: in between there is nothing to hear.
+    let heard_here = |s: &&Source| !(state.edition.is_lite() && s.kind == SourceKind::Ytdlp);
+    let sources = sources.iter().filter(heard_here);
     ok(json!({
-        "sources": sources.iter().map(|s| source_view(s, false)).collect::<Vec<_>>(),
+        "sources": sources.map(|s| source_view(s, false)).collect::<Vec<_>>(),
         "cacheTtlMinutes": ttl,
     }))
 }
@@ -221,7 +225,10 @@ fn redact_url(raw: &str) -> String {
 }
 
 fn admin_payload(state: &AppState) -> Result<Value, PodcastError> {
-    let settings = state.config.lock_or_recover().podcasts;
+    let (settings, ytdlp_enabled) = {
+        let cfg = state.config.lock_or_recover();
+        (cfg.podcasts, cfg.ytdlp_enabled())
+    };
     let sources = store::list(&state.db)?;
     Ok(json!({
         "enabled": settings.enabled,
@@ -233,7 +240,7 @@ fn admin_payload(state: &AppState) -> Result<Value, PodcastError> {
             "minTtlMinutes": PodcastSettings::MIN_TTL_MINUTES,
             "maxTtlMinutes": PodcastSettings::MAX_TTL_MINUTES,
         },
-        "ytdlpEnabled": crate::ytdlp::ytdlp_enabled(),
+        "ytdlpEnabled": ytdlp_enabled,
         "sources": sources.iter().map(|s| source_view(s, true)).collect::<Vec<_>>(),
     }))
 }

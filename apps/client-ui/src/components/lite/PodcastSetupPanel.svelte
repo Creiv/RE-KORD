@@ -92,7 +92,10 @@
         {#each setup.sources as source (source.id)}
           <li>
             <span class="sources__ic"><UiIcon name="podcast" /></span>
-            <span class="sources__name">{source.name}</span>
+            <span class="sources__name">
+              {source.name}
+              {#if source.kind === "ytdlp"}<small>{t("lite.podcasts.notHere")}</small>{/if}
+            </span>
             <IconButton
               label={t("lite.podcasts.remove", { name: source.name })}
               disabled={busy}
@@ -181,6 +184,13 @@
     overflow-wrap: anywhere;
     font-size: var(--rk-fs-base);
     font-weight: 650;
+  }
+
+  .sources__name small {
+    display: block;
+    color: var(--rk-muted);
+    font-size: var(--rk-fs-xs);
+    font-weight: 400;
   }
 
   .add {

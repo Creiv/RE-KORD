@@ -188,6 +188,9 @@ pub struct AppConfig {
     pub discogs_token_from_env: bool,
     #[serde(skip)]
     pub ytdlp_path: Option<PathBuf>,
+    /// There is no yt-dlp where this hub runs, and no way to have one: RE-KORD LITE.
+    #[serde(skip)]
+    pub without_ytdlp: bool,
     /// Filesystem watcher on the music root (persisted).
     #[serde(default = "default_watch_library")]
     pub watch_library: bool,
@@ -233,6 +236,7 @@ impl AppConfig {
             discogs_token: None,
             discogs_token_from_env: false,
             ytdlp_path: None,
+            without_ytdlp: false,
             watch_library: true,
             allow_remote_admin: false,
             podcasts: PodcastSettings::default(),
@@ -677,7 +681,7 @@ impl AppConfig {
     }
 
     pub fn ytdlp_enabled(&self) -> bool {
-        !matches!(std::env::var("ENABLE_YTDLP"), Ok(v) if v.trim() == "0")
+        !self.without_ytdlp && crate::ytdlp::ytdlp_enabled()
     }
 
     pub fn config_snapshot(&self) -> serde_json::Value {

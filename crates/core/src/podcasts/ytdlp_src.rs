@@ -20,7 +20,7 @@ async fn run(
     args: Vec<String>,
     timeout: Duration,
 ) -> Result<Vec<u8>, PodcastError> {
-    if !crate::ytdlp::ytdlp_enabled() {
+    if !cfg.ytdlp_enabled() {
         return Err(PodcastError::YtdlpDisabled);
     }
     let program = ytdlp_program(cfg).await;

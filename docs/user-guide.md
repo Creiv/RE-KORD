@@ -986,7 +986,8 @@ let apps write on a card. Move the songs to the internal storage to edit them.
 
 Off at first. **Settings › Library › Podcasts & news › "Show podcasts, radio and news"** adds
 them to the menu; add each one with the address of its RSS feed, or of the radio station. They
-play from the Internet and use data away from Wi-Fi. YouTube channels need a hub on a computer.
+play from the Internet and use data away from Wi-Fi. YouTube channels need a hub on a computer:
+those of a restored backup are listed there with a note, and are kept for when it goes back.
 
 ### Moving to or from a computer
 
