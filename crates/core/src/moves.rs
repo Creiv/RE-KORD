@@ -620,16 +620,21 @@ impl Place {
     }
 
     fn is_same_song(&self, song: &Place) -> bool {
-        !self.title.is_empty()
-            && self.title == song.title
-            && meet(&self.artist, &song.artist)
-            && (self.duration_ms == 0
-                || song.duration_ms == 0
-                || (self.duration_ms - song.duration_ms).abs() <= COPY_SLACK_MS)
+        !self.title.is_empty() && self.title == song.title && meet(&self.artist, &song.artist)
+    }
+
+    /// As far as is known.
+    fn lasts_as(&self, song: &Place) -> bool {
+        self.duration_ms == 0
+            || song.duration_ms == 0
+            || (self.duration_ms - song.duration_ms).abs() <= COPY_SLACK_MS
     }
 
     /// `None`: another song, or nothing but the file name in common.
     fn score(&self, song: &Place) -> Option<PlaceScore> {
+        if !self.lasts_as(song) {
+            return None;
+        }
         let same = self.is_same_song(song);
         let folder = meet(&self.folder, &song.folder);
         let artist = meet(&self.artist, &song.artist)
@@ -871,6 +876,10 @@ mod tests {
         );
         assert!(score("Abba", "Death on Two Legs", 223_000).is_none());
         assert!(score("Queen", "Lazing", 223_000).is_none());
+        // A title typed on one of the two: the file says it, if it lasts as long.
+        let copy = |ms| old.score(&place("Queen/audio_0231.mp3", "Queen", "Death", ms));
+        assert!(copy(223_000).is_some());
+        assert!(copy(120_000).is_none(), "another song");
     }
 
     #[test]
