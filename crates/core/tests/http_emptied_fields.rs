@@ -495,6 +495,26 @@ async fn blank_words_in_the_whole_form_of_an_old_client_remove_nothing() {
     assert!(track(&hub, SONG).await["lyrics"].is_null());
 }
 
+/// 5.x listed the words as typed whenever another field was: the copy it left
+/// does not come back over the ones the file has got since.
+#[tokio::test]
+async fn an_old_copy_of_the_words_does_not_replace_the_files() {
+    let hub = hub("emptied-old-copy").await;
+    save(&hub, SONG, json!({ "title": "Typed", "genre": "Polka" })).await;
+    let old = json!({ "01 - one.mp3": {
+        "title": "Typed", "genre": "Polka", "lyrics": "older words", "source": "manual",
+        "userEdited": ["title", "genre", "lyrics"],
+    }});
+    hub.file("Art/Alb/kord-trackinfo.json", old.to_string().as_bytes());
+    scan(&hub).await;
+    let t = track(&hub, SONG).await;
+    assert_eq!(t["title"], "Typed");
+    assert_eq!(t["lyrics"], "words in the file");
+    // A new catalog has only the folder to go by.
+    let other = newcomer(&hub, "emptied-old-copy-new").await;
+    assert_eq!(track(&other, SONG).await["lyrics"], "older words");
+}
+
 /// Legacy sidecars and the legacy database still have the old values.
 #[tokio::test]
 async fn a_legacy_library_does_not_bring_it_back() {
