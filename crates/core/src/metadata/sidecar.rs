@@ -3,6 +3,7 @@
 //! per file so metadata fetches, manual saves and curiosità saves never
 //! interleave their read-modify-write cycles (legacy `withMetaMutation`).
 
+use crate::db::field;
 use anyhow::{Context, Result};
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -220,6 +221,41 @@ pub fn move_album_file(from: &Path, to: &Path) -> Result<()> {
 }
 
 /// `field` is named in `userEdited` (a list, or an object `{field: true}`).
+/// Keys of the rows and the [`field`] bits of their values.
+pub const FIELDS: [(&str, i64); 9] = [
+    ("title", field::TITLE),
+    ("releaseDate", field::RELEASE_DATE),
+    ("genre", field::GENRE),
+    ("trackNumber", field::TRACK_NUMBER),
+    ("discNumber", field::DISC_NUMBER),
+    ("lyrics", field::LYRICS),
+    ("label", field::LABEL),
+    ("country", field::COUNTRY),
+    ("musicbrainzReleaseId", field::MUSICBRAINZ),
+];
+
+/// The file's tags took the place of what a person had typed or emptied, as
+/// they asked (`fields`, bits of [`field`]): out of the sidecar too, or the
+/// next scan would bring it back.
+pub fn forget_track_fields(file: &Path, fields: i64) -> Result<()> {
+    let (Some(dir), Some(name)) = (file.parent(), file.file_name().and_then(|n| n.to_str())) else {
+        return Ok(());
+    };
+    if !track_read_path(dir).is_file() {
+        return Ok(());
+    }
+    mutate_tracks(dir, |rows| {
+        let Some(row) = rows.get_mut(name).and_then(Value::as_object_mut) else {
+            return Ok((false, ()));
+        };
+        for (key, _) in FIELDS.iter().filter(|(_, bit)| fields & bit != 0) {
+            unmark_user_edited(row, key);
+            row.remove(*key);
+        }
+        Ok((true, ()))
+    })
+}
+
 fn listed_as_edited(row: &Value, field: &str) -> bool {
     match row.get("userEdited") {
         Some(Value::Array(a)) => a.iter().any(|v| v.as_str() == Some(field)),

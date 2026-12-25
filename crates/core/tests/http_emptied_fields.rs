@@ -584,3 +584,47 @@ async fn a_move_onto_a_track_with_emptied_words_leaves_them_empty() {
     assert_eq!(list.as_array().unwrap().len(), 1, "{list}");
     assert!(track(&hub, b).await["lyrics"].is_null());
 }
+
+async fn tags_read(hub: &Hub) {
+    for _ in 0..200 {
+        let s = get(hub, "/api/v1/library/embedded").await;
+        if s["running"] == false && s["pendingTracks"] == 0 {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    panic!("the tags are still being read");
+}
+
+/// "Re-read and replace Studio values too": what the tags have takes the place
+/// of what was typed or emptied, not just until the next scan.
+#[tokio::test]
+async fn the_tags_asked_to_replace_everything_do_so_for_good() {
+    let hub = emptied("emptied-reread").await;
+    save(&hub, SONG, json!({ "title": "Typed" })).await;
+    let two = "Art/Alb/02 - two.mp3";
+    save(&hub, two, json!({ "genre": "Typed genre" })).await;
+    let settings = json!({ "priority": "embedded" });
+    let put = req(Method::PUT, "/api/v1/library/embedded").json(settings);
+    assert_eq!(hub.send(put.build()).await.status, StatusCode::OK);
+    tags_read(&hub).await;
+    assert_emptied(&hub, SONG, "priority to the tags").await;
+    assert_eq!(track(&hub, SONG).await["title"], "Typed");
+
+    let uri = "/api/v1/library/embedded/reread";
+    post(&hub, uri, json!({ "overrideStudio": true })).await;
+    tags_read(&hub).await;
+    let check = |t: Value, when: &str| {
+        assert_eq!(t["title"], "Tagged One", "{when}");
+        assert_eq!(t["genre"], "Zydeco", "{when}");
+        assert_eq!(t["lyrics"], "words in the file", "{when}");
+        assert_eq!(t["track_number"], 7, "{when}");
+    };
+    check(track(&hub, SONG).await, "read");
+    scan(&hub).await;
+    check(track(&hub, SONG).await, "scan");
+    hub.state.run_scan_mode(ScanMode::Full).await.unwrap();
+    check(track(&hub, SONG).await, "full scan");
+    let genre = track(&hub, two).await["genre"].clone();
+    assert_eq!(genre, "Typed genre", "the file has none");
+}

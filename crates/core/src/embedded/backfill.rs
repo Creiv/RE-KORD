@@ -356,6 +356,13 @@ pub fn tag_batch(db: &Db, opts: &EmbeddedOptions, policy: MergePolicy) -> Result
                 .map(|(k, loose)| (*id, k, loose))
         })
         .collect();
+    let typed_of = |t: &crate::db::PendingTrack| -> Result<i64> {
+        Ok(match policy.override_user {
+            true => db.track_user_fields(t.id)?,
+            false => 0,
+        })
+    };
+    let typed: Vec<i64> = batch.iter().map(typed_of).collect::<Result<_>>()?;
     db.write_batch(|w| {
         for (t, meta) in batch.iter().zip(&reads) {
             // A scan may have rewritten (or removed) the track since it was
@@ -395,6 +402,15 @@ pub fn tag_batch(db: &Db, opts: &EmbeddedOptions, policy: MergePolicy) -> Result
         }
         Ok(())
     })?;
+    for (t, before) in batch.iter().zip(typed).filter(|(_, typed)| *typed != 0) {
+        let replaced = before & !typed_of(t)?;
+        if replaced == 0 {
+            continue;
+        }
+        if let Err(e) = crate::metadata::sidecar::forget_track_fields(&t.file_path, replaced) {
+            warn!(error = %e, track = %t.rel_path, "typed values stay in the sidecar");
+        }
+    }
     Ok(batch.len())
 }
 

@@ -88,6 +88,19 @@ impl Db {
         Ok(rows.flatten().collect())
     }
 
+    /// Fields of a track that a person typed or emptied.
+    pub fn track_user_fields(&self, id: i64) -> Result<i64> {
+        let conn = self.read();
+        let mask = conn
+            .query_row(
+                "SELECT user_fields FROM tracks WHERE id = ?1",
+                params![id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        Ok(mask.unwrap_or(0))
+    }
+
     /// The next `limit` albums to look at for an embedded picture, each with
     /// its first `files` tracks.
     pub fn embedded_pending_cover_albums(
