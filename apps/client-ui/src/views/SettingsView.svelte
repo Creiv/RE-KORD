@@ -7,16 +7,17 @@
   import NetworkPanel from "../components/settings/NetworkPanel.svelte";
   import SystemPanel from "../components/settings/SystemPanel.svelte";
   import { SettingsAccounts } from "../components/settings/settingsAccounts.svelte";
+  import { edition } from "../lib/edition";
   import { t } from "../lib/i18n.svelte";
   import { tick } from "svelte";
   import { session, type SettingsSection } from "../lib/session.svelte";
 
   // Stable section ids (Italian) — labels are translated.
   const settingsTabs = $derived([
-    { id: "Account", label: t("settings.tab.account") },
+    ...(edition.accounts ? [{ id: "Account", label: t("settings.tab.account") }] : []),
     { id: "Interfaccia", label: t("settings.tab.ui") },
     { id: "Libreria", label: t("settings.tab.library") },
-    { id: "Rete", label: t("settings.tab.network") },
+    ...(edition.remoteHub ? [{ id: "Rete", label: t("settings.tab.network") }] : []),
     { id: "Sistema", label: t("settings.tab.system") },
   ]);
 

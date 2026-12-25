@@ -10,6 +10,7 @@
   import ShowPage from "../components/podcasts/ShowPage.svelte";
   import UiIcon from "../components/icons/UiIcon.svelte";
   import { apiUrl } from "../lib/config";
+  import { edition } from "../lib/edition";
   import { t } from "../lib/i18n.svelte";
   import { resolveTab, visibleSources } from "../lib/podcastModel";
   import { podcasts } from "../lib/podcasts/store.svelte";
@@ -72,9 +73,15 @@
       <EmptyState title={t("podcasts.emptyTitle")} body={t("podcasts.emptyBody")}>
         {#snippet icon()}<UiIcon name="podcast" />{/snippet}
         {#snippet action()}
-          <a class="text-btn" href={session.hubPanelUrl} target="_blank" rel="noopener noreferrer">
-            {t("podcasts.openAdmin")}
-          </a>
+          {#if edition.podcastSetup}
+            <button type="button" class="text-btn" onclick={() => session.openSettings({ section: "Libreria" })}>
+              {t("podcasts.openAdmin")}
+            </button>
+          {:else}
+            <a class="text-btn" href={session.hubPanelUrl} target="_blank" rel="noopener noreferrer">
+              {t("podcasts.openAdmin")}
+            </a>
+          {/if}
         {/snippet}
       </EmptyState>
     </section>

@@ -6,6 +6,7 @@
   import { getServerBaseUrl } from "../../lib/config";
   import { confirmDialog } from "../../lib/confirm.svelte";
   import { connectGate } from "../../lib/connect.svelte";
+  import { edition } from "../../lib/edition";
   import { hubActivityMsg, hubKind } from "../../lib/hubText";
   import { fmtDate, t, tp } from "../../lib/i18n.svelte";
   import {
@@ -14,6 +15,7 @@
     readKordAccountState,
     type KordAccountCandidate,
   } from "../../lib/legacyImport";
+  import { phoneStorage } from "../../lib/lite/storage.svelte";
   import { nativeRecentLog } from "../../lib/nativeMedia";
   import { session } from "../../lib/session.svelte";
   import { jsRuntimeLabel, jsRuntimeMissing, pickJsRuntime } from "../../lib/studio/jsRuntime";
@@ -35,7 +37,7 @@
   let ytdlpBusy = $state(false);
   let ytdlpMsg = $state("");
   let ytdlpErr = $state("");
-  const ytdlp = $derived(diag?.binaries?.ytdlp ?? null);
+  const ytdlp = $derived(edition.downloads ? (diag?.binaries?.ytdlp ?? null) : null);
   const jsRuntime = $derived(pickJsRuntime(diag?.binaries?.jsRuntime));
 
   async function updateYtdlp() {
@@ -141,6 +143,7 @@
   });
 
   $effect(() => {
+    if (!edition.accounts) return;
     const query = JSON.parse(activityQueryKey) as ActivityQuery;
     untrack(() => void loadActivity(query));
   });
@@ -335,13 +338,19 @@
       if (data.music_root_kept)
         j.restoreOk += ` ${t("settings.restoreOkFolder", { folder: data.music_root ?? "" })}`;
       if (data.skipped_files) j.restoreOk += ` ${t("settings.restoreOkSkipped")}`;
-      if (data.access_key === "restored") {
+      if (data.access_key === "restored" && edition.remoteHub) {
         // The hub was open, the backup's was not: from now on it wants that key.
         // Accepting it reads the hub again.
         connectGate.requireKey(getServerBaseUrl(), "required", "accessKey.noticeRestored");
         return;
       }
-      await session.refreshAll();
+      if (edition.musicFolder) {
+        // Its people, and its music folder if there is one like that on this phone.
+        await Promise.all([ctx.load(), phoneStorage.loadFolder()]);
+        void session.musicFolderChanged();
+      } else {
+        await session.refreshAll();
+      }
       window.setTimeout(() => (j.restoreOk = ""), 8000);
     } catch (e) {
       j.restoreErr = e instanceof Error ? e.message : String(e);
@@ -399,110 +408,117 @@
   {#if jobs.restoreOk}
     <p class="hint import-status">{jobs.restoreOk}</p>
   {/if}
-  <input
-    bind:this={kordDirInput}
-    class="sr-only"
-    type="file"
-    multiple
-    onchange={(e) => void onKordFolderPicked(e)}
-  />
-  <button
-    type="button"
-    class="rk-link rk-link--quiet legacy-import-link"
-    disabled={jobs.importBusy || jobs.backupBusy || jobs.restoreBusy}
-    onclick={() => {
-      if (!kordDirInput) return;
-      kordDirInput.setAttribute("webkitdirectory", "");
-      kordDirInput.setAttribute("directory", "");
-      kordDirInput.click();
-    }}
-  >
-    {t("settings.legacyImport")}
-  </button>
-  {#if kordCandidates.length > 1}
-    {@const target =
-      ctx.accounts?.accounts.find((a) => a.id === session.activeAccountId)?.name ?? ""}
-    <fieldset class="kord-choice">
-      <legend>{t("core.import.chooseAccount", { account: target })}</legend>
-      {#each kordCandidates as c (c.id)}
-        <label class="kord-choice__row">
-          <input type="radio" name="kord-account" value={c.id} bind:group={kordChoice} />
-          <span class="kord-choice__name">{c.name}</span>
-          {#if c.isDefault}
-            <span class="kord-choice__badge">{t("settings.accountDefaultBadge")}</span>
-          {/if}
-          <span class="kord-choice__size">{Math.max(1, Math.round(c.size / 1024))} KB</span>
-        </label>
-      {/each}
-      <ActionRow>
-        <Button
-          disabled={!kordChoice}
-          onclick={() => {
-            const c = kordCandidates.find((x) => x.id === kordChoice);
-            if (c) void importKordAccount(c);
-          }}>{t("core.import.chooseConfirm")}</Button
-        >
-        <Button variant="ghost" onclick={() => (kordCandidates = [])}>
-          {t("core.import.chooseCancel")}
-        </Button>
-      </ActionRow>
-    </fieldset>
+  {#if !edition.accounts && (ctx.accounts?.accounts.length ?? 0) > 1}
+    {#await import("../lite/PeopleChooser.svelte") then chooser}
+      <chooser.default people={ctx.accounts?.accounts ?? []} />
+    {/await}
   {/if}
-  {#if jobs.importBusy || jobs.importPhase}
-    <p class="hint import-status" aria-live="polite">
-      {jobs.importBusy
-        ? t("settings.importRunning", { phase: jobs.importPhase })
-        : jobs.importPhase}
-      {#if jobs.importSource}
-        <span class="import-source"> · {jobs.importSource}</span>
-      {/if}
-    </p>
-  {/if}
-  {#if jobs.importError}
-    <p class="import-error" role="alert">{jobs.importError}</p>
-  {/if}
-  {#if jobs.importReport}
-    {@const r = jobs.importReport}
-    <ul class="import-report">
-      <li>
-        {t("ui.settings.importFavorites", {
-          ok: r.favoritesOk,
-          skip: tp("ui.settings.importSkipped", r.favoritesSkip),
-        })}
-      </li>
-      <li>
-        {t("ui.settings.importPlaylists", {
-          ok: r.playlistOk,
-          tracks: r.playlistTracksOk,
-          skip: tp("ui.settings.importSkipped", r.playlistTracksSkip),
-        })}
-      </li>
-      <li>
-        {t("ui.settings.importCounts", {
-          plays: r.playCounts,
-          recent: r.recent,
-          moods: r.moods,
-        })}
-      </li>
-      {#if r.plectrBests}
-        <li>{tp("core.import.plectrBests", r.plectrBests)}</li>
-      {/if}
-      <li>
-        {t("ui.settings.importExclusions", {
-          tracks: tp("library.tracksCount", r.excludedTracks),
-          albums: tp("library.albumsCount", r.excludedAlbums),
-          theme: r.theme,
-        })}
-      </li>
-      {#if r.warnings.length}
-        <li class="import-report__warn">
-          {t("ui.settings.importWarnings", {
-            n: r.warnings.length,
-            list: r.warnings.slice(0, 3).join(" · ") + (r.warnings.length > 3 ? "…" : ""),
+  {#if edition.legacyImport}
+    <input
+      bind:this={kordDirInput}
+      class="sr-only"
+      type="file"
+      multiple
+      onchange={(e) => void onKordFolderPicked(e)}
+    />
+    <button
+      type="button"
+      class="rk-link rk-link--quiet legacy-import-link"
+      disabled={jobs.importBusy || jobs.backupBusy || jobs.restoreBusy}
+      onclick={() => {
+        if (!kordDirInput) return;
+        kordDirInput.setAttribute("webkitdirectory", "");
+        kordDirInput.setAttribute("directory", "");
+        kordDirInput.click();
+      }}
+    >
+      {t("settings.legacyImport")}
+    </button>
+    {#if kordCandidates.length > 1}
+      {@const target =
+        ctx.accounts?.accounts.find((a) => a.id === session.activeAccountId)?.name ?? ""}
+      <fieldset class="kord-choice">
+        <legend>{t("core.import.chooseAccount", { account: target })}</legend>
+        {#each kordCandidates as c (c.id)}
+          <label class="kord-choice__row">
+            <input type="radio" name="kord-account" value={c.id} bind:group={kordChoice} />
+            <span class="kord-choice__name">{c.name}</span>
+            {#if c.isDefault}
+              <span class="kord-choice__badge">{t("settings.accountDefaultBadge")}</span>
+            {/if}
+            <span class="kord-choice__size">{Math.max(1, Math.round(c.size / 1024))} KB</span>
+          </label>
+        {/each}
+        <ActionRow>
+          <Button
+            disabled={!kordChoice}
+            onclick={() => {
+              const c = kordCandidates.find((x) => x.id === kordChoice);
+              if (c) void importKordAccount(c);
+            }}>{t("core.import.chooseConfirm")}</Button
+          >
+          <Button variant="ghost" onclick={() => (kordCandidates = [])}>
+            {t("core.import.chooseCancel")}
+          </Button>
+        </ActionRow>
+      </fieldset>
+    {/if}
+    {#if jobs.importBusy || jobs.importPhase}
+      <p class="hint import-status" aria-live="polite">
+        {jobs.importBusy
+          ? t("settings.importRunning", { phase: jobs.importPhase })
+          : jobs.importPhase}
+        {#if jobs.importSource}
+          <span class="import-source"> · {jobs.importSource}</span>
+        {/if}
+      </p>
+    {/if}
+    {#if jobs.importError}
+      <p class="import-error" role="alert">{jobs.importError}</p>
+    {/if}
+    {#if jobs.importReport}
+      {@const r = jobs.importReport}
+      <ul class="import-report">
+        <li>
+          {t("ui.settings.importFavorites", {
+            ok: r.favoritesOk,
+            skip: tp("ui.settings.importSkipped", r.favoritesSkip),
           })}
         </li>
-      {/if}
-    </ul>
+        <li>
+          {t("ui.settings.importPlaylists", {
+            ok: r.playlistOk,
+            tracks: r.playlistTracksOk,
+            skip: tp("ui.settings.importSkipped", r.playlistTracksSkip),
+          })}
+        </li>
+        <li>
+          {t("ui.settings.importCounts", {
+            plays: r.playCounts,
+            recent: r.recent,
+            moods: r.moods,
+          })}
+        </li>
+        {#if r.plectrBests}
+          <li>{tp("core.import.plectrBests", r.plectrBests)}</li>
+        {/if}
+        <li>
+          {t("ui.settings.importExclusions", {
+            tracks: tp("library.tracksCount", r.excludedTracks),
+            albums: tp("library.albumsCount", r.excludedAlbums),
+            theme: r.theme,
+          })}
+        </li>
+        {#if r.warnings.length}
+          <li class="import-report__warn">
+            {t("ui.settings.importWarnings", {
+              n: r.warnings.length,
+              list: r.warnings.slice(0, 3).join(" · ") + (r.warnings.length > 3 ? "…" : ""),
+            })}
+          </li>
+        {/if}
+      </ul>
+    {/if}
   {/if}
 </Panel>
 {#snippet activityActions()}
@@ -514,71 +530,73 @@
     {activityBusy ? t("settings.activityLogReloading") : t("settings.activityLogReload")}
   </Button>
 {/snippet}
-<Panel
-  title={t("settings.panel.activity")}
-  class="settings-activity-section"
-  actions={activityActions}
->
-  {#if ctx.isDefaultSessionAccount}
-    <div class="activity-log-filters" role="group" aria-label={t("settings.panel.activity")}>
-      <label class="activity-log-filter">
-        <span class="activity-log-filter__label">{t("settings.activityLogDay")}</span>
-        <TextInput
-          type="date"
-          bind:value={activityDay}
-          aria-label={t("settings.activityLogDay")}
-        />
-      </label>
-      <label class="activity-log-filter activity-log-filter--source">
-        <span class="activity-log-filter__label">{t("settings.activityLogSource")}</span>
-        <Select
-          options={activitySourceOptions}
-          bind:value={activitySource}
-          aria-label={t("settings.activityLogSource")}
-        />
-      </label>
-    </div>
-  {/if}
-  <p class="hint activity-log-window-hint">
-    {ctx.isDefaultSessionAccount
-      ? t("settings.activityLogWindowDay")
-      : t("settings.activityLogWindow24h")}
-  </p>
-  {#if activityErr}
-    <p class="hint warn">{activityErr}</p>
-  {:else if activityLoaded && activityEntries.length === 0}
-    <p class="hint">{t("settings.activityLogEmpty")}</p>
-  {/if}
-  {#if activityEntries.length > 0}
-    <div class="activity-log-scroll" role="region" aria-label={t("settings.panel.activity")}>
-      <table class="activity-log-table">
-        <thead>
-          <tr>
-            <th scope="col">{t("settings.activityLogColTime")}</th>
-            <th scope="col">{t("settings.activityLogColAccount")}</th>
-            <th scope="col">{t("settings.activityLogColKind")}</th>
-            <th scope="col">{t("settings.activityLogColDetail")}</th>
-          </tr>
-        </thead>
-        <tbody>
-          {#each activityEntries as e, i (`${e.ts}-${e.kind}-${i}`)}
-            {@const msg = hubActivityMsg(e)}
+{#if edition.accounts}
+  <Panel
+    title={t("settings.panel.activity")}
+    class="settings-activity-section"
+    actions={activityActions}
+  >
+    {#if ctx.isDefaultSessionAccount}
+      <div class="activity-log-filters" role="group" aria-label={t("settings.panel.activity")}>
+        <label class="activity-log-filter">
+          <span class="activity-log-filter__label">{t("settings.activityLogDay")}</span>
+          <TextInput
+            type="date"
+            bind:value={activityDay}
+            aria-label={t("settings.activityLogDay")}
+          />
+        </label>
+        <label class="activity-log-filter activity-log-filter--source">
+          <span class="activity-log-filter__label">{t("settings.activityLogSource")}</span>
+          <Select
+            options={activitySourceOptions}
+            bind:value={activitySource}
+            aria-label={t("settings.activityLogSource")}
+          />
+        </label>
+      </div>
+    {/if}
+    <p class="hint activity-log-window-hint">
+      {ctx.isDefaultSessionAccount
+        ? t("settings.activityLogWindowDay")
+        : t("settings.activityLogWindow24h")}
+    </p>
+    {#if activityErr}
+      <p class="hint warn">{activityErr}</p>
+    {:else if activityLoaded && activityEntries.length === 0}
+      <p class="hint">{t("settings.activityLogEmpty")}</p>
+    {/if}
+    {#if activityEntries.length > 0}
+      <div class="activity-log-scroll" role="region" aria-label={t("settings.panel.activity")}>
+        <table class="activity-log-table">
+          <thead>
             <tr>
-              <td class="activity-log-td-time">{formatActivityTs(e.ts)}</td>
-              <td class="activity-log-td-account" title={e.accountId || undefined}>
-                {activityAccountLabel(e)}
-              </td>
-              <td class="activity-log-td-kind">
-                <span class="activity-log-kind {activityKindClass(e.kind)}">{hubKind(e.kind)}</span>
-              </td>
-              <td class="activity-log-td-msg" title={msg}>{msg || "—"}</td>
+              <th scope="col">{t("settings.activityLogColTime")}</th>
+              <th scope="col">{t("settings.activityLogColAccount")}</th>
+              <th scope="col">{t("settings.activityLogColKind")}</th>
+              <th scope="col">{t("settings.activityLogColDetail")}</th>
             </tr>
-          {/each}
-        </tbody>
-      </table>
-    </div>
-  {/if}
-</Panel>
+          </thead>
+          <tbody>
+            {#each activityEntries as e, i (`${e.ts}-${e.kind}-${i}`)}
+              {@const msg = hubActivityMsg(e)}
+              <tr>
+                <td class="activity-log-td-time">{formatActivityTs(e.ts)}</td>
+                <td class="activity-log-td-account" title={e.accountId || undefined}>
+                  {activityAccountLabel(e)}
+                </td>
+                <td class="activity-log-td-kind">
+                  <span class="activity-log-kind {activityKindClass(e.kind)}">{hubKind(e.kind)}</span>
+                </td>
+                <td class="activity-log-td-msg" title={msg}>{msg || "—"}</td>
+              </tr>
+            {/each}
+          </tbody>
+        </table>
+      </div>
+    {/if}
+  </Panel>
+{/if}
 <Panel title={t("settings.panel.diagnostics")}>
   <p class="hint">
     {t("settings.diagHint", {
@@ -587,7 +605,7 @@
       albums: diag?.db.albumCount ?? session.stats?.album_count ?? "—",
     })}
   </p>
-  {#if diag}
+  {#if diag && edition.downloads}
     <p class="hint">
       {t("ui.settings.diagRuntime", {
         uptime: diag.uptimeSecs,
@@ -630,14 +648,16 @@
     {/if}
   {/if}
   <ActionRow>
-    <Button
-      variant="ghost"
-      onclick={() =>
-        void (async () => {
-          await session.refreshAll();
-          await loadDiag();
-        })()}>{t("core.settings.checkConnection")}</Button
-    >
+    {#if edition.remoteHub}
+      <Button
+        variant="ghost"
+        onclick={() =>
+          void (async () => {
+            await session.refreshAll();
+            await loadDiag();
+          })()}>{t("core.settings.checkConnection")}</Button
+      >
+    {/if}
     <Button
       variant="ghost"
       onclick={() => {
