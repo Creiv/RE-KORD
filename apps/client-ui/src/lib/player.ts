@@ -94,6 +94,14 @@ const SLEEP_FADE_MS = 30_000;
  */
 const LEVEL_TICK_MS = platformCaps.webkitGtk ? 250 : 50;
 const VOLUME_STEP = platformCaps.webkitGtk ? 0.05 : 0.02;
+/** Longest a track may take to load before it is asked for again. */
+const LOAD_TIMEOUT_MS = 8000;
+/**
+ * An episode comes from its own host, or needs a yt-dlp run on the hub first:
+ * a second request would only start over. Shorter than the stall watch's
+ * patience with a busy player (`busyCapMs`).
+ */
+const EXTERNAL_LOAD_TIMEOUT_MS = 20_000;
 /** Longest a context resume may hold a play (WebKitGTK can leave it pending). */
 const GRAPH_RESUME_TIMEOUT_MS = 1500;
 /** Grace beyond the fade before the watchdog settles a stuck crossfade. */
@@ -691,8 +699,7 @@ class PlayerController {
       // the new one buffers on the other deck. Its position is not the new
       // track's (a podcast's 5:11 would be saved and synced for a 3:27 song,
       // or recorded as an episode's resume point).
-      const cur = this.current;
-      if (!cur || audio.getAttribute("src") !== mediaUrl(cur.rel_path)) return;
+      if (!this.holdsCurrent(audio)) return;
       // A reload waiting for its metadata reports 0 until the restore seek: the
       // timeline (and the notification) keep the position it will resume at.
       if (this.restorePosition && this.restorePosition.relPath === this.current?.rel_path) return;
@@ -724,7 +731,7 @@ class PlayerController {
         this.emitProgress();
         return;
       }
-      if (ix !== this.active) return;
+      if (ix !== this.active || !this.holdsCurrent(audio)) return;
       this.duration = this.deckDuration(audio);
       this.syncMediaPosition(true);
       this.emitProgress();
@@ -779,7 +786,9 @@ class PlayerController {
         if (ix === this.crossfadeOutIx) this.finalizeCrossfade();
         return;
       }
-      if (ix !== this.active) return;
+      // The previous track ending while the one asked for still loads is no
+      // reason to skip that one.
+      if (ix !== this.active || !this.holdsCurrent(audio)) return;
       void this.onEnded();
     });
     on("playing", () => {
@@ -1506,7 +1515,7 @@ class PlayerController {
     if (this.remote) return this.currentTime;
     if (this.outage || this.mediaErrorBusy || this.restorePosition || this.crossfadeBusy) return null;
     const a = this.activeAudio();
-    if (a.getAttribute("src") !== mediaUrl(relPath) || a.error != null) return null;
+    if (!this.holdsCurrent(a) || a.error != null) return null;
     if (a.readyState < 1) return null;
     return Number.isFinite(this.currentTime) ? Math.max(0, this.currentTime) : null;
   }
@@ -1514,7 +1523,7 @@ class PlayerController {
   /** Seek the restored track to where the last session stopped (once). */
   private applyRestorePosition(audio: HTMLAudioElement) {
     const pos = this.restorePosition;
-    if (!pos) return;
+    if (!pos || !this.holdsCurrent(audio)) return;
     this.restorePosition = null;
     if (this.current?.rel_path !== pos.relPath) return;
     const d = this.deckDuration(audio, this.current);
@@ -3238,6 +3247,13 @@ class PlayerController {
     const target = this.pendingSeek;
     this.pendingSeek = null;
     if (target == null) return;
+    this.currentTime = target;
+    const cur = this.current;
+    if (cur && !this.holdsCurrent(this.activeAudio())) {
+      // Still loading, with the previous track sounding: it starts from here.
+      this.restorePosition = { relPath: cur.rel_path, time: target };
+      return;
+    }
     // A user seek beats a queued restore of the previous session's position.
     this.restorePosition = null;
     try {
@@ -3245,7 +3261,6 @@ class PlayerController {
     } catch {
       /* not seekable yet */
     }
-    this.currentTime = target;
     this.syncMediaPosition(true);
     this.persistPosition();
   }
@@ -3379,6 +3394,12 @@ class PlayerController {
   /** The hub's scanned duration of `track`, in seconds (0 when unknown). */
   private knownDuration(track: Track | null | undefined): number {
     return track && track.duration_ms > 0 ? track.duration_ms / 1000 : 0;
+  }
+
+  /** `audio` is loaded with the current track (not the previous one, not empty). */
+  private holdsCurrent(audio: HTMLAudioElement): boolean {
+    const cur = this.current;
+    return !!cur && audio.getAttribute("src") === mediaUrl(cur.rel_path);
   }
 
   /** The queued track `audio` is loaded with, if any. */
@@ -3802,7 +3823,11 @@ class PlayerController {
       inEl.load();
     }
 
-    this.currentTime = 0;
+    // Kept until the deck really is there: whatever loads the track in the end
+    // (a reconnect, the last resort below) resumes an episode where it was left.
+    const startAt = this.takeStartAt(path);
+    this.restorePosition = startAt > 0 ? { relPath: path, time: startAt } : null;
+    this.currentTime = startAt;
     this.duration =
       track.duration_ms > 0 ? track.duration_ms / 1000 : this.duration;
     this.emit();
@@ -3814,16 +3839,31 @@ class PlayerController {
 
     if (!alreadyBuffered) {
       // Known duration: the seek bar is already right, metadata is enough.
-      const ready = await this.waitForAudioReady(inEl, 8000, this.knownDuration(track) > 0);
+      const metadataEnough = this.knownDuration(track) > 0;
+      let ready = await this.waitForAudioReady(inEl, LOAD_TIMEOUT_MS, metadataEnough);
       if (gen !== this.loadGen) return;
+      if (!ready && inEl.error == null && isExternalTrack(track)) {
+        // Go on waiting, but not with the previous track still playing.
+        outEl.removeAttribute("src");
+        void outEl.load();
+        ready = await this.waitForAudioReady(
+          inEl,
+          EXTERNAL_LOAD_TIMEOUT_MS - LOAD_TIMEOUT_MS,
+          metadataEnough,
+        );
+        if (gen !== this.loadGen) return;
+      }
       if (!ready && inEl.error != null) {
         // The file would not load (missing, unreadable, hub gone).
         this.prefetchedRelPath = null;
-        await this.onTrackFailed(track, autoplay, 0, inEl.error.code);
+        await this.onTrackFailed(track, autoplay, this.resumePoint(), inEl.error.code);
         return;
       }
       if (!ready) {
         // Last resort: load on the active deck (may gap) so playback isn't stuck.
+        this.prefetchedRelPath = null;
+        inEl.removeAttribute("src");
+        void inEl.load();
         outEl.loop = this.loopsCurrent();
         outEl.src = url;
         if (autoplayNow()) {
@@ -3847,12 +3887,13 @@ class PlayerController {
     if (gen !== this.loadGen) return;
 
     inEl.loop = this.loopsCurrent();
-    // Resume point of an episode, else the top. Only seek a deck that is
-    // elsewhere: a needless seek restarts the request.
-    const startAt = this.takeStartAt(path);
-    if (inEl.currentTime !== startAt) {
+    // Resume point of an episode (or a seek meanwhile), else the top. Only seek
+    // a deck that is elsewhere: a needless seek restarts the request.
+    const from = this.restorePosition?.time ?? 0;
+    this.restorePosition = null;
+    if (inEl.currentTime !== from) {
       try {
-        inEl.currentTime = startAt;
+        inEl.currentTime = from;
       } catch {
         /* ignore */
       }
