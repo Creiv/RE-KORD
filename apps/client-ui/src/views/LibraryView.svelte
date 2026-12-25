@@ -658,7 +658,10 @@
     eyebrow={t("page.library.artistEyebrow")}
     title={session.selectedArtist.name}
     back={{
-      label: t("page.library.backToArtists"),
+      label:
+        session.libraryBack === "search"
+          ? t("library.backToSearch")
+          : t("page.library.backToArtists"),
       onclick: () => void session.backLibrary(),
     }}
   >

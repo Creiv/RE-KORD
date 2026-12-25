@@ -1,9 +1,10 @@
 <script lang="ts">
   /**
-   * Library › album page (legacy album hero): back to the artist first, then a
-   * cover + title block (stacked and centred on phones), one primary
-   * "Riproduci album" with its icon, secondary actions, genre chips with a
-   * labelled "Aggiungi genere", and the tracklist (covers, as in legacy).
+   * Library › album page (legacy album hero): back to the artist first (or to
+   * the search results it was opened from), then a cover + title block (stacked
+   * and centred on phones), one primary "Riproduci album" with its icon,
+   * secondary actions, genre chips with a labelled "Aggiungi genere", and the
+   * tracklist (covers, as in legacy).
    */
   import { onMount } from "svelte";
   import { Button, CoverArt } from "@rekord/ui";
@@ -79,6 +80,15 @@
   );
   const favCount = $derived(session.favorites.filter((tr) => tr.album_id === album.id).length);
   const tracksMissingMeta = $derived(tracks.filter((tr) => !trackHasFileMeta(tr)).length);
+
+  /** The arrow says where it really goes: the artist, the search results or the list. */
+  const backLabel = $derived(
+    session.libraryBack === "search"
+      ? t("library.backToSearch")
+      : session.libraryBack === "artist"
+        ? `${t("library.backToArtistAria")}: ${album.artist_name}`
+        : t("page.library.backToArtists"),
+  );
 
   /** Folder segments for entity info (folder_key = "artist/album…"). */
   const artistDir = $derived(album.folder_key.split("/")[0]?.trim() || album.artist_name);
@@ -190,8 +200,8 @@
         <button
           type="button"
           class="page-toolbar-back-ic album-detail__back"
-          title={`${t("library.backToArtistAria")}: ${album.artist_name}`}
-          aria-label={`${t("library.backToArtistAria")}: ${album.artist_name}`}
+          title={backLabel}
+          aria-label={backLabel}
           onclick={() => void session.backLibrary()}
         >
           <UiIcon name="chevronLeft" class="page-toolbar-back-ic__ic" />
@@ -245,7 +255,7 @@
 
     <div class="album-detail__info">
       <p class="album-detail__meta">
-        <button type="button" class="album-detail__artist" onclick={() => void session.backLibrary()}>
+        <button type="button" class="album-detail__artist" onclick={() => void session.openAlbumArtist()}>
           {album.artist_name}
         </button>
         {#if releaseLabel}<span>{releaseLabel}</span>{/if}
