@@ -196,6 +196,27 @@ cargo run -p rekord-core --example lite_hub -- --port 7450 /tmp/lite-data ~/Musi
 
 prints the same JSON among the log lines and runs until Ctrl-C.
 
+### The page
+
+The web client is the same for both apps. `src/lib/edition.ts` is the only place that knows
+which one it is in, by the bridge below, and says what is offered: `edition.accounts`,
+`edition.downloads`, `edition.cast`, `edition.musicFolder`… Screens ask for the thing they are
+about to show, never "is this LITE?". In a browser and in the Client the answers never change.
+
+- `src/lib/lite/`: the start (`start.svelte.ts`), access and folder (`storage.svelte.ts`, and
+  `phoneStorage.ts` for what follows from them), the files left to the shell (`trackFiles.ts`).
+- `src/components/lite/`: screens only LITE has, imported when they are shown, so the other
+  clients never download them.
+- `src/locales/lite/`: its words. A key of another table repeated there replaces it in LITE. The
+  words hub, server, account and network must not be read in LITE: `i18nTables.test.mjs` checks
+  every string that can appear there, in the three languages.
+- The address of the hub and its key are kept in memory only, and what the page saves on the
+  phone has no trace of either: both change at every start, the queue and its position do not.
+
+To try it in a desktop browser, define `window.RekordLiteNative` and `window.__TAURI_INTERNALS__`
+before the page loads, with the answers described here and a hub from the example above. The page
+must come from `http://tauri.localhost`, the origin that hub accepts.
+
 ### Access to the music
 
 `window.RekordLiteNative` (`RekordLite.kt`) exists in LITE only, which is also how the page

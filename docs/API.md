@@ -189,6 +189,8 @@ Two levels (parity legacy `requestAccess.mjs`, where a loopback request could ru
 
 Refusals are `403` with `error: "forbidden_remote"` (not on the hub machine and remote admin off) or `error: "forbidden_default_account"` (machine operation from another account).
 
+In RE-KORD LITE any account may run machine operations: the only caller is the page of the app, and a restored backup may have brought the account of who holds the phone under another id.
+
 A request counts as local when the peer address is loopback, `Host` is `localhost`/`127.0.0.1`/`::1`, no proxy headers (`cf-connecting-ip`, `cf-ray`, `x-forwarded-for`, `x-forwarded-host`, `x-real-ip`) are present and its `Origin`, if any, is allowed (see CORS) — so a Cloudflare tunnel is remote even though `cloudflared` connects from `127.0.0.1`, and a foreign web page open on the hub machine is never local. `PUT /api/v1/system/machine-access { "enabled": true }` (or `REKORD_ALLOW_REMOTE_ADMIN=1`), callable only from the hub machine, lifts the local requirement. `GET /api/v1/system/machine-access`, `GET /api/v1/config` and `GET /api/v1/remote-access` expose `machineAccess` so clients can gate controls instead of failing on submit:
 
 ```json
