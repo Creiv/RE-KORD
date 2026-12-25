@@ -452,8 +452,10 @@ pub async fn shutdown_signal() {
 }
 
 /// Stop everything that outlives a request: yt-dlp downloads, cancelable
-/// jobs, the Cloudflare tunnel, the library watcher and the sleep lock.
+/// jobs, the Cloudflare tunnel, the library watcher and the sleep lock. The
+/// event streams of the open pages end too.
 pub async fn stop_background_work(state: &AppState) {
+    state.closing.cancel();
     state.power.shutdown();
     let downloads: Vec<_> = state
         .active_downloads

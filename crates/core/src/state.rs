@@ -41,6 +41,9 @@ pub struct AppState {
     /// key required). Filled by `prepare_hub_state`, swapped by the system
     /// API; never part of `AppConfig` (which is serialised).
     pub access_key: Arc<crate::access_key::AccessKeySlot>,
+    /// Cancelled when the hub stops: ends the streams that have no end of
+    /// their own (`GET /api/v1/events`).
+    pub closing: tokio_util::sync::CancellationToken,
 }
 
 /// `started` is bumped when a scan takes the lock, `completed` catches up when
@@ -86,6 +89,7 @@ impl AppState {
             embedded_backfill: Arc::new(AtomicBool::new(false)),
             embedded_reread_gen: Arc::new(std::sync::atomic::AtomicU64::new(0)),
             access_key: Arc::new(crate::access_key::AccessKeySlot::default()),
+            closing: tokio_util::sync::CancellationToken::new(),
         })
     }
 
