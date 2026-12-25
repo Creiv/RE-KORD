@@ -1,0 +1,5 @@
+<resources>
+    <string name="app_name">"RE-KORD LITE"</string>
+    <string name="main_activity_title">"RE-KORD LITE"</string>
+    <string name="media_open_to_resume">Open RE-KORD LITE to resume</string>
+</resources>

@@ -14,9 +14,12 @@
 #   pnpm pack:android        release/android/
 #                              RE-KORD-Client-<v>-android-arm64.apk   (optimized build; signed
 #                              with keystore.properties if present, otherwise with the debug key)
+#   pnpm pack:android:lite   release/android/
+#                              RE-KORD-LITE-<v>-android-arm64.apk     the app with its own hub
 #   pnpm pack:all            all of the above
 #
 #   scripts/pack.sh <linux|windows|android|all> [server|client|all] [options]
+#   scripts/pack.sh android [client|lite]
 #     --no-tools   server flavor without yt-dlp, qjs, cloudflared and ffmpeg (uses the system ones)
 #     --native     no Docker: requires the full toolchain on this machine
 #
@@ -50,6 +53,7 @@ while (( $# )); do
       1:linux|1:windows|1:android|1:all) PLATFORM="$1" ;;
       1:win) PLATFORM=windows ;;
       2:server|2:client|2:all) FLAVOR="$1" ;;
+      2:lite) FLAVOR=lite ;;
       1:*) die "unrecognized platform: $1 (linux, windows, android, all)" ;;
       2:*) die "unrecognized flavor: $1 (server, client, all)" ;;
       *) die "extra argument: $1" ;;
@@ -66,6 +70,7 @@ while (( $# )); do
   shift
 done
 [[ -n "$PLATFORM" ]] || { usage; exit 2; }
+[[ "$FLAVOR" != lite || "$PLATFORM" == android ]] || die "RE-KORD LITE exists for Android only"
 
 passthrough=()
 (( TOOLS )) || passthrough+=(--no-tools)
@@ -75,6 +80,7 @@ if [[ "$PLATFORM" == all ]]; then
   "$0" linux "$FLAVOR" "${passthrough[@]}"
   "$0" windows "$FLAVOR" "${passthrough[@]}"
   if [[ "$FLAVOR" != server ]]; then "$0" android "${passthrough[@]}"; fi
+  if [[ "$FLAVOR" == all ]]; then "$0" android lite "${passthrough[@]}"; fi
   exit 0
 fi
 
@@ -84,7 +90,7 @@ TOOLS_PLATFORM=""
 case "$PLATFORM" in
   linux) OUT="$ROOT/release/linux"; TOOLS_PLATFORM=linux-x64 ;;
   windows) OUT="$ROOT/release/windows"; TOOLS_PLATFORM=windows-x64 ;;
-  android) OUT="$ROOT/release/android"; FLAVOR=client ;;
+  android) OUT="$ROOT/release/android"; [[ "$FLAVOR" == lite ]] || FLAVOR=client ;;
 esac
 mkdir -p "$OUT"
 want() { [[ "$FLAVOR" == all || "$FLAVOR" == "$1" ]]; }
@@ -375,16 +381,26 @@ check_android_signer() {
   echo "  signature: same key as the published APKs"
 }
 
-android_client() {
-  step "Android client (arm64 APK, optimized build)"
+# android_apk <client|lite> <final name>
+android_apk() {
   touch "$MARKER"
-  bash scripts/android-build.sh --release
+  bash scripts/android-build.sh --release --app "$1"
   local apk
   apk="$(find apps/client-shell/src-tauri/gen/android/app/build/outputs/apk -type f -name '*.apk' -newer "$MARKER" | head -n1)"
   [[ -n "$apk" ]] || die "no APK produced"
   check_android_signer "$apk"
-  cp -f "$apk" "$OUT/RE-KORD-Client-$VERSION-android-arm64.apk"
-  echo "  $OUT/RE-KORD-Client-$VERSION-android-arm64.apk"
+  cp -f "$apk" "$OUT/$2"
+  echo "  $OUT/$2"
+}
+
+android_client() {
+  step "Android client (arm64 APK, optimized build)"
+  android_apk client "RE-KORD-Client-$VERSION-android-arm64.apk"
+}
+
+android_lite() {
+  step "RE-KORD LITE for Android (arm64 APK, optimized build)"
+  android_apk lite "RE-KORD-LITE-$VERSION-android-arm64.apk"
 }
 
 case "$PLATFORM" in
@@ -396,5 +412,5 @@ case "$PLATFORM" in
     if want client; then windows_client; fi
     if want server; then windows_server; fi
     ;;
-  android) android_client ;;
+  android) if want lite; then android_lite; else android_client; fi ;;
 esac

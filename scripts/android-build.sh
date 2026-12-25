@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Builds the RE-KORD client APK for Android.
+# Builds the RE-KORD client APK for Android, or RE-KORD LITE (the app with its own hub).
 #
 #   ./scripts/android-build.sh                 universal debug APK, signed with the
 #                                              debug key: just install it
@@ -8,6 +8,8 @@
 #   ./scripts/android-build.sh --aab            bundle for the Play Store
 #   ./scripts/android-build.sh --install        sends the APK to the connected phone
 #   ./scripts/android-build.sh --targets aarch64,x86_64
+#   ./scripts/android-build.sh --app lite       RE-KORD LITE instead of the Client
+#                                              (goes with all the options above)
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
@@ -17,6 +19,7 @@ PROFILE=debug
 FORMAT=--apk
 SPLIT=0
 INSTALL=0
+APP="${REKORD_ANDROID_APP:-client}"
 # arm64 only by default: it is the architecture of every phone in use today, and every
 # extra architecture is one more Rust compilation.
 TARGETS=aarch64
@@ -29,6 +32,8 @@ while (( $# )); do
     --aab) FORMAT=--aab ;;
     --split) SPLIT=1 ;;
     --install) INSTALL=1 ;;
+    --app) shift; APP="${1:-}" ;;
+    --app=*) APP="${1#*=}" ;;
     --targets) shift; TARGETS="${1:-}" ;;
     --targets=*) TARGETS="${1#*=}" ;;
     # The help is the comment at the top of the file: it is printed as long as lines
@@ -38,6 +43,14 @@ while (( $# )); do
   esac
   shift
 done
+
+case "$APP" in
+  client) LABEL="Android client" ;;
+  lite) LABEL="RE-KORD LITE" ;;
+  *) rk_die "Unrecognized app: $APP (client, lite)" ;;
+esac
+# Read by gen/android/app/build.gradle.kts: application id, name, icon, permissions.
+export REKORD_ANDROID_APP="$APP"
 
 IFS=, read -r -a TARGET_LIST <<<"$TARGETS"
 RUST_TARGETS=()
@@ -90,7 +103,16 @@ The key and passwords stay out of git.
 EOF
 fi
 
-echo "==> Android client build ($PROFILE, ${FORMAT#--}, ${TARGETS})"
+if [[ "$PROFILE" == release ]]; then
+  # The library is what the APK weighs. One optimization pass over the whole program and
+  # no symbols: less than two thirds of the size, same speed, a few more minutes. Here and
+  # not in Cargo.toml, where every desktop build would pay for it. Panics still unwind.
+  export CARGO_PROFILE_RELEASE_LTO="${CARGO_PROFILE_RELEASE_LTO:-fat}"
+  export CARGO_PROFILE_RELEASE_CODEGEN_UNITS="${CARGO_PROFILE_RELEASE_CODEGEN_UNITS:-1}"
+  export CARGO_PROFILE_RELEASE_STRIP="${CARGO_PROFILE_RELEASE_STRIP:-symbols}"
+fi
+
+echo "==> $LABEL build ($PROFILE, ${FORMAT#--}, ${TARGETS})"
 MARKER="$(mktemp)"
 trap 'rm -f "$MARKER"' EXIT
 
@@ -101,6 +123,8 @@ for t in "${TARGET_LIST[@]}"; do
   ARGS+=(--target "$t")
 done
 (( SPLIT )) && ARGS+=(--split-per-abi)
+# Without the default features: they are the QR scanner, which LITE has no use for.
+[[ "$APP" == lite ]] && ARGS+=(--features lite -- --no-default-features)
 
 pnpm --filter @rekord/client-shell exec tauri "${ARGS[@]}"
 

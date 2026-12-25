@@ -26,16 +26,26 @@ val keystore = Properties().apply {
     }
 }
 
+// Two apps from this project: the Client, which looks for a hub on the network, and
+// RE-KORD LITE, which carries its own. A Gradle flavor would be the usual way, but the
+// Tauri CLI calls tasks by fixed names, so it is a variable (client, the default, or
+// lite) set by `scripts/android-build.sh --app`. Same namespace and same Kotlin; each
+// has its folder (src/client, src/lite) for what the other must not even contain.
+val rekordApp = providers.environmentVariable("REKORD_ANDROID_APP").orNull?.ifEmpty { null } ?: "client"
+require(rekordApp in listOf("client", "lite")) { "REKORD_ANDROID_APP=$rekordApp: client or lite" }
+val lite = rekordApp == "lite"
+
 android {
     compileSdk = 36
     namespace = "app.rekord.client"
     defaultConfig {
         manifestPlaceholders["usesCleartextTraffic"] = "false"
-        applicationId = "app.rekord.client"
+        applicationId = if (lite) "app.rekord.lite" else "app.rekord.client"
         minSdk = 26
         targetSdk = 36
         versionCode = tauriProperties.getProperty("tauri.android.versionCode", "1").toInt()
         versionName = tauriProperties.getProperty("tauri.android.versionName", "1.0")
+        buildConfigField("boolean", "LITE", lite.toString())
     }
     signingConfigs {
         if (keystoreFile.exists()) {
@@ -71,11 +81,22 @@ android {
                 signingConfigs.getByName("debug")
             }
             isMinifyEnabled = true
+            // The Client's icons and what else LITE does not use.
+            isShrinkResources = lite
             proguardFiles(
                 *fileTree(".") { include("**/*.pro") }
                     .plus(getDefaultProguardFile("proguard-android-optimize.txt"))
                     .toList().toTypedArray()
             )
+        }
+    }
+    // Over src/main, for both build types: a name in the app's folder replaces the
+    // common one (label, icon).
+    for (buildType in listOf("debug", "release")) {
+        sourceSets.getByName(buildType) {
+            manifest.srcFile("src/$rekordApp/AndroidManifest.xml")
+            java.srcDir("src/$rekordApp/java")
+            res.srcDir("src/$rekordApp/res")
         }
     }
     kotlinOptions {
@@ -98,14 +119,24 @@ dependencies {
     implementation("androidx.lifecycle:lifecycle-process:2.10.0")
     // MediaSessionCompat, MediaStyle and MediaButtonReceiver for the media notification.
     implementation("androidx.media:media:1.7.0")
-    // Native Google Cast (RekordCast.kt): same version as 5.0. The device picker
-    // comes from androidx.mediarouter (the Cast SDK already pulls it in; it is
-    // explicit here because RekordCast uses it directly).
-    implementation("com.google.android.gms:play-services-cast-framework:22.0.0")
-    implementation("androidx.mediarouter:mediarouter:1.6.0")
+    if (!lite) {
+        // Native Google Cast (RekordCast.kt): same version as 5.0. The device picker
+        // comes from androidx.mediarouter (the Cast SDK already pulls it in; it is
+        // explicit here because RekordCast uses it directly). A Chromecast could not
+        // reach the hub of LITE, which only listens inside the phone.
+        implementation("com.google.android.gms:play-services-cast-framework:22.0.0")
+        implementation("androidx.mediarouter:mediarouter:1.6.0")
+    }
     testImplementation("junit:junit:4.13.2")
     androidTestImplementation("androidx.test.ext:junit:1.1.4")
     androidTestImplementation("androidx.test.espresso:espresso-core:3.5.0")
 }
 
 apply(from = "tauri.build.gradle.kts")
+
+// The Tauri plugins of the last Rust build. A Gradle started by hand after building the
+// other app would package the wrong ones, and the app would crash at the first start.
+val hasScanner = rootProject.findProject(":tauri-plugin-barcode-scanner") != null
+require(hasScanner != lite) {
+    "The generated Gradle files belong to the other app: build with scripts/android-build.sh --app $rekordApp"
+}

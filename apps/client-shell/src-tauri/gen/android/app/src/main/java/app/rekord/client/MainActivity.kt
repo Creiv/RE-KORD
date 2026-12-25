@@ -24,6 +24,9 @@ class MainActivity : TauriActivity() {
   private var notificationAsked = false
   private var sendToBackOnce = false
 
+  /** The Client's own part, or RE-KORD LITE's. Built with the activity: it may ask for permissions. */
+  private val edition = RekordEdition(this)
+
   /**
    * We handle the Back button ourselves (see [installBackHandler]): WryActivity's
    * handler, once it reaches the end of the history, closes the activity — and with
@@ -130,8 +133,7 @@ class MainActivity : TauriActivity() {
     // `src/lib/platform/downloads.ts`.
     webView.addJavascriptInterface(RekordMedia(this), "RekordMediaNative")
     webView.addJavascriptInterface(RekordFiles(applicationContext), "RekordFilesNative")
-    // `src/lib/cast/androidCast.ts`.
-    webView.addJavascriptInterface(RekordCastJs(), "RekordCastNative")
+    edition.onWebViewCreate(webView)
     installBackHandler(webView)
     // Started from the background for a car PLAY (where Android allows it): the
     // WebView exists now, so get out of the way of whatever the user was doing.
@@ -193,6 +195,7 @@ class MainActivity : TauriActivity() {
     super.onResume()
     inFront = true
     if (RekordRenderer.lost) RekordRenderer.startOver(this)
+    edition.onResume()
   }
 
   override fun onPause() {

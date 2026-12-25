@@ -21,6 +21,7 @@
     "pack:win:server": "bash scripts/pack.sh windows server",
     "pack:win:client": "bash scripts/pack.sh windows client",
     "pack:android": "bash scripts/pack.sh android",
+    "pack:android:lite": "bash scripts/pack.sh android lite",
     "pack:all": "bash scripts/pack.sh all",
     "pack:macos": "bash scripts/pack-macos.sh",
     "fetch:ytdlp": "bash scripts/fetch-ytdlp.sh",

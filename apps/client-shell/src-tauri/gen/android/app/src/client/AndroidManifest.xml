@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- What only the Client has: merged over src/main (see REKORD_ANDROID_APP in build.gradle.kts). -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+    <!--
+      Camera for scanning the hub's QR code (barcode-scanner plugin). The plugin
+      already declares it, but together with a *required* camera.any feature: on the
+      Play Store a TV or tablet without a camera could not install the app.
+      Here it is made optional (the address can always be typed by hand).
+    -->
+    <uses-permission android:name="android.permission.CAMERA" />
+    <uses-feature
+        android:name="android.hardware.camera.any"
+        android:required="false"
+        tools:replace="android:required" />
+    <uses-feature android:name="android.hardware.camera" android:required="false" />
+
+    <application>
+        <!--
+          Google Cast (RekordCast.kt): Play Services reads from here the class with
+          the options (Default Media Receiver, Cast SDK notification disabled).
+        -->
+        <meta-data
+            android:name="com.google.android.gms.cast.framework.OPTIONS_PROVIDER_CLASS_NAME"
+            android:value="app.rekord.client.RekordCastOptionsProvider" />
+    </application>
+</manifest>
