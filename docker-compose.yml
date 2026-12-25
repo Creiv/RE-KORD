@@ -11,12 +11,16 @@
 # See docs/upgrading-from-legacy.md.
 services:
   rekord:
-    # Pin a release instead of "latest" if you prefer, e.g. ghcr.io/creiv/re-kord:5.3.0
-    image: ghcr.io/creiv/re-kord:latest
+    # Pin a release instead of "latest" if you prefer, e.g. ghcr.io/creiv/re-kord:5.4.0
+    image: &rekord-image ghcr.io/creiv/re-kord:latest
     # build:
     #   context: .
     #   dockerfile: Dockerfile
     container_name: rekord
+    # The hub does not run as root. To have its files belong to you instead of uid 10001,
+    # put your own ids in .env (id -u / id -g): REKORD_UID=1000 and REKORD_GID=1000.
+    # With an existing data folder also: sudo chown -R 1000:1000 docker-data/data
+    user: "${REKORD_UID:-10001}:${REKORD_GID:-10001}"
     ports:
       - "${REKORD_PORT:-7420}:7420"
     environment:
@@ -42,13 +46,37 @@ services:
       # ENABLE_YTDLP: "1"
       # REKORD_YTDLP_COOKIES: /data/youtube-cookies.txt
       TZ: ${TZ:-Europe/Rome}
-    volumes:
+    volumes: &rekord-volumes
       # Database, settings, accounts. In 5.0 this was /config.
       - ${REKORD_DATA_HOST:-./docker-data/data}:/data
-      # Music library (Artist/Album/track). Remove :ro if you use Studio/downloads.
+      # Music library (Artist/Album/track). Studio, downloads and cover saves write here:
+      # the folder must be writable by the ids above. Add :ro if you only listen.
       - ${REKORD_MUSIC_HOST:-./docker-data/music}:/music
+    depends_on:
+      rekord-folders:
+        condition: service_completed_successfully
     restart: unless-stopped
-    # The container user has uid 10001: the mounted folders must be writable
-    # by it (sudo chown -R 10001:10001 docker-data), or set your own
-    # uid:gid here (id -u / id -g).
-    # user: "1000:1000"
+
+  # Runs for a moment before the hub, then exits. Docker creates the two folders above as
+  # root when they do not exist yet, and the hub could not write in them: here they are
+  # handed over. Only an empty folder that belongs to root is touched, never one with
+  # something in it. If the hub still cannot write, `docker compose logs rekord` says where.
+  rekord-folders:
+    image: *rekord-image
+    user: "0:0"
+    network_mode: none
+    restart: "no"
+    healthcheck:
+      disable: true
+    volumes: *rekord-volumes
+    environment:
+      OWNER: "${REKORD_UID:-10001}:${REKORD_GID:-10001}"
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        for dir in /data /music; do
+          if [ "$$(stat -c %u "$$dir")" = 0 ] && [ -z "$$(ls -A "$$dir")" ]; then
+            chown "$$OWNER" "$$dir" && echo "$$dir: new folder, now of $$OWNER"
+          fi
+        done
+        exit 0

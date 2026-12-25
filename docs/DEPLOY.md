@@ -151,7 +151,12 @@ fetches yt-dlp, QuickJS-ng and cloudflared at pinned versions with checksum veri
 `/api/v1/health`. The build arguments `YTDLP_VERSION`, `QJS_VERSION` and `CLOUDFLARED_VERSION` override
 the pinned versions. `amd64` and `arm64` are supported.
 
+The compose file has a second, one-shot service (`rekord-folders`): Docker creates missing
+host folders as root, and before the hub starts it hands the empty ones over to the hub's
+user. With `docker run` do it yourself: `sudo chown 10001:10001 <data folder>`.
+
 `docker-compose.yml` settings: `REKORD_PORT`, `REKORD_DATA_HOST`, `REKORD_MUSIC_HOST`,
+`REKORD_UID` / `REKORD_GID` (who the hub runs as, 10001 by default),
 `REKORD_ALLOW_REMOTE_ADMIN` and `TZ`, read from the environment or from a `.env` file. Other
 variables (`REKORD_ACCESS_KEY`, `REKORD_ALLOWED_ORIGINS`, `REKORD_PUBLIC_URL`,
 `REKORD_YTDLP_COOKIES`, ...) are listed, commented out, in the compose file.

@@ -1,5 +1,5 @@
 use crate::ytdlp_cookies::{is_netscape_cookies, CookieFormatError};
-use anyhow::{Context, Result};
+use anyhow::Result;
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::net::SocketAddr;
@@ -257,9 +257,58 @@ impl AppConfig {
         self.data_dir.join("discogs-token")
     }
 
+    /// Create the data folder and make sure the hub can write in it. When it
+    /// cannot, the error says which folder, whose it is and who the hub is: with
+    /// Docker the folder is often one just created as root.
     pub fn ensure_dirs(&self) -> Result<()> {
-        fs::create_dir_all(&self.data_dir).context("create data dir")?;
-        Ok(())
+        use std::io::ErrorKind;
+        let probe = self
+            .data_dir
+            .join(format!(".write-test-{}", uuid::Uuid::new_v4()));
+        let tried = fs::create_dir_all(&self.data_dir).and_then(|()| {
+            match fs::write(&probe, b"") {
+                Err(e)
+                    if !matches!(
+                        e.kind(),
+                        ErrorKind::PermissionDenied | ErrorKind::ReadOnlyFilesystem
+                    ) =>
+                {
+                    // A full disk does not keep the hub from serving.
+                    tracing::warn!(error = %e, "data folder: write test failed");
+                    Ok(())
+                }
+                other => other,
+            }
+        });
+        let _ = fs::remove_file(&probe);
+        tried.map_err(|e| anyhow::anyhow!(self.data_dir_problem(&e)))
+    }
+
+    fn data_dir_problem(&self, error: &std::io::Error) -> String {
+        let dir = self.data_dir.display();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            // The folder itself, or the one it could not be created in.
+            let existing = self
+                .data_dir
+                .ancestors()
+                .find_map(|p| Some((p, fs::metadata(p).ok()?)));
+            if let Some((at, meta)) = existing {
+                // SAFETY: geteuid has no preconditions and cannot fail.
+                let me = unsafe { libc::geteuid() };
+                return format!(
+                    "cannot write to the data folder {dir}: {error}. {} belongs to uid {} \
+                     (mode {:o}), the hub runs as uid {me}. Give the folder to the hub \
+                     (chown -R {me}; with Docker, on the host folder mounted there: see \
+                     docs/install.md#docker) or choose another one with REKORD_DATA_DIR",
+                    at.display(),
+                    meta.uid(),
+                    meta.mode() & 0o7777,
+                );
+            }
+        }
+        format!("cannot write to the data folder {dir}: {error}")
     }
 
     fn read_persisted(&self) -> PersistedSettings {
@@ -608,6 +657,40 @@ impl AppConfig {
 #[cfg(test)]
 mod lenient_tests {
     use super::*;
+
+    /// What Docker leaves on a first start: a folder that exists and belongs to
+    /// someone else. The hub must say which, whose, and who it is itself.
+    #[cfg(unix)]
+    #[test]
+    fn a_data_folder_that_cannot_be_written_is_named() {
+        use std::os::unix::fs::PermissionsExt;
+        let me = unsafe { libc::geteuid() };
+        if me == 0 {
+            return; // root writes anywhere
+        }
+        let dir = std::env::temp_dir().join(format!("rekord-cfg-ro-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&dir).unwrap();
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o555)).unwrap();
+        let cfg = |d: PathBuf| AppConfig::resolve(Some(d), "127.0.0.1:0".parse().unwrap(), None);
+        let existing = cfg(dir.clone()).ensure_dirs().unwrap_err().to_string();
+        let missing = cfg(dir.join("a/b")).ensure_dirs().unwrap_err().to_string();
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o755)).unwrap();
+        for err in [&existing, &missing] {
+            assert!(
+                err.contains(&format!("data folder {}", dir.display())),
+                "{err}"
+            );
+            assert!(err.contains("mode 555"), "{err}");
+            assert!(err.contains(&format!("runs as uid {me}")), "{err}");
+        }
+        cfg(dir.join("a/b")).ensure_dirs().unwrap();
+        assert_eq!(
+            fs::read_dir(dir.join("a/b")).unwrap().count(),
+            0,
+            "probe left behind"
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn discogs_token_is_configured_only_when_set() {

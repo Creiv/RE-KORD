@@ -202,14 +202,18 @@ Then open `http://<host>:7420` (admin panel at `/admin`).
 | `REKORD_PORT` | `7420` | Host port |
 | `REKORD_DATA_HOST` | `./docker-data/data` | Host folder for `/data` (database, settings, accounts) |
 | `REKORD_MUSIC_HOST` | `./docker-data/music` | Host folder for `/music` (the library) |
+| `REKORD_UID`, `REKORD_GID` | `10001` | Who the hub runs as, and whose its files are |
 | `REKORD_ALLOW_REMOTE_ADMIN` | `0` | `1` allows machine operations from other devices; see below |
 | `TZ` | `Europe/Rome` | Time zone |
 
 The variables can go in a `.env` file next to `docker-compose.yml`.
 
-- The container runs as uid **10001**. Make the host folders writable for it
-  (`sudo chown -R 10001:10001 docker-data`), or set `user: "<uid>:<gid>"` in the compose
-  file.
+- The hub runs as uid **10001**, not as root. The two host folders are created on the first
+  start and handed over to it. A folder of yours that already has something in it is never
+  touched: if the hub may not write there, its log (`docker compose logs rekord`) says which
+  folder and why. Then either give it to the hub (`sudo chown -R 10001:10001 <folder>`) or,
+  better for a music library that is yours, run the hub with your own ids: `REKORD_UID` and
+  `REKORD_GID` in `.env` (`id -u`, `id -g`).
 - The image includes ffmpeg, yt-dlp (with QuickJS-ng as its JavaScript engine) and
   cloudflared, and has a health check on `/api/v1/health`.
 - **Machine operations** (choosing the library path, scans, restores, the tunnel) are only

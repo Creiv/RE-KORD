@@ -211,8 +211,9 @@ volumes:                                volumes:
   - ./docker-data/music:/music            - ./docker-data/music:/music
 ```
 
-- The image runs as uid **10001**: `sudo chown -R 10001:10001 docker-data`, or set `user:`
-  in the compose file.
+- The hub runs as uid **10001**. New, empty folders are handed over to it on the first
+  start; an existing music folder is not touched: `sudo chown -R 10001:10001 docker-data`,
+  or run the hub as its owner with `REKORD_UID` / `REKORD_GID` in `.env`.
 - The legacy `/config` volume is **not** read. If `/music/.kord` is in the music volume,
   the automatic import runs on the first scan. Otherwise restore the backup ZIP: copy it
   into the data volume, then
