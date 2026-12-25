@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onDestroy, onMount } from "svelte";
+  import { holdFullscreen } from "@rekord/ui";
   import { t } from "../../lib/i18n.svelte";
   import { player } from "../../lib/player";
   import { session } from "../../lib/session.svelte";
@@ -261,10 +262,6 @@
     scheduleNext(Math.max(1, interval - (performance.now() - lastDraw) - early));
   }
 
-  function collapse() {
-    expanded = false;
-  }
-
   function toggleExpanded() {
     expanded = !expanded;
   }
@@ -342,16 +339,7 @@
 
   $effect(() => {
     if (!expanded) return;
-    const onKey = (event: KeyboardEvent) => {
-      if (event.key === "Escape") collapse();
-    };
-    window.addEventListener("keydown", onKey);
-    const prev = document.body.style.overflow;
-    document.body.style.overflow = "hidden";
-    return () => {
-      window.removeEventListener("keydown", onKey);
-      document.body.style.overflow = prev;
-    };
+    return holdFullscreen(() => (expanded = false));
   });
 
   onMount(() => {

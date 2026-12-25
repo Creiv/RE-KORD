@@ -5,9 +5,10 @@
    * Pointer: drag to pan, wheel / pinch to zoom, click a star to select it
    * (callout with Play / Radio), double-click to play it, Shift+click to start a
    * local radio from its neighbourhood. Keyboard: arrows pan, +/- zoom, Esc
-   * leaves fullscreen.
+   * (Back on a phone) leaves fullscreen.
    */
   import { onMount } from "svelte";
+  import { holdFullscreen } from "@rekord/ui";
   import type { Track } from "../../lib/api";
   import { t } from "../../lib/i18n.svelte";
   import {
@@ -330,16 +331,7 @@
 
   $effect(() => {
     if (!expanded) return;
-    const onKey = (event: KeyboardEvent) => {
-      if (event.key === "Escape") expanded = false;
-    };
-    window.addEventListener("keydown", onKey);
-    const prev = document.body.style.overflow;
-    document.body.style.overflow = "hidden";
-    return () => {
-      window.removeEventListener("keydown", onKey);
-      document.body.style.overflow = prev;
-    };
+    return holdFullscreen(() => (expanded = false));
   });
 
   /** Fullscreen: move the stage to <body> (legacy createPortal); the host keeps its place. */
