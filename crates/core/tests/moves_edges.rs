@@ -203,6 +203,31 @@ async fn names_that_swap_after_a_scan_stopped_half_way() {
     }
 }
 
+/// Two files change places and get other tags: the scan is stopped after it has read
+/// them, before it has told whose they are.
+#[tokio::test]
+async fn retagged_files_that_swap_before_a_scan_that_is_stopped() {
+    let hub = Hub::new("edge-stop");
+    let [one, two] = ["ArtA/One/01.mp3", "ArtA/One/02.mp3"];
+    put_mp3(&hub.root, one, "Alpha", "Singer", 60, 0);
+    put_mp3(&hub.root, two, "Beta", "Singer", 200, 0);
+    scan(&hub).await;
+    title(&hub, one, "First");
+    title(&hub, two, "Second");
+    put_mp3(&hub.root, one, "New Beta", "Singer", 200, 40);
+    put_mp3(&hub.root, two, "New Alpha", "Singer", 60, 40);
+    trigger(
+        &hub,
+        "CREATE TRIGGER stop BEFORE INSERT ON library_meta WHEN NEW.key = 'pending_moves'
+         BEGIN SELECT RAISE(ABORT, 'stop'); END;",
+    );
+    assert!(scan_library(&hub.state.db, &hub.root).is_err());
+    trigger(&hub, "DROP TRIGGER stop;");
+    scan(&hub).await;
+    let now = ["ArtA/One/01.mp3 = Second", "ArtA/One/02.mp3 = First"];
+    assert_eq!(titles(&hub), now);
+}
+
 /// `renamed`: the folder has another name, which this scan finds out.
 async fn swap_while_scanning(second_ms: u32, renamed: bool) -> (Vec<String>, Vec<String>) {
     let hub = Hub::new("edge-3");
@@ -647,6 +672,31 @@ async fn a_sidecar_that_cannot_be_written_gives_nothing_to_other_tracks() {
         }
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// A backup of such a folder says what the hub knows, not what it could not write.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_backup_of_a_folder_that_cannot_be_written_has_the_names_of_now() {
+    use std::os::unix::fs::PermissionsExt;
+    let hub = Hub::new("edge-backup");
+    put(&hub.root, "ArtA/One/01.wav", 1500);
+    put(&hub.root, "ArtA/One/02.wav", 4000);
+    scan(&hub).await;
+    title(&hub, "ArtA/One/01.wav", "First");
+    swap(&hub.root, "ArtA/One/01.wav", "ArtA/One/02.wav");
+    let one = hub.root.join("ArtA/One");
+    let allow = |mode| fs::set_permissions(&one, fs::Permissions::from_mode(mode)).unwrap();
+    allow(0o555);
+    scan(&hub).await;
+    let (zip, _) = build_backup_zip(&hub.state).unwrap();
+    allow(0o755);
+    assert_eq!(sidecar(&hub.root, "ArtA/One"), json!({ "01.wav": "First" }));
+    let other = Hub::new("edge-restored");
+    restore_backup_zip(&other.state, zip).await.unwrap();
+    assert_eq!(sidecar(&hub.root, "ArtA/One"), json!({ "02.wav": "First" }));
+    let now = ["ArtA/One/01.wav = 01", "ArtA/One/02.wav = First"];
+    assert_eq!(titles(&other), now);
 }
 
 /// The same when another album has taken the name, and gets a new file as well.

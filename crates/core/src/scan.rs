@@ -5,8 +5,8 @@ use crate::embedded::tags::{EmbeddedPicture, EmbeddedTags, ReadRequest};
 use crate::embedded::EmbeddedOptions;
 use crate::layout::{self, is_audio_name, is_excluded_dir, LibraryLayout, LOOSE_ALBUM_FOLDER};
 use crate::moves::{
-    album_before, date_of, match_same_file, match_same_length, match_same_song, FileId, SongId,
-    SONG_SLACK_MS,
+    album_before, date_of, folder_of, match_same_file, match_same_length, match_same_song, FileId,
+    SongId, SONG_SLACK_MS,
 };
 use anyhow::{bail, Context, Result};
 use std::collections::{HashMap, HashSet};
@@ -875,7 +875,7 @@ impl<'a> Moves<'a> {
             asked.extend(&pushed);
             let olds = db.song_ids(pushed)?;
             let known: Vec<_> = found.iter().map(|(old, f)| (old.as_str(), f.rel)).collect();
-            let more = match_songs(db, &olds, &news, &known)?;
+            let more = match_songs(db, &olds, &news, &known, &self.collected.states)?;
             let more = more
                 .into_iter()
                 .map(|(o, n)| (olds[o].rel.clone(), unknown[n]));
@@ -970,11 +970,14 @@ impl<'a> Moves<'a> {
         )?;
         // By now they have been read.
         let others: HashSet<&str> = replaced.iter().map(|(was, _)| was.rel.as_str()).collect();
+        stats.indexed += others.len() as u64;
         for (file, ..) in &self.changed {
             let is_another = others.contains(file.rel);
             self.is_another.insert(file.rel, is_another);
         }
+        let mut folders: HashSet<String> = HashSet::new();
         for (was, is) in replaced {
+            folders.insert(is.folder.clone());
             gone.push(was);
             new.push(is);
         }
@@ -985,9 +988,9 @@ impl<'a> Moves<'a> {
             }
         }
         let found: Vec<_> = self.found.iter().map(|(old, new)| (&**old, *new)).collect();
-        let pairs = match_songs(db, &gone, &new, &found)?;
+        let pairs = match_songs(db, &gone, &new, &found, &collected.states)?;
         // The rest of them is not in these folders: all or none, as above.
-        if pairs.is_empty() || (stats.some_folders && pairs.len() < gone.len()) {
+        if stats.some_folders && pairs.len() < gone.len() {
             return Ok(());
         }
         let to: HashMap<&str, &str> = pairs
@@ -1010,15 +1013,22 @@ impl<'a> Moves<'a> {
             })
             .collect();
         // Those the files were in too: another may have taken the name.
-        let folders: HashSet<&str> = pairs
-            .iter()
-            .flat_map(|&(g, n)| [gone[g].folder.as_str(), new[n].folder.as_str()])
-            .collect();
+        folders.extend(
+            pairs
+                .iter()
+                .flat_map(|&(g, n)| [gone[g].folder.clone(), new[n].folder.clone()]),
+        );
+        if folders.is_empty() {
+            return Ok(());
+        }
         self.follow(db, found, &mut HashMap::new())?;
         let known = db.file_states()?;
-        let mut again = Stats::default();
+        let mut again = Stats {
+            last_pass: true,
+            ..Default::default()
+        };
         for group in &collected.groups {
-            if !folders.contains(group.folder_key.as_str()) {
+            if !folders.contains(&group.folder_key) {
                 continue;
             }
             index_group(
@@ -1040,12 +1050,13 @@ impl<'a> Moves<'a> {
 }
 
 /// `(old, new)` indexes of the same songs. `found`: files that are known to have
-/// moved, by path.
+/// moved, by path. `on_disk`: every file there is.
 fn match_songs(
     db: &Db,
     olds: &[SongId],
     news: &[SongId],
     found: &[(&str, &str)],
+    on_disk: &HashMap<String, (i64, i64)>,
 ) -> Result<Vec<(usize, usize)>> {
     let mut pairs = match_same_song(olds, news);
     let mut homes: HashSet<(&str, &str)> = pairs
@@ -1056,22 +1067,29 @@ fn match_songs(
         homes.extend(folders_above(old).flat_map(|a| folders_above(new).map(move |b| (a, b))));
     }
     let mut as_long = Vec::new();
+    let mut together: HashMap<(&str, &str), usize> = HashMap::new();
     for (o, n) in match_same_length(olds, news, &pairs, &homes) {
         if !db.has_another_as_long(&olds[o], &news[n])? {
+            *together
+                .entry((&olds[o].folder, &news[n].folder))
+                .or_default() += 1;
             as_long.push((o, n));
         }
     }
-    // One that left its name to another file of the library was renamed. If there is
-    // no telling, the track may as well be gone, and the file be a new one.
-    loop {
-        let known = pairs.iter().chain(&as_long).map(|&(_, n)| &*news[n].rel);
-        let taken: HashSet<&str> = found.iter().map(|(_, new)| *new).chain(known).collect();
-        let before = as_long.len();
-        as_long.retain(|&(o, n)| taken.contains(&*olds[o].rel) || olds[o].shares_a_sign(&news[n]));
-        if as_long.len() == before {
-            break;
-        }
-    }
+    // Signs that it moved: names that go from one file to another, others that went
+    // the same way. Without any, a track may as well have been deleted, and a new one
+    // last as long.
+    let left = found.iter().map(|(old, _)| *old);
+    let left: HashSet<&str> = left.chain(olds.iter().map(|s| s.rel.as_str())).collect();
+    as_long.retain(|&(o, n)| {
+        let (old, new) = (&olds[o], &news[n]);
+        let (from, to) = (folder_of(&old.rel), folder_of(&new.rel));
+        on_disk.contains_key(&old.rel)
+            || left.contains(new.rel.as_str())
+            || (from != to && homes.contains(&(from, to)))
+            || together[&(old.folder.as_str(), new.folder.as_str())] > 1
+            || old.shares_a_sign(new)
+    });
     pairs.extend(as_long);
     Ok(pairs)
 }
@@ -1223,8 +1241,11 @@ struct Stats {
     /// Tracks whose file is of another length now, and what it is.
     replaced: Vec<(SongId, SongId)>,
     /// Not the whole library: what was at the path of one of those may be in a
-    /// folder that is not looked at, and its row stays as it is.
+    /// folder that is not looked at.
     some_folders: bool,
+    /// It is known where those have gone. Until then their rows stay as they are:
+    /// a scan that is stopped has to find the same again.
+    last_pass: bool,
 }
 
 /// One album worth of files, already resolved to display names.
@@ -1739,7 +1760,7 @@ fn index_group(
                         if is_another_length(was.duration_ms, meta.duration_ms) {
                             let is = meta.song_id(rel, &group.artist, &group.folder_key);
                             replaced.push((was, is));
-                            if stats.some_folders {
+                            if !stats.last_pass {
                                 continue;
                             }
                         }

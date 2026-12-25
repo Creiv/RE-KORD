@@ -15,7 +15,7 @@ use crate::metadata::sidecar::{self, FIELDS};
 use anyhow::Result;
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use tracing::warn;
 
 pub(super) type Row = Map<String, Value>;
@@ -141,10 +141,10 @@ pub(super) fn follow(
         .partition(|(_, folder)| !folder.arrived.is_empty());
     for (&at, folder) in arrivals.into_iter().chain(others) {
         let dir = root.join(at);
-        // The disk of this one is away, or its files have gone elsewhere again: the
-        // sidecar has to wait for whoever is there next.
+        // The disk of this one is away, or all has gone elsewhere again: what is
+        // there next has to wait for the catalog.
         let waits = !folder.arrived.is_empty() || behind.contains(at);
-        if waits && audio_files(&dir).is_empty() {
+        if waits && is_bare(&dir) {
             out.behind.insert(at.to_string());
             continue;
         }
@@ -181,6 +181,12 @@ pub(super) fn follow(
         follow_albums(db, root, moved, &folders, &mut out)?;
     }
     Ok(Some(out))
+}
+
+/// Neither music nor a sidecar: the place of a folder that is somewhere else.
+fn is_bare(dir: &Path) -> bool {
+    let sidecars = [sidecar::track_read_path(dir), sidecar::album_read_path(dir)];
+    !sidecars.iter().any(|path| path.is_file()) && audio_files(dir).is_empty()
 }
 
 /// None of the files is where the catalog has them: an empty mount point.
@@ -433,6 +439,32 @@ fn follow_albums(
         out.note(root, &dir, put_album(&dir, row));
     }
     Ok(())
+}
+
+/// What the sidecars of a folder in [`Followed::behind`] should say: songs, album.
+pub(super) fn of_folder(db: &Db, root: &Path, at: &str) -> Result<[Row; 2]> {
+    let dir = root.join(at);
+    let there = |path: PathBuf| sidecar::read_object(&path).as_object().cloned();
+    let songs = there(sidecar::track_read_path(&dir)).unwrap_or_default();
+    let album = there(sidecar::album_read_path(&dir)).unwrap_or_default();
+    let known = db.curated_tracks_in(at)?;
+    let folder = Folder {
+        mixed: true,
+        ..Default::default()
+    };
+    let mut now = folder.rows(at, &songs, &known, &HashMap::new());
+    now.retain(|name, _| known.contains_key(name));
+    // By tags the file is of the album that has the folder for itself.
+    let key = match db.grouped_by_tags() {
+        true => db.album_alone_in(at)?,
+        false => Some(at.to_string()),
+    };
+    let key = key.unwrap_or_default();
+    let album = match db.curated_album(&key)? {
+        Some(known) => album_row([(key.as_str(), &album)].into_iter(), &key, &known),
+        None => None,
+    };
+    Ok([now, album.unwrap_or_default()])
 }
 
 fn album_row<'a>(

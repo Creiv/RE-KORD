@@ -19,6 +19,11 @@ pub const FILE_TRACK_WPP: &str = "wpp-trackinfo.json";
 pub const FILE_ARTIST_INFO: &str = "kord-artistinfo.json";
 pub const FILE_ARTIST_IMAGE: &str = "kord-artistinfo.jpg";
 
+/// One with details of the songs or of the album of its folder.
+pub(crate) fn is_about_files(name: &str) -> bool {
+    [FILE_ALBUM, FILE_ALBUM_WPP, FILE_TRACK, FILE_TRACK_WPP].contains(&name)
+}
+
 /// RE-KORD's own sidecar files (and the legacy `wpp-*` ones): never read by
 /// the scan, so the library watcher ignores them.
 pub fn is_sidecar_name(name: &str) -> bool {

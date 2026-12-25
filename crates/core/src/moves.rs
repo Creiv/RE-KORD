@@ -203,12 +203,15 @@ impl SongId {
         folder(self) == folder(other) || (tag(self).is_some() && tag(self) == tag(other))
     }
 
+    fn stem(&self) -> &str {
+        let name = self.rel.rsplit('/').next().unwrap_or(&self.rel);
+        name.rsplit_once('.').map_or(name, |(stem, _)| stem)
+    }
+
     /// What it is called, without the number: by its title and by its file.
     fn names(&self) -> Vec<String> {
         use crate::db::text::{strip_number_prefix, track_display_title};
-        let stem = self.rel.rsplit('/').next().unwrap_or(&self.rel);
-        let stem = stem.rsplit_once('.').map_or(stem, |(stem, _)| stem);
-        let from_file = track_display_title(None, stem, &self.artist);
+        let from_file = track_display_title(None, self.stem(), &self.artist);
         [&self.title, &from_file]
             .into_iter()
             .map(|name| fold(strip_number_prefix(name)))
@@ -216,7 +219,8 @@ impl SongId {
             .collect()
     }
 
-    /// The same number in the album, or a name of one in a name of the other.
+    /// The same file name or number in the album, or a name of one in a name of the
+    /// other.
     pub(crate) fn shares_a_sign(&self, other: &Self) -> bool {
         let theirs = other.names();
         let meet = |a: &str, b: &str| {
@@ -226,7 +230,8 @@ impl SongId {
                 || (short.chars().count() >= MIN_NAME
                     && format!(" {long} ").contains(&format!(" {short} ")))
         };
-        (self.number.is_some() && self.number == other.number)
+        self.stem() == other.stem()
+            || (self.number.is_some() && self.number == other.number)
             || self
                 .names()
                 .iter()
@@ -623,6 +628,21 @@ pub fn follow_in_sidecars(db: &Db, music_root: &Path) -> bool {
         note_followed(db, &followed);
     }
     done
+}
+
+/// Folders whose sidecars could not be written and have the names of before, with
+/// what they should say: songs and album.
+pub(crate) fn sidecars_to_correct(
+    db: &Db,
+    music_root: &Path,
+) -> Result<BTreeMap<String, [serde_json::Map<String, Value>; 2]>> {
+    let behind = db.sidecars_behind()?.into_iter();
+    behind
+        .map(|at| {
+            let rows = sidecars::of_folder(db, music_root, &at)?;
+            Ok((at, rows))
+        })
+        .collect()
 }
 
 /// The rounds an account has still to follow, for what is not yet among its
@@ -1194,6 +1214,27 @@ mod tests {
         assert_eq!(hit(renamed_artist), 1);
         let untimed = [song("A/B/1.mp3", "T", 0, "A")];
         assert!(match_same_song(&untimed, &[song("A/C/1.mp3", "T", 0, "A")]).is_empty());
+    }
+
+    #[test]
+    fn signs_that_two_songs_are_one() {
+        let old = SongId {
+            number: Some(3),
+            ..song("A/B/03 - Duna.mp3", "La mia duna", 1, "A")
+        };
+        let hit = |s: SongId| old.shares_a_sign(&s);
+        assert!(hit(song("A/B/07 Düna.flac", "x", 1, "A")), "the file name");
+        assert!(hit(song("A/B/7.mp3", "La mia duna (live)", 1, "A")));
+        assert!(!hit(song("A/B/7.mp3", "Mia", 1, "A")));
+        assert!(!hit(song("A/B/7.mp3", "Another", 1, "A")));
+        let third = SongId {
+            number: Some(3),
+            ..song("A/B/x.mp3", "Another", 1, "A")
+        };
+        assert!(hit(third));
+        let nameless = song("A/B/1.mp3", "1", 1, "A");
+        assert!(!nameless.shares_a_sign(&song("A/B/2.mp3", "2", 1, "A")));
+        assert!(nameless.shares_a_sign(&song("A/C/1.mp3", "2", 1, "A")));
     }
 
     #[test]

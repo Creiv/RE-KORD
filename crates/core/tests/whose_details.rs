@@ -436,6 +436,41 @@ async fn a_restore_where_the_folder_can_only_be_read() {
     );
 }
 
+/// A backup made there says what the hub knows by now, also of the album, which here
+/// has another name than its folder.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_backup_where_the_folder_can_only_be_read() {
+    let old = Phone::empty("whose-ro-backup");
+    old.put("Trust me/01.mp3", "Low", "Trust", "Canada", 150);
+    old.put("Trust me/02.mp3", "Low", "Trust", "Tonight", 200);
+    old.scan().await;
+    old.title("Trust me/02.mp3", "Tonight (typed)").await;
+    old.label("Low/Trust", "Mine").await;
+    old.mv("Trust me/02.mp3", "Trust me/03.mp3");
+    old.mv("Trust me/01.mp3", "Trust me/02.mp3");
+    mode(&old.hub.root, &["Trust me"], 0o555);
+    old.scan().await;
+    let (zip, _) = build_backup_zip(&old.hub.state).unwrap();
+    mode(&old.hub.root, &["Trust me"], 0o755);
+
+    let phone = Phone::empty("whose-ro-backup-new");
+    std::fs::create_dir_all(phone.hub.root.join("Trust me")).unwrap();
+    for name in ["Trust me/02.mp3", "Trust me/03.mp3"] {
+        std::fs::copy(old.hub.root.join(name), phone.hub.root.join(name)).unwrap();
+    }
+    std::fs::rename(&old.hub.root, old.hub.base.join("gone")).unwrap();
+    restore_backup_zip(&phone.hub.state, zip).await.unwrap();
+    assert_eq!(phone.labels(), map(&[("Low/Trust", "Mine")]));
+    assert_eq!(
+        phone.titles(),
+        map(&[
+            ("Trust me/02.mp3", "Canada"),
+            ("Trust me/03.mp3", "Tonight (typed)")
+        ])
+    );
+}
+
 /// Plectr keeps its records by path: they are looked for like the rest.
 #[tokio::test]
 async fn plectr_records_are_found_in_other_folders() {
