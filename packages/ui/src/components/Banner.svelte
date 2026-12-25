@@ -21,6 +21,8 @@
     border-radius: var(--rk-radius);
     border: 1px solid var(--rk-line);
     font-size: var(--rk-fs-md);
+    /* Paths and addresses in it have no spaces to break at. */
+    overflow-wrap: anywhere;
   }
 
   .ok {
