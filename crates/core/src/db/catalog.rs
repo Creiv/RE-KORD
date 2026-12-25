@@ -21,6 +21,10 @@ pub struct SongName {
     pub rel_path: String,
     pub title: String,
     pub artist: String,
+    /// The one in the tags of the file, when it is another: in the folder of a
+    /// compilation `artist` is nobody's name, and says nothing elsewhere.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub tag_artist: String,
     pub album: String,
     pub duration_ms: i64,
 }
@@ -1142,13 +1146,17 @@ impl Db {
     /// Every track of the catalog by name.
     pub fn song_names(&self) -> Result<Vec<SongName>> {
         let conn = self.read();
-        let mut stmt = conn
-            .prepare("SELECT rel_path, title, artist_name, album_name, duration_ms FROM tracks")?;
+        let mut stmt = conn.prepare(
+            "SELECT rel_path, title, artist_name, album_name, duration_ms, tag_artist FROM tracks",
+        )?;
         let rows = stmt.query_map([], |r| {
+            let artist: String = r.get(2)?;
+            let in_tags: Option<String> = r.get(5)?;
             Ok(SongName {
                 rel_path: r.get(0)?,
                 title: r.get(1)?,
-                artist: r.get(2)?,
+                tag_artist: in_tags.filter(|name| *name != artist).unwrap_or_default(),
+                artist,
                 album: r.get(3)?,
                 duration_ms: r.get(4)?,
             })

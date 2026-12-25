@@ -387,7 +387,7 @@
   "msg.backupDownloaded": "Backup heruntergeladen. Bewahre es privat auf.",
   "msg.themeImported": "Theme importiert.",
   "msg.backupRestored": "Backup v{{version}} wiederhergestellt: {{tracks}}, {{favorites}}, {{playlists}}.",
-  "msg.backupRestoredFolder": "Der Musikordner des Backups ist nicht auf diesem Rechner: Der Hub behält seinen eigenen, {{folder}}.",
+  "msg.backupRestoredFolder": "Das Backup stammt aus einem anderen Musikordner: Der Hub behält seinen eigenen, {{folder}}.",
   "msg.backupRestoredKey": "Das Backup stammt von einem geschützten Hub: Ab jetzt wird dessen Zugangsschlüssel gebraucht.",
   "msg.backupRestoredSkipped": "Cover und Dateidetails wurden nicht neben die Musik gelegt: In den Ordner kann nicht geschrieben werden.",
   "msg.cookiesUploaded": "YouTube-Cookies hochgeladen.",

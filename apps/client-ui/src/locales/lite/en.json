@@ -102,7 +102,7 @@
   "albumMeta.deleteDone": "Album “{{name}}” deleted from the phone",
   "settings.restoreOk": "Backup restored: {{tracks}}, {{favorites}}, {{playlists}}.",
   "settings.restoreConfirm": "“{{name}}” replaces settings, favourites, playlists and play counts with the ones in the backup. This cannot be undone. A theme package only changes the look.",
-  "settings.restoreOkFolder": "The backup’s music folder is not here: the one from before stays, {{folder}}.",
+  "settings.restoreOkFolder": "The backup comes from another folder: here the one from before stays, {{folder}}.",
   "settings.discogsTokenSaved": "Discogs token saved.",
   "settings.integrationsFootnote": "The token stays on this phone, and in the backups you make.",
   "toast.syncPulled": "Library up to date.",

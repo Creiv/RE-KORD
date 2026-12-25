@@ -102,7 +102,7 @@
   "albumMeta.deleteDone": "Album „{{name}}“ vom Telefon gelöscht",
   "settings.restoreOk": "Backup wiederhergestellt: {{tracks}}, {{favorites}}, {{playlists}}.",
   "settings.restoreConfirm": "„{{name}}“ ersetzt Einstellungen, Favoriten, Playlists und Wiedergabezähler durch die aus dem Backup. Das lässt sich nicht rückgängig machen. Ein Theme-Paket ändert nur das Aussehen.",
-  "settings.restoreOkFolder": "Den Musikordner des Backups gibt es hier nicht: Der bisherige bleibt, {{folder}}.",
+  "settings.restoreOkFolder": "Das Backup stammt aus einem anderen Ordner: Hier bleibt der bisherige, {{folder}}.",
   "settings.discogsTokenSaved": "Discogs-Token gespeichert.",
   "settings.integrationsFootnote": "Der Token bleibt auf diesem Telefon und kommt in die Backups, die du machst.",
   "toast.syncPulled": "Bibliothek aktualisiert.",

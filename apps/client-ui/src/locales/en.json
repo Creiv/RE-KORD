@@ -220,7 +220,7 @@
   "settings.restoreConfirm": "“{{name}}” replaces the hub’s settings, accounts, favorites, playlists and play counts with the ones in the backup. This cannot be undone. A theme package only changes the look.",
   "settings.restoreConfirmYes": "Restore",
   "settings.restoreOk": "Restore ok — v{{version}} · {{tracks}} · {{favorites}} · {{playlists}}. Reload if needed.",
-  "settings.restoreOkFolder": "The backup's music folder is not on this device: the one from before stays, {{folder}}.",
+  "settings.restoreOkFolder": "The backup comes from another music folder: here the one from before stays, {{folder}}.",
   "settings.restoreOkSkipped": "Covers and file details were not put next to the music: the folder cannot be written.",
   "settings.legacyImport": "Import from legacy .kord folder…",
   "settings.importRunning": "Import… {{phase}}",

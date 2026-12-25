@@ -915,8 +915,9 @@ one is downloaded or restored, the hub's data folder needs that much free space.
   matched by name. Podcast sources are added to the ones already here. Legacy RE-KORD
   backups are recognised automatically. The access key set on this hub stays; a
   hub without one takes the backup's, and asks for it.
-- **On another machine**: if the music folder of the backup does not exist there, the hub
-  keeps the one it has, and says so when it is done. Favorites, playlists, play counts and
+- **On another machine**: if the music folder of the backup does not exist there, or one with
+  the same name does but the songs are in the hub's own, the hub keeps the one it has, and says
+  so when it is done. Favorites, playlists, play counts and
   moods find their songs even in other folders, as long as artist, album and title are the same.
   Those of songs that are not there are kept for when they are. Choose the music folder
   before restoring on a new hub: without one nothing is changed. With Docker, or when
