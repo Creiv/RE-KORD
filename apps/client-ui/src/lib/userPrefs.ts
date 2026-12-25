@@ -504,17 +504,39 @@ export function saveUserPrefs(prefs: UserPrefs, accountId?: string | null) {
   });
   prefsCache.set(id, stored);
   prefsVersion += 1;
+  unstoredPrefs.add(id);
+  storePendingUserPrefs(id);
+}
+
+/** Accounts whose prefs did not fit in the storage: the copy there is older. */
+const unstoredPrefs = new Set<string>();
+
+/**
+ * Write prefs an earlier save could not (storage full, private mode: this tab
+ * keeps working from memory). True when the stored copy is up to date.
+ */
+export function storePendingUserPrefs(accountId: string): boolean {
+  const prefs = prefsCache.get(accountId);
+  if (!unstoredPrefs.has(accountId) || !prefs) return true;
   try {
-    localStorage.setItem(prefsKey(id), JSON.stringify(stored));
+    localStorage.setItem(prefsKey(accountId), JSON.stringify(prefs));
   } catch {
-    /* quota / private mode: this tab keeps working from memory */
+    return false;
   }
+  unstoredPrefs.delete(accountId);
+  return true;
 }
 
 /** Drop the in-memory copy (another writer changed the stored blob). */
 export function invalidateUserPrefsCache(accountId?: string | null) {
-  if (accountId == null) prefsCache.clear();
-  else prefsCache.delete((accountId || "").trim() || "default");
+  if (accountId == null) {
+    prefsCache.clear();
+    unstoredPrefs.clear();
+  } else {
+    const id = (accountId || "").trim() || "default";
+    prefsCache.delete(id);
+    unstoredPrefs.delete(id);
+  }
   prefsVersion += 1;
 }
 

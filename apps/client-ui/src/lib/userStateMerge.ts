@@ -82,11 +82,11 @@ export function changedUserFields(
  * hub holds exactly that state, that is the agreed one. Rebasing on the older
  * base would add those plays a second time.
  */
-export function agreedBase(
-  base: SyncedUserFields,
+export function agreedBase<B extends SyncedUserFields | null>(
+  base: B,
   inflight: SyncedUserFields | null | undefined,
   server: SyncedUserFields,
-): SyncedUserFields {
+): B | SyncedUserFields {
   if (inflight && changedUserFields(inflight, server).length === 0) return inflight;
   return base;
 }

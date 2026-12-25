@@ -54,6 +54,7 @@ import {
   type CrossfadeSec,
   type UserPrefs,
 } from "./userPrefs";
+import { SyncBaseStore } from "./syncBase";
 import {
   agreedBase,
   changedUserFields,
@@ -360,8 +361,8 @@ class ClientSession {
   private editSeq = 0;
   private pushFailures = 0;
   private pushRetryTimer: ReturnType<typeof setTimeout> | null = null;
-  /** Fallback when localStorage refuses the sync base (quota / private mode). */
-  private syncBaseMem: { account: string; base: SyncBase } | null = null;
+  /** Last account state agreed with the hub (see `syncBase.ts`). */
+  private syncBase = new SyncBaseStore();
   private suppressUserStatePush = false;
   private prefsListenerBound = false;
   /**
@@ -838,11 +839,11 @@ class ClientSession {
       const local = loadUserPrefs();
       const localFields = fieldsFromPrefs(local);
       const remoteFields = syncedFieldsOf(remote);
-      const stored = this.readSyncBase(account);
+      const stored = opts.rebase ? this.syncBase.read(account) : null;
+      // A push whose answer was lost may have landed: see `agreedBase`.
+      const base = stored && agreedBase(stored.fields, stored.inflight, remoteFields);
       let fields: SyncedUserFields;
-      if (opts.rebase && stored) {
-        // A push whose answer was lost may have landed: see `agreedBase`.
-        const base = agreedBase(stored.fields, stored.inflight, remoteFields);
+      if (base) {
         // Nothing new here: the hub's copy is the truth, including removals
         // (a union would resurrect counts another device cleared).
         fields =
@@ -850,11 +851,11 @@ class ClientSession {
             ? rebaseUserState(base, localFields, remoteFields)
             : remoteFields;
       } else {
-        // No agreed base for this account on this device (first pull here,
-        // or a hub restore): the hub's copy is the account's truth. Local
-        // values may come from anywhere (an old build copied the default
-        // account's prefs into new accounts) and must never be unioned in
-        // and pushed back.
+        // No agreed base for this account on this device (first pull here, a
+        // hub restore, a storage too full to keep it): the hub's copy is the
+        // account's truth. Local values may come from anywhere (an old build
+        // copied the default account's prefs into new accounts) and must
+        // never be unioned in and pushed back.
         fields = {
           playCounts: { ...remoteFields.playCounts },
           recentRelPaths: [...remoteFields.recentRelPaths],
@@ -916,7 +917,7 @@ class ClientSession {
       // (re)bound, not on later pulls — a device must not flip the library
       // under someone who is browsing it.
       if (firstPull) this.applyLibraryPrefs(nextSettings);
-      this.writeSyncBase(account, {
+      this.syncBase.write(account, {
         revision: typeof remote.revision === "number" ? remote.revision : null,
         fields: remoteFields,
       });
@@ -939,18 +940,6 @@ class ClientSession {
       return true;
     }
     return false;
-  }
-
-  private readSyncBase(account: string): SyncBase | null {
-    const stored = loadSyncBase(account);
-    if (stored) return stored;
-    const mem = this.syncBaseMem;
-    return mem && mem.account === account ? mem.base : null;
-  }
-
-  private writeSyncBase(account: string, base: SyncBase) {
-    this.syncBaseMem = { account, base };
-    saveSyncBase(account, base);
   }
 
   private pendingLegacyQueue: {
@@ -1027,7 +1016,7 @@ class ClientSession {
       this.announcedRevision = Math.max(this.announcedRevision ?? 0, revision);
       return;
     }
-    if (revision != null && revision === this.readSyncBase(accountKey())?.revision) return;
+    if (revision != null && revision === this.syncBase.read(accountKey())?.revision) return;
     this.pullIfStale(0);
   }
 
@@ -1036,7 +1025,7 @@ class ClientSession {
     const announced = this.announcedRevision;
     if (announced == null || this.pushTask) return;
     this.announcedRevision = null;
-    const agreed = this.readSyncBase(accountKey())?.revision;
+    const agreed = this.syncBase.read(accountKey())?.revision;
     if (agreed == null || announced > agreed) this.pullIfStale(0);
   }
 
@@ -1085,7 +1074,7 @@ class ClientSession {
       const seq = this.editSeq;
       const prefs = loadUserPrefs();
       const local = fieldsFromPrefs(prefs);
-      const stored = this.readSyncBase(account);
+      const stored = this.syncBase.read(account);
       const fields = changedUserFields(stored?.fields ?? null, local);
       const settingKeys = [...this.dirtySettingKeys];
       if (!fields.length && !settingKeys.length) {
@@ -1110,13 +1099,13 @@ class ClientSession {
       for (const field of fields) {
         (sent as Record<string, unknown>)[field] = local[field];
       }
-      if (stored && fields.length) this.writeSyncBase(account, { ...stored, inflight: sent });
+      if (stored && fields.length) this.syncBase.write(account, { ...stored, inflight: sent });
       try {
         const res = await api.patchUserState(
           body,
           useKeepalive ? { keepalive: true } : undefined,
         );
-        this.writeSyncBase(account, {
+        this.syncBase.write(account, {
           revision: typeof res?.revision === "number" ? res.revision : null,
           fields: sent,
         });
@@ -2674,51 +2663,10 @@ function isPermanentRejection(e: unknown): boolean {
   );
 }
 
-/** Last state this client and the hub agreed on, per account (shared by tabs). */
-type SyncBase = {
-  revision: number | null;
-  fields: SyncedUserFields;
-  /** State a push sent whose answer has not come back (see `agreedBase`). */
-  inflight?: SyncedUserFields | null;
-};
-
-const SYNC_BASE_PREFIX = "rekord.next.userStateSync.";
 const SYNCED_SETTINGS_PREFIX = "rekord.next.syncedSettings.";
 
 function accountKey(): string {
   return (getSelectedAccountId() || "").trim() || "default";
-}
-
-/**
- * Kept in localStorage, not in memory: tabs share the prefs, so they must
- * share what "already on the hub" means too, or one tab's pushed plays would
- * be counted again by the other on a conflict.
- */
-function loadSyncBase(account: string): SyncBase | null {
-  try {
-    const raw = localStorage.getItem(SYNC_BASE_PREFIX + account);
-    if (!raw) return null;
-    const parsed = JSON.parse(raw) as { revision?: unknown; fields?: unknown; inflight?: unknown };
-    const revision = Number(parsed.revision);
-    return {
-      revision: parsed.revision != null && Number.isFinite(revision) ? revision : null,
-      fields: syncedFieldsOf(parsed.fields as Record<string, unknown>),
-      inflight:
-        parsed.inflight && typeof parsed.inflight === "object"
-          ? syncedFieldsOf(parsed.inflight as Record<string, unknown>)
-          : null,
-    };
-  } catch {
-    return null;
-  }
-}
-
-function saveSyncBase(account: string, base: SyncBase) {
-  try {
-    localStorage.setItem(SYNC_BASE_PREFIX + account, JSON.stringify(base));
-  } catch {
-    /* quota: the in-memory copy still works for this tab */
-  }
 }
 
 function loadSyncedSettingsCache(account: string): Record<string, unknown> {
