@@ -535,6 +535,14 @@ class PlayerController {
   private persistSuspended = false;
   private restoringSession = false;
   private sessionRestored = false;
+  /**
+   * The queue on show is what this device kept, put back before the hub was
+   * heard: nothing of it is saved or sent as new, and a newer one on the hub
+   * still takes its place. Ends at the first thing done with it.
+   */
+  private provisional = false;
+  /** It ended that way: the hub has yet to be told that this queue counts. */
+  private keptUnsent = false;
   /** Tracks in a row that failed to load (missing / unreadable files). */
   private consecutiveErrors = 0;
   /** Set while the hub is unreachable: what to resume once it is back. */
@@ -930,6 +938,8 @@ class PlayerController {
         reconnectAt = Math.max(0, at);
         return;
       }
+      // Nobody asked for it yet, and the hub may have another queue: play decides.
+      if (this.provisional && !wantPlay) return;
       this.consecutiveErrors += 1;
       if (this.consecutiveErrors >= MAX_CONSECUTIVE_TRACK_ERRORS) {
         this.consecutiveErrors = 0;
@@ -1351,6 +1361,7 @@ class PlayerController {
     const ahead = this.queue.findIndex((t, i) => i >= this.index && t.rel_path === relPath);
     const at = ahead >= 0 ? ahead : this.queue.findIndex((t) => t.rel_path === relPath);
     if (at < 0) return false;
+    this.keepSession();
     const track = this.queue[at]!;
     this.index = at;
     this.duration = this.knownDuration(track);
@@ -1486,6 +1497,7 @@ class PlayerController {
    */
   private persistPosition(force = false, deferSync = false) {
     if (this.restoringSession || this.restorePosition || this.persistSuspended) return;
+    if (this.provisional) return;
     const track = this.current;
     if (!track) return;
     const now = Date.now();
@@ -1619,6 +1631,7 @@ class PlayerController {
     this.lastPersistFirst = this.queue[0]?.rel_path ?? "";
     this.lastPersistCurrent = this.queue[this.index]?.rel_path ?? "";
     if (!listChanged && !cursorChanged) return;
+    this.keepSession();
     this.lastQueueListSig = listSig;
     this.queueUpdatedAt = Date.now();
     savePersistedSessionQueue(this.boundAccount, this.queue, this.index, this.queueUpdatedAt);
@@ -1672,6 +1685,7 @@ class PlayerController {
     nativeLog(`taking over from the shell at ${Math.round(d.time ?? 0)}s${d.playing ? ", playing" : ""}`);
     this.cancelPendingLoad();
     this.abortCrossfade();
+    this.keepSession();
     this.index = at;
     const time = d.time ?? 0;
     this.startAtNext = time >= 1 && d.path ? { relPath: d.path, time } : null;
@@ -1750,6 +1764,21 @@ class PlayerController {
    * Pass `preferred` (the hub's copy, when newer) to restore that instead.
    */
   restorePersistedQueue(catalog: Track[] = [], preferred?: QueueSnapshot | null): boolean {
+    // Notices a queue changed a moment ago.
+    if (this.provisional) this.flushPersistQueue();
+    if (this.provisional) {
+      this.provisional = false;
+      const mine = this.localQueueSnapshot()?.updatedAt ?? 0;
+      if (!preferred?.relPaths.length || (preferred.updatedAt || 0) <= mine) {
+        this.adoptCatalog(catalog);
+        return true;
+      }
+      this.sessionRestored = false;
+      this.queue = [];
+      this.outage = null;
+      this.restorePosition = null;
+      this.queueUpdatedAt = 0;
+    }
     if (this.sessionRestored) return false;
     // User already started listening during bootstrap — keep that session.
     if (this.playing || this.queue.length > 0) {
@@ -1794,9 +1823,54 @@ class PlayerController {
     return ok;
   }
 
-  /** Whether the player has already restored (or started) a session. */
+  /** Whether the player has already restored (or started) a session, for good. */
   get sessionWasRestored(): boolean {
-    return this.sessionRestored;
+    return this.sessionRestored && !this.provisional;
+  }
+
+  /**
+   * At the start of the app: the bound account's saved queue, title and
+   * position at once, paused, before anything is asked to the hub.
+   * `restorePersistedQueue` then has the last word. With `load` false the
+   * file is not asked for yet (the hub's address may still be in question).
+   */
+  restoreAtOnce(load: boolean) {
+    if (!this.sessionRestored && !this.playing && !this.queue.length) {
+      const persisted = loadPersistedSessionQueue(this.boundAccount);
+      if (!persisted?.tracks.length) return;
+      this.sessionRestored = true;
+      this.provisional = true;
+      this.queueUpdatedAt = persisted.updatedAt ?? 0;
+      this.hydrateQueueSnapshot(persisted.tracks, persisted.currentIndex);
+    }
+    const a = this.activeAudio();
+    if (load && this.provisional && this.current && !this.remote && !a.getAttribute("src")) {
+      this.setSrc(a, mediaUrl(this.current.rel_path));
+    }
+  }
+
+  /** The queue put back at the start is being used: from now on it is the account's. */
+  private keepSession() {
+    if (!this.provisional) return;
+    this.provisional = false;
+    this.keptUnsent = true;
+    this.queueUpdatedAt = Date.now();
+    savePersistedSessionQueue(this.boundAccount, this.queue, this.index, this.queueUpdatedAt);
+  }
+
+  /** The hub's state is in: what was kept over it goes there. */
+  sendKeptSession() {
+    if (!this.keptUnsent) return;
+    this.keptUnsent = false;
+    this.emitQueueSync(true, true, true);
+  }
+
+  /** The catalog is in: queued tracks take its rows (ids, titles, covers). */
+  adoptCatalog(catalog: Track[]) {
+    if (!this.queue.length) return;
+    const queued = new Set(this.queue.map((t) => t.rel_path));
+    const rows = new Map(catalog.filter((t) => queued.has(t.rel_path)).map((t) => [t.rel_path, t]));
+    this.patchTracks((t) => rows.get(t.rel_path));
   }
 
   private hydrateQueueSnapshot(
@@ -1844,7 +1918,7 @@ class PlayerController {
           // Show it at once; the element seeks when metadata arrives.
           this.currentTime = at;
         }
-        this.setSrc(audio, mediaUrl(track.rel_path));
+        if (!this.provisional) this.setSrc(audio, mediaUrl(track.rel_path));
         this.updateMediaSession(track);
       }
       this.lastQueueListSig = this.queueListSig();
@@ -1852,9 +1926,11 @@ class PlayerController {
       this.lastPersistLen = this.queue.length;
       this.lastPersistFirst = this.queue[0]?.rel_path ?? "";
       this.lastPersistCurrent = this.queue[this.index]?.rel_path ?? "";
-      if (!this.queueUpdatedAt) this.queueUpdatedAt = Date.now();
-      savePersistedSessionQueue(this.boundAccount, this.queue, this.index, this.queueUpdatedAt);
-      if (this.restorePosition) {
+      if (!this.provisional) {
+        if (!this.queueUpdatedAt) this.queueUpdatedAt = Date.now();
+        savePersistedSessionQueue(this.boundAccount, this.queue, this.index, this.queueUpdatedAt);
+      }
+      if (this.restorePosition && !this.provisional) {
         savePersistedPosition(this.boundAccount, {
           relPath: this.restorePosition.relPath,
           time: this.restorePosition.time,
@@ -1879,7 +1955,8 @@ class PlayerController {
     const had = this.queue.length > 0;
     // The binding may already point elsewhere (another tab, a dead account):
     // then the snapshot must not reach the hub sync, which speaks for it.
-    const sync = opts?.sync !== false;
+    // Nor must one put back from this device that nobody used: it is no news.
+    const sync = opts?.sync !== false && !this.provisional;
     const syncFn = this.queueSync;
     if (!sync) this.queueSync = null;
     if (this.remote) this.remote.pause();
@@ -1899,6 +1976,8 @@ class PlayerController {
       this.abortCrossfade();
       this.cancelPendingSeek();
       this.manualQueuedPaths.clear();
+      this.provisional = false;
+      this.keptUnsent = false;
       this.expectPause("user");
       this.playRetry = false;
       this.deck0.pause();
@@ -3170,6 +3249,7 @@ class PlayerController {
 
   async toggle() {
     if (!this.current) return;
+    this.keepSession();
     if (this.remote) {
       if (this.playing) this.remote.pause();
       else this.remote.play();
@@ -3329,6 +3409,7 @@ class PlayerController {
     if (!this.guards.allowSeek(opts)) return;
     // A live stream has no timeline.
     if (isLiveTrack(this.current)) return;
+    this.keepSession();
     const target = Math.max(0, seconds);
     this.currentTime = target;
     if (this.remote) {
@@ -3869,6 +3950,7 @@ class PlayerController {
     // Holds deck references across awaits: no deck may be swapped meanwhile.
     this.deckOpsInFlight += 1;
     if (autoplay) {
+      this.keepSession();
       // Means to play from now on: with the screen locked right after a tap the
       // Android shell must not let the WebView sleep before the first sound.
       this.autoplayPauseGen = this.pauseGen;

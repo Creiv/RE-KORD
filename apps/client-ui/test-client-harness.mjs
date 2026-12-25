@@ -151,6 +151,7 @@ export class FakeAudio extends EventTarget {
   get src() { return this._src ? new URL(this._src, location.href).href : ""; }
   set src(v) {
     this._src = v;
+    this.asked = false;
     FakeAudio.requested.push(decodeURIComponent(v));
   }
   get currentSrc() { return this.src; }
@@ -179,11 +180,14 @@ export class FakeAudio extends EventTarget {
     this.readyState = 0;
     this.duration = NaN;
     this.wantsPlay = false;
+    this.asked = true;
     if (!this._src || [...hung].some((h) => this.path().includes(h))) return;
     this.answer();
   }
   play() {
     if (this.readyState === 0) {
+      // Set but never loaded: play starts the load, as in browsers.
+      if (!this.asked) this.load();
       this.wantsPlay = true;
       return new Promise(() => {});
     }

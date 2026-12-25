@@ -33,6 +33,7 @@
   onMount(() => {
     const unbindPlayer = session.bindPlayer();
     const unbindWindow = session.bindWindow();
+    session.restoreOnDevice();
     void connectGate.decideOnStart().then((ready) => {
       // A hub that wants an access key starts the app once it is accepted.
       if (ready && connectGate.phase === "app") start();

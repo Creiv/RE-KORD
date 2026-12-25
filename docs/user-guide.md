@@ -353,7 +353,9 @@ and find everything else under **"More track actions"**.
 **"Queue"** lists what plays next. Drag rows (or use the up and down arrows) to reorder,
 remove tracks, **"Go to current track"**, **"Clear"**, or type a name and **"Save as
 playlist"**. The queue is saved per account on the hub, so it follows you to other
-devices.
+devices. The app opens with the queue, track and position it had on this device, at once
+and paused, even while the hub does not answer; a newer queue left by another device
+takes its place when the hub answers, unless you started playing in the meantime.
 
 ### Playlists
 

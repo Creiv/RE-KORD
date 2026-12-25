@@ -583,7 +583,10 @@ class ClientSession {
    * of its own, and is then cleared on the hub so it never comes back.
    */
   private restoreListeningSession() {
-    if (player.sessionWasRestored) return;
+    if (player.sessionWasRestored) {
+      if (this.userStateHydrated) player.sendKeptSession();
+      return;
+    }
     const hubQueue = this.hubQueueSnapshot();
     const legacy = this.pendingLegacyQueue;
     const legacyPaths = (legacy?.relPaths ?? []).filter(
@@ -1341,6 +1344,8 @@ class ClientSession {
         player.reloadExclusionsFromPrefs();
       }
       this.status = this.stats?.scanning ? "indexing" : "online";
+      // Also when the hub was away at the start, for however long.
+      if (this.userStateHydrated && this.catalogLoaded) this.restoreListeningSession();
       if (failures.length) {
         const message = tp("core.refresh.partial", failures.length, {
           error: describeError(failures[0]),
@@ -1643,12 +1648,33 @@ class ClientSession {
   }
 
   /**
+   * The queue, title and position this device kept for its account, paused,
+   * without waiting for anything: the media controls and the Android shell have
+   * something to show and to play even with a slow or missing hub. Called as the
+   * page opens, before the hub's address is settled, and again by `bootstrap`.
+   */
+  restoreOnDevice(load = false) {
+    const account = getSelectedAccountId();
+    if (!account || (this.activeAccountId && this.activeAccountId !== account)) return;
+    this.bindPlayerAccount(account);
+    player.restoreAtOnce(load);
+  }
+
+  /** What the player holds of another account goes, and stays that account's. */
+  private bindPlayerAccount(account: string | null) {
+    if (player.accountId !== (account?.trim() || "default")) player.releaseAccount({ sync: false });
+    player.bindAccount(account);
+  }
+
+  /**
    * Boot: wait for the hub (and optional background first-scan) so the UI
    * does not stick on an empty library / missing covers after a cold start.
-   * Session queue restore is always on (queue + currentIndex only).
+   * The listening session is there already (`restoreOnDevice`) and meets the
+   * hub's data as soon as it is in (`runRefresh`).
    */
   async bootstrap(maxWaitMs = 90_000) {
     this.ensurePrefsSync();
+    this.restoreOnDevice(true);
     // OS "like" button → favourites, which only this store can reach.
     player.setFavoriteToggle(() => void this.toggleFavoriteCurrent());
     // The connect gate just asked the hub "health + accounts": reuse that
@@ -1665,7 +1691,8 @@ class ClientSession {
     }
     // Account id may have been bound just now — re-paint from that key before pull.
     this.activeAccountId = getSelectedAccountId();
-    player.bindAccount(this.activeAccountId);
+    this.bindPlayerAccount(this.activeAccountId);
+    player.restoreAtOnce(true);
     this.hydrateThemeFromLocal();
     notifyUserPrefsReplaced(this.activeAccountId);
     const started = Date.now();
@@ -1690,7 +1717,7 @@ class ClientSession {
       this.tryRestoreListeningSession();
       return;
     }
-    this.tryRestoreListeningSession();
+    if (this.status !== "offline") this.tryRestoreListeningSession();
   }
 
   /**
@@ -1841,6 +1868,7 @@ class ClientSession {
     this.catalogLoaded = true;
     // Moved while this device was away: the queue it kept has the old paths.
     this.followMoves(trackMoves([...before, ...player.queue], items, () => true), false, items);
+    player.adoptCatalog(items);
     try {
       const cursor = await api.libraryChanges(null);
       if (account !== accountKey()) return;
