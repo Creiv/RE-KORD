@@ -35,7 +35,7 @@ import {
   setAccessKey,
   type AccessKeyReason,
 } from "./accessKey";
-import { hubEvents } from "./hubEvents.svelte";
+import { hubEvents, type HubEventKind } from "./hubEvents.svelte";
 import {
   formatBytes,
   formatDateTime,
@@ -97,6 +97,11 @@ export type PruneNotice = {
 /** Activity line the hub writes when the guard kept vanished tracks. */
 const PRUNE_ACTIVITY_RE = /^(\d+) tracce non trovate ma mantenute: (.+)$/;
 
+/** Requests while a job runs: one round every 1.5 s at most, asked by events or not. */
+const POLL_MS = 1500;
+/** A starting tunnel, when no event can tell how it went. */
+const TUNNEL_CHECK_MS = 2000;
+
 function today(): string {
   const d = new Date();
   const pad = (n: number) => String(n).padStart(2, "0");
@@ -154,6 +159,15 @@ class AdminSession {
   hasAccessKey = $state(getAccessKey() != null);
 
   private pollTimer: ReturnType<typeof setInterval> | null = null;
+  /** Fallback ticks while the event stream is up: one in seven (about 10 s). */
+  private pollTick = 0;
+  private eventPollTimer: ReturnType<typeof setTimeout> | null = null;
+  private polledAt = 0;
+  /** The library moved while a section without its numbers was open. */
+  private statsStale = false;
+  private hadStream = false;
+  private tunnelTimer: ReturnType<typeof setTimeout> | undefined;
+  private remoteReads = 0;
 
   constructor() {
     // Any call refused for the key (changed on the hub, forgotten) lands here.
@@ -162,24 +176,34 @@ class AdminSession {
       this.keyRetryAfter = retryAfter;
       this.stopPolling();
     });
-    // Hub ≥ 5.3 says when jobs or the library change: one poll per hint,
-    // coalesced, instead of one every 1.5 s while a job runs.
-    hubEvents.start((kind) => {
-      if (kind !== "jobs" && kind !== "library") return;
-      if (this.keyNeeded) return;
-      if (this.eventPollTimer != null) return;
-      this.eventPollTimer = setTimeout(() => {
+    // Hub ≥ 5.3 says what changed: it is read again if it is on screen.
+    hubEvents.start((kind) => this.hinted(kind));
+  }
+
+  private hinted(kind: HubEventKind) {
+    if (this.keyNeeded) return;
+    // The stream is back after a drop, or the page after a while in the background:
+    // whatever happened meanwhile sent no event here.
+    const back = kind === "hello" && this.hadStream;
+    if (kind === "hello") this.hadStream = true;
+    if (kind === "remoteAccess" || back) void this.reloadRemote();
+    if (kind === "jobs" || kind === "library" || back) this.pollSoon();
+  }
+
+  /** One round for all the events that come before it. */
+  private pollSoon() {
+    if (this.eventPollTimer != null) return;
+    const wait = POLL_MS - (Date.now() - this.polledAt);
+    this.eventPollTimer = setTimeout(
+      () => {
         this.eventPollTimer = null;
         void this.poll();
-      }, 300);
-    });
+      },
+      Math.min(POLL_MS, Math.max(300, wait)),
+    );
   }
 
   /** The prompt stored a working key (or the hub needs none): reload everything. */
-  private eventPollTimer: ReturnType<typeof setTimeout> | null = null;
-  /** Fallback ticks while the event stream is up: one in seven (about 10 s). */
-  private pollTick = 0;
-
   keyAccepted() {
     hubEvents.restart();
     this.keyNeeded = null;
@@ -344,6 +368,7 @@ class AdminSession {
         api.machineAccess(),
       ]);
       this.stats = stats;
+      this.statsStale = false;
       this.musicRoot = path.music_root ?? "";
       this.musicRootLocked = path.lockedByEnv === true;
       this.access = access;
@@ -365,7 +390,10 @@ class AdminSession {
         case "status":
         case "diagnostics":
           this.diagnostics = await api.diagnostics();
-          if (section === "status") await this.loadScanActivity();
+          if (section === "status") {
+            await this.loadStaleStats();
+            await this.loadScanActivity();
+          }
           break;
         case "library":
           [this.layout, this.watcher, this.diagnostics, this.embedded] = await Promise.all([
@@ -374,6 +402,7 @@ class AdminSession {
             api.diagnostics(),
             api.embedded().catch(() => null),
           ]);
+          await this.loadStaleStats();
           await this.loadScanActivity();
           break;
         case "jobs":
@@ -391,13 +420,17 @@ class AdminSession {
         case "integrations":
           this.config = await api.config();
           break;
-        case "network":
-          [this.remote, this.power, this.accessKeyStatus] = await Promise.all([
+        case "network": {
+          const [remote, power, key] = await Promise.all([
             api.remoteAccess(),
             api.power().catch(() => null),
             api.accessKeyStatus().catch(() => null),
           ]);
+          this.setRemote(remote);
+          this.power = power;
+          this.accessKeyStatus = key;
           break;
+        }
         case "backup":
           this.legacy = this.canManage ? await api.legacyImportStatus() : null;
           break;
@@ -405,6 +438,13 @@ class AdminSession {
     } catch (e) {
       this.fail(e);
     }
+  }
+
+  /** `refresh` reads them; events do only while they are on screen. */
+  private async loadStaleStats() {
+    if (!this.statsStale) return;
+    this.stats = await api.stats();
+    this.statsStale = false;
   }
 
   /**
@@ -457,7 +497,7 @@ class AdminSession {
       // Events drive the refresh when the stream is up; keep a slow safety net.
       if (hubEvents.connected && ++this.pollTick % 7 !== 0) return;
       void this.poll();
-    }, 1500);
+    }, POLL_MS);
   }
 
   stopPolling() {
@@ -466,23 +506,35 @@ class AdminSession {
     this.pollTimer = null;
   }
 
+  /** Read again what is on screen, and how the work followed here is going. */
   private async poll() {
+    this.polledAt = Date.now();
+    const { section } = this;
+    const following = this.pollTimer != null;
+    const numbers = following || section === "status" || section === "library";
+    if (!numbers) this.statsStale = true;
     try {
-      this.stats = await api.stats();
-      this.diagnostics = await api.diagnostics();
-      if (this.section === "jobs") this.jobs = await api.jobs();
-      if (this.section === "library") {
+      if (numbers) {
+        this.stats = await api.stats();
+        this.statsStale = false;
+      }
+      if (numbers || section === "diagnostics") this.diagnostics = await api.diagnostics();
+      if (section === "jobs") this.jobs = await api.jobs();
+      if (section === "library") {
         [this.watcher, this.embedded] = await Promise.all([
           api.watch(),
           api.embedded().catch(() => null),
         ]);
       }
-      const active = (this.diagnostics?.jobs.active ?? 0) > 0;
-      if (!this.scanning && !active) {
-        this.stopPolling();
-        if (this.section === "library" || this.section === "status") {
-          await this.loadScanActivity();
-        }
+      if (!numbers || this.scanning || (this.diagnostics?.jobs.active ?? 0) > 0) return;
+      // Announced only at the end of work that was followed: an event about
+      // anything else must not wipe the result on screen.
+      const ended = following && this.pollTimer != null;
+      if (ended) this.stopPolling();
+      if (this.section === "library" || this.section === "status") {
+        await this.loadScanActivity();
+      }
+      if (ended) {
         this.message = t("msg.libraryReady", {
           tracks: tp("count.tracks", this.stats?.track_count ?? 0),
         });
@@ -770,18 +822,53 @@ class AdminSession {
     });
   }
 
+  /** The tunnel as the hub has it now, if it is on screen. */
+  private async reloadRemote() {
+    if (this.section !== "network") return;
+    const read = ++this.remoteReads;
+    try {
+      const next = await api.remoteAccess();
+      if (read === this.remoteReads) this.setRemote(next);
+    } catch {
+      // Nobody asked for this one: the next check, or the Refresh button, tells.
+      this.watchTunnel();
+    }
+  }
+
+  private setRemote(next: RemoteAccessState) {
+    this.remote = next;
+    if (next.status !== "starting" && this.message === t("msg.tunnelStarting")) {
+      this.message =
+        next.status === "running" && next.publicUrl
+          ? t("msg.tunnelRunning", { url: next.publicUrl })
+          : "";
+    }
+    this.watchTunnel();
+  }
+
+  /** «Starting» is never the last word: how it ended comes as an event, or is asked for. */
+  private watchTunnel() {
+    clearTimeout(this.tunnelTimer);
+    if (this.remote?.status !== "starting" || this.section !== "network" || this.keyNeeded) return;
+    this.tunnelTimer = setTimeout(() => {
+      if (hubEvents.connected) this.watchTunnel();
+      else void this.reloadRemote();
+    }, TUNNEL_CHECK_MS);
+  }
+
   remoteStart() {
     return this.run(async () => {
-      this.remote = await api.remoteStart();
-      return this.remote.publicUrl
-        ? t("msg.tunnelRunning", { url: this.remote.publicUrl })
+      const next = await api.remoteStart();
+      this.setRemote(next);
+      return next.publicUrl
+        ? t("msg.tunnelRunning", { url: next.publicUrl })
         : t("msg.tunnelStarting");
     });
   }
 
   remoteStop() {
     return this.run(async () => {
-      this.remote = await api.remoteStop();
+      this.setRemote(await api.remoteStop());
       return t("msg.tunnelStopped");
     });
   }
@@ -790,14 +877,14 @@ class AdminSession {
     return this.run(async () => {
       const r = await api.remoteLogin();
       window.open(r.loginUrl, "_blank", "noopener");
-      this.remote = await api.remoteAccess();
+      this.setRemote(await api.remoteAccess());
       return r.note || t("msg.cloudflareLogin");
     });
   }
 
   remoteLogout() {
     return this.run(async () => {
-      this.remote = await api.remoteLogout();
+      this.setRemote(await api.remoteLogout());
       return t("msg.cloudflareLogout");
     });
   }

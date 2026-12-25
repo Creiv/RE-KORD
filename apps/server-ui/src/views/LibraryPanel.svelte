@@ -45,7 +45,7 @@
     />
   </Field>
   {#if admin.musicRootLocked}
-    <Banner tone="info">{t("library.root.lockedByEnv")}</Banner>
+    <div class="note"><Banner tone="info">{t("library.root.lockedByEnv")}</Banner></div>
   {/if}
   <ActionRow>
     {#if !admin.musicRootLocked}
@@ -272,6 +272,10 @@
     color: var(--rk-muted);
     font-size: var(--rk-fs-sm);
     line-height: var(--rk-lh);
+  }
+
+  .note {
+    margin: 0.6rem 0 0.7rem;
   }
 
   .check {
