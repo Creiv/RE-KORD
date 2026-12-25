@@ -503,6 +503,7 @@ test("'format not supported' with the hub reachable still falls back to the tran
   const playing = audible();
   assert.equal(playing.length, 1);
   assert.match(playing[0].path(), /transcode/);
+  assert.equal(playing[0].currentTime, 5, "from where it was, not from the top");
   assert.equal(player.current?.title, "Song 1");
 });
 
