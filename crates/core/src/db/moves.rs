@@ -3,11 +3,12 @@
 use super::keys::{track_key, TrackKey};
 use super::{field, Db};
 use crate::moves::{
-    remember, renamed_folders, MovedFiles, MovedTrack, Place, SongId, FOLLOWED_KEY, MOVED_KEY,
-    PENDING_KEY,
+    album_before, remember, renamed_folders, MovedFiles, MovedTrack, Place, SongId, FOLLOWED_KEY,
+    MOVED_KEY, PENDING_KEY,
 };
 use anyhow::Result;
 use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
+use std::cmp::Reverse;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path;
 
@@ -29,7 +30,8 @@ pub struct TrackMove<'a> {
 pub struct MoveScene<'a> {
     /// The moves with the same mark happened together.
     pub scan: &'a str,
-    /// Files of the catalog that are nowhere.
+    /// Files of the catalog that are nowhere, also when there is another one at
+    /// their path.
     pub gone: HashSet<&'a str>,
     /// Folders the moved files were in: not there any more.
     pub gone_folders: HashSet<&'a str>,
@@ -199,11 +201,13 @@ fn move_albums(
         if stay || lost > arrived {
             continue;
         }
+        let old_key: Option<String> = key.query_row(params![id], |r| r.get(0)).optional()?;
+        // Where most of them are; its own folder before another.
+        let at_home = |folder: &str| old_key.as_deref() == Some(folder);
         let main = folders
             .iter()
-            .max_by(|a, b| a.1.cmp(b.1).then_with(|| b.0.cmp(a.0)))
+            .max_by_key(|(folder, n)| (**n, at_home(folder), Reverse(**folder)))
             .map(|(folder, _)| *folder);
-        let old_key: Option<String> = key.query_row(params![id], |r| r.get(0)).optional()?;
         if let (Some(folder), Some(old_key)) = (main, old_key) {
             if old_key != folder && !going.iter().any(|a| a.folder == folder) {
                 going.push(AlbumMove {
@@ -214,7 +218,8 @@ fn move_albums(
             }
         }
     }
-    // Not into a folder that has an album of its own, unless that one leaves.
+    // Not into a folder that has an album of its own, unless that one leaves:
+    // one whose tracks got other names in there does not.
     // A row made for the new folder a moment ago has no tracks left, or those of
     // the same album that were found first; one whose files have all gone or
     // moved is of an album that was.
@@ -233,6 +238,10 @@ fn move_albums(
             let Some(there) = there.filter(|there| !leaving.contains(there)) else {
                 continue;
             };
+            if left.get(&there).is_some_and(|to| to.contains_key(a.folder)) {
+                blocked.insert(a.id);
+                continue;
+            }
             let mut rows = tracks.query(params![there])?;
             while let Some(r) = rows.next()? {
                 let rel = r.get_ref(1)?.as_str()?;
@@ -302,8 +311,13 @@ impl Db {
     /// sidecars. The same file already indexed at the new path gives way,
     /// unless it holds edits of its own: then it stays and takes over the
     /// favorites and playlists. Another file that was there takes its own away.
-    /// Returns how many moved.
-    pub fn move_tracks(&self, moves: &[TrackMove<'_>], scene: &MoveScene<'_>) -> Result<u64> {
+    /// Returns how many moved, and the albums that did (`folder_key` before and
+    /// after).
+    pub fn move_tracks(
+        &self,
+        moves: &[TrackMove<'_>],
+        scene: &MoveScene<'_>,
+    ) -> Result<(u64, Vec<(String, String)>)> {
         let mut conn = self.lock();
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let mut log: Vec<(String, String)> = read_meta(&tx, MOVED_KEY)?;
@@ -327,17 +341,10 @@ impl Db {
                             album: r.get(2)?,
                             artist: r.get(3)?,
                         };
-                        // Its album has the new name already.
-                        let is_in = |folder: &str| {
-                            let rest = mv.old_rel.strip_prefix(folder);
-                            rest.is_some_and(|rest| rest.starts_with('/'))
-                        };
-                        let mut albums = earlier.albums.iter();
-                        if let Some((old, _)) =
-                            albums.find(|(old, new)| *new == from.album && is_in(old))
-                        {
+                        let before = album_before(&earlier.albums, &mv.old_rel, &from.album);
+                        if let Some(old) = before {
                             from = Place {
-                                album: old.clone(),
+                                album: old.to_string(),
                                 artist: r.get(4)?,
                             };
                         }
@@ -356,7 +363,7 @@ impl Db {
             }
         }
         if rows.is_empty() {
-            return Ok(0);
+            return Ok((0, Vec::new()));
         }
         let ids: HashSet<i64> = rows.iter().map(|r| r.0).collect();
         let mut left: BTreeMap<i64, HashMap<&str, usize>> = BTreeMap::new();
@@ -419,11 +426,11 @@ impl Db {
         }
         let round = pending.last_mut().expect("pushed above");
         round.tracks.extend(done);
-        round.albums.extend(albums);
+        round.albums.extend(albums.iter().cloned());
         round.folders = renamed_folders(round, &scene.gone_folders, &scene.kept_folders);
         put_meta(&tx, PENDING_KEY, &pending)?;
         tx.commit()?;
-        Ok(count)
+        Ok((count, albums))
     }
 
     /// The paths, among these, that were a track's and are not any more.

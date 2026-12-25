@@ -282,6 +282,14 @@ impl World {
         self.log.push(format!("mvdir {from} {to}"));
     }
 
+    fn steps(&mut self) {
+        for _ in 0..1 + self.rng.below(4) {
+            if !self.settled {
+                self.step();
+            }
+        }
+    }
+
     fn step(&mut self) {
         let files = self.files();
         let Some(file) = self.rng.pick(&files) else {
@@ -714,9 +722,14 @@ impl World {
             let Some(mine) = self.known.get(id).filter(|_| self.retagged.contains(id)) else {
                 continue;
             };
-            let nothing = *mine == Mine::default();
-            let is_another =
-                told[rel] != *mine || (nothing && shown.contains(id) != self.shown.contains(id));
+            // What a sidecar says came with the folder: it is no sign of the row.
+            let row = Mine {
+                title: None,
+                genre: None,
+                ..mine.clone()
+            };
+            let is_another = told[rel] != *mine
+                || (row == Mine::default() && shown.contains(id) != self.shown.contains(id));
             if is_another && self.was.get(id).is_some_and(went) {
                 self.log.push(format!("{rel} = {id} is now {}", self.next));
                 self.dead.insert(*id);
@@ -962,10 +975,15 @@ fn typed(row: &Value, key: &str) -> Option<Option<String>> {
 }
 
 /// `MODEL_GAMES=200 cargo test --test moves_model`: many more of them, the
-/// same ones every time.
+/// same ones every time. `MODEL_SEED=2000153`: that one only.
 async fn play(part: u64) {
-    let games = std::env::var("MODEL_GAMES").map_or(6, |n| n.parse().unwrap());
-    for seed in part * 1_000_000..part * 1_000_000 + games {
+    let number = |name: &str| std::env::var(name).ok().map(|n| n.parse::<u64>().unwrap());
+    let first = part * 1_000_000;
+    let mut seeds = first..first + number("MODEL_GAMES").unwrap_or(6);
+    if let Some(seed) = number("MODEL_SEED") {
+        seeds = seed..seed + u64::from(seed / 1_000_000 == part);
+    }
+    for seed in seeds {
         let mut world = World::new(seed);
         for round in 0..8 {
             world.log.push(format!("-- seed {seed} scan {round}"));
@@ -977,10 +995,14 @@ async fn play(part: u64) {
             world.touch();
             world.shown = world.seen_by_the_kid();
             world.begin();
-            for _ in 0..1 + world.rng.below(4) {
-                if !world.settled {
-                    world.step();
-                }
+            world.steps();
+            // The hub is stopped before the followers, and the files change again.
+            if world.retagged.is_empty() && world.rng.chance(20) {
+                world.log.push("stopped after a scan".into());
+                let db = &world.hub.state.db;
+                rekord_core::scan::scan_library(db, &world.hub.root).unwrap();
+                world.albums = world.told_of_albums(db);
+                world.steps();
             }
             world.end();
         }

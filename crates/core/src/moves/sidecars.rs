@@ -37,6 +37,8 @@ struct Folder<'a> {
     /// Files went from here to another folder, or the other way round: the
     /// rows of those that stayed are looked at too.
     mixed: bool,
+    /// Files came from a folder that is not this one under its old name.
+    joined: bool,
 }
 
 fn split(rel: &str) -> Spot<'_> {
@@ -65,6 +67,7 @@ pub(super) fn follow(db: &Db, root: &Path, moved: &Moved<'_>) -> Result<bool> {
         here.arrived.insert(new, (at, old));
         if from != to {
             here.sources.extend([from, at].iter().filter(|s| **s != to));
+            here.joined |= at != to;
             for folder in [from, at, to] {
                 folders.entry(folder).or_default().mixed = true;
             }
@@ -107,10 +110,11 @@ pub(super) fn follow(db: &Db, root: &Path, moved: &Moved<'_>) -> Result<bool> {
                 let known = db.curated_tracks_in(at)?;
                 let mut now = folder.rows(at, rows, &known, &away);
                 // A row of nobody may have come with the files, and be of one
-                // that went elsewhere or stayed where they were.
+                // that went elsewhere (now or before) or stayed where they were:
+                // it does not wait for the next file with that name.
                 let of_others = |name: &str| {
                     let left = |from: &str| had.get(from).is_some_and(|names| names.contains(name));
-                    left(at) || folder.sources.iter().any(|from| left(from))
+                    folder.joined || left(at) || folder.sources.iter().any(|from| left(from))
                 };
                 now.retain(|name, _| known.contains_key(name) || !of_others(name));
                 if now.keys().any(|name| !known.contains_key(name)) {

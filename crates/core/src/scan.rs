@@ -4,7 +4,8 @@ use crate::embedded::tags::{EmbeddedPicture, EmbeddedTags, ReadRequest};
 use crate::embedded::EmbeddedOptions;
 use crate::layout::{self, is_audio_name, is_excluded_dir, LibraryLayout, LOOSE_ALBUM_FOLDER};
 use crate::moves::{
-    match_same_file, match_same_length, match_same_song, FileId, SongId, SONG_SLACK_MS,
+    album_before, match_same_file, match_same_length, match_same_song, FileId, SongId,
+    SONG_SLACK_MS,
 };
 use anyhow::{bail, Context, Result};
 use std::collections::{HashMap, HashSet};
@@ -535,6 +536,11 @@ struct Moves<'a> {
     used: HashSet<String>,
     /// All that was matched, old path and new.
     found: Vec<(String, &'a str)>,
+    /// Is the file at a path that is not new another recording? As far as it
+    /// was asked.
+    is_another: HashMap<&'a str, bool>,
+    /// `folder_key` before and after of the albums that followed their files.
+    albums: Vec<(String, String)>,
     moved: u64,
 }
 
@@ -577,6 +583,8 @@ impl<'a> Moves<'a> {
             fresh: HashSet::new(),
             used: HashSet::new(),
             found: Vec::new(),
+            is_another: HashMap::new(),
+            albums: Vec::new(),
             moved: 0,
         };
         if known.is_empty() {
@@ -680,15 +688,31 @@ impl<'a> Moves<'a> {
         self.new.extend(new.into_iter().map(|(f, ..)| f));
         self.found
             .extend(found.iter().map(|(old, f)| (old.clone(), f.rel)));
+        // In the albums these come from or go to.
+        let touched: HashSet<&str> = moves
+            .iter()
+            .flat_map(|mv| folders_above(&mv.old_rel).chain([mv.new_folder]))
+            .collect();
+        for (file, ..) in &self.changed {
+            if touched.contains(file.folder_key) {
+                let is_another = self.is_another.entry(file.rel);
+                is_another.or_insert_with(|| is_another_song(db, file));
+            }
+        }
+        let others = self.changed.iter().map(|(f, ..)| f.rel);
+        let others = others.filter(|rel| self.is_another.get(rel) == Some(&true));
         let (gone_folders, kept_folders) = self.folders();
         let scene = MoveScene {
             scan: &self.scan,
-            gone: self.gone.iter().map(|g| g.0.as_str()).collect(),
+            gone: (self.gone.iter().map(|g| g.0.as_str()))
+                .chain(others)
+                .collect(),
             gone_folders,
             kept_folders,
         };
-        let moved = db.move_tracks(&moves, &scene)?;
+        let (moved, albums) = db.move_tracks(&moves, &scene)?;
         self.moved += moved;
+        self.albums.extend(albums);
         // All out before any goes in: names may have gone round.
         for (old, _) in &found {
             known.remove(old);
@@ -916,9 +940,21 @@ impl<'a> Moves<'a> {
                 .map(|(_, rel, _)| rel)
                 .filter(|rel| fresh.contains(rel) || earlier.contains(*rel)),
         )?;
+        // By now they have been read.
+        let others: HashSet<&str> = replaced.iter().map(|(was, _)| was.rel.as_str()).collect();
+        for (file, ..) in &self.changed {
+            let is_another = others.contains(file.rel);
+            self.is_another.insert(file.rel, is_another);
+        }
         for (was, is) in replaced {
             gone.push(was);
             new.push(is);
+        }
+        // Where they were: their album may be elsewhere since.
+        for song in &mut gone {
+            if let Some(before) = album_before(&self.albums, &song.rel, &song.folder) {
+                song.folder = before.to_string();
+            }
         }
         let found = self.found.iter().map(|(old, new)| (old.as_str(), *new));
         let pairs = match_songs(db, &gone, &new, found)?;

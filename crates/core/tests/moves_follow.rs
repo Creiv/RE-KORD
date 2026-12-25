@@ -413,6 +413,138 @@ async fn an_album_renamed_and_partly_tagged_again() {
     }
 }
 
+/// Files of another album come into the folder of one whose own files all got
+/// other names: it is still that one's.
+#[tokio::test]
+async fn an_album_joined_by_another_and_renumbered() {
+    for theirs in 1..=4 {
+        let hub = Hub::new(&format!("joined-{theirs}"));
+        for i in 1..=3 {
+            put(&hub.root, &format!("ArtA/One/0{i}.wav"), 1500 * i);
+        }
+        for i in 1..=theirs {
+            put(&hub.root, &format!("ArtA/Two/0{i}.wav"), 1500 * (i + 3));
+        }
+        album_typed(&hub.root, "ArtA/One", "Label of One");
+        album_typed(&hub.root, "ArtA/Two", "Label of Two");
+        scan(&hub).await;
+        for i in 1..=3 {
+            let (old, new) = (format!("ArtA/One/0{i}.wav"), format!("ArtA/One/2-0{i}.wav"));
+            mv(&hub.root, &old, &new);
+        }
+        for i in 1..=theirs {
+            let (old, new) = (format!("ArtA/Two/0{i}.wav"), format!("ArtA/One/1-0{i}.wav"));
+            mv(&hub.root, &old, &new);
+        }
+        scan(&hub).await;
+        assert_eq!(labels(&hub), ["ArtA/One = Label of One"], "{theirs}");
+        let label = album_label(&hub.root, "ArtA/One");
+        assert_eq!(label.as_deref(), Some("Label of One"), "{theirs}");
+    }
+}
+
+/// Half of the files of an album go to a new one, and the others get other
+/// names: the album is the one that stays.
+#[tokio::test]
+async fn an_album_cut_in_half_and_renumbered() {
+    for new in ["ArtA/Best", "ArtA/Zero"] {
+        let hub = Hub::new(&format!("half-{}", &new[5..]));
+        put(&hub.root, "ArtA/One/01.wav", 1500);
+        put(&hub.root, "ArtA/One/02.wav", 3000);
+        album_typed(&hub.root, "ArtA/One", "Label of One");
+        scan(&hub).await;
+        mv(&hub.root, "ArtA/One/01.wav", &format!("{new}/01.wav"));
+        mv(&hub.root, "ArtA/One/02.wav", "ArtA/One/01.wav");
+        scan(&hub).await;
+        let mut now = [format!("{new} = -"), "ArtA/One = Label of One".into()];
+        now.sort();
+        assert_eq!(labels(&hub), now);
+        let label = album_label(&hub.root, "ArtA/One");
+        assert_eq!(label.as_deref(), Some("Label of One"));
+        assert_eq!(album_label(&hub.root, new), None);
+    }
+}
+
+/// Most of an album goes elsewhere, and what stays gets other tags and another
+/// name: it is looked for where it was, not where the album went.
+#[tokio::test]
+async fn a_retagged_file_left_behind_by_its_album() {
+    let hub = Hub::new("left-behind");
+    for i in 1..=3 {
+        put(&hub.root, &format!("ArtA/One/0{i}.wav"), 1500 * i);
+    }
+    put(&hub.root, "ArtB/Two/01.wav", 9000);
+    typed(&hub.root, "ArtA/One", &[("03.wav", "Third")]);
+    scan(&hub).await;
+    mv(&hub.root, "ArtA/One/01.wav", "ArtB/New/01.wav");
+    mv(&hub.root, "ArtA/One/02.wav", "ArtB/New/02.wav");
+    mv(&hub.root, "ArtA/One/03.wav", "ArtA/One/07.wav");
+    retag(&hub.root, "ArtA/One/07.wav");
+    scan(&hub).await;
+    let now = [
+        "ArtA/One/07.wav = Third",
+        "ArtB/New/01.wav = 01",
+        "ArtB/New/02.wav = 02",
+        "ArtB/Two/01.wav = 01",
+    ];
+    assert_eq!(catalog(&hub), now);
+}
+
+/// Two albums swap folder names, and in the place of a deleted file there is one
+/// of the other with other tags: it does not hold the album where it was.
+#[tokio::test]
+async fn folders_swapped_over_a_deleted_file_with_a_retagged_one() {
+    let hub = Hub::new("swapped-over");
+    for i in 1..=3 {
+        put(&hub.root, &format!("ArtA/One/0{i}.wav"), 1500 * i);
+    }
+    put(&hub.root, "ArtA/Two/01.wav", 6000);
+    put(&hub.root, "ArtA/Two/07.wav", 9000);
+    album_typed(&hub.root, "ArtA/Two", "Label of Two");
+    scan(&hub).await;
+    fs::remove_file(hub.root.join("ArtA/Two/01.wav")).unwrap();
+    swap(&hub.root, "ArtA/One", "ArtA/Two");
+    retag(&hub.root, "ArtA/Two/01.wav");
+    scan(&hub).await;
+    assert_eq!(labels(&hub), ["ArtA/One = Label of Two", "ArtA/Two = -"]);
+    let label = album_label(&hub.root, "ArtA/One");
+    assert_eq!(label.as_deref(), Some("Label of Two"));
+    assert_eq!(album_label(&hub.root, "ArtA/Two"), None);
+}
+
+/// The hub was stopped after a scan, and the files changed again: a sidecar that
+/// was put over another says nothing to the files that come later.
+#[tokio::test]
+async fn a_row_of_a_file_that_left_before_waits_for_nobody() {
+    let hub = Hub::new("left-before");
+    for i in 1..=3 {
+        put(&hub.root, &format!("ArtA/One/0{i}.wav"), 1500 * i);
+    }
+    put(&hub.root, "ArtA/Two/07.wav", 9000);
+    typed(
+        &hub.root,
+        "ArtA/One",
+        &[("01.wav", "First"), ("03.wav", "Third")],
+    );
+    scan(&hub).await;
+    mv(&hub.root, "ArtA/One/03.wav", "ArtB/Three/03.wav");
+    scan_library(&hub.state.db, &hub.root).unwrap();
+    for file in ["01.wav", "02.wav", "kord-trackinfo.json"] {
+        mv(
+            &hub.root,
+            &format!("ArtA/One/{file}"),
+            &format!("ArtA/Two/{file}"),
+        );
+    }
+    hub.state.rescan_path("ArtB/Three").await.unwrap();
+    scan(&hub).await;
+    assert_eq!(titles(&hub.root, "ArtA/Two"), json!({ "01.wav": "First" }));
+    assert_eq!(
+        titles(&hub.root, "ArtB/Three"),
+        json!({ "03.wav": "Third" })
+    );
+}
+
 /// Two album folders swap names; only one has a sidecar.
 #[tokio::test]
 async fn the_file_of_an_album_when_folders_swap_names() {

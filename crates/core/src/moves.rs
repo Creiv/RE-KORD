@@ -293,6 +293,22 @@ pub(crate) fn folder_of(rel: &str) -> &str {
     rel.rsplit_once('/').map_or("", |(folder, _)| folder)
 }
 
+/// The folder of the album a track was in, when that album has another name since.
+pub(crate) fn album_before<'a>(
+    renamed: &'a [(String, String)],
+    rel: &str,
+    now: &str,
+) -> Option<&'a str> {
+    let was_in = |folder: &str| {
+        let rest = rel.strip_prefix(folder);
+        rest.is_some_and(|rest| rest.starts_with('/'))
+    };
+    let mut before = renamed.iter().filter(|(_, new)| new == now);
+    before
+        .find(|(old, _)| was_in(old))
+        .map(|(old, _)| old.as_str())
+}
+
 /// [`MovedFiles::folders`] of a round. `gone`: folders the files were in that
 /// are not on the disk; `kept`: folders that still have a file they had, even if
 /// under another name. A folder whose name is there again was renamed when
