@@ -284,20 +284,21 @@ fn move_albums(
             .query_row(params![a.folder], |r| r.get(0))
             .optional()?;
         if let Some(there) = there {
-            let mut missing = false;
-            let mut rows = tracks.query(params![there])?;
-            while let Some(r) = rows.next()? {
-                let id: i64 = r.get(0)?;
-                if !moved.contains(&id) && gone.contains(r.get_ref(1)?.as_str()?) {
-                    missing = true;
-                } else {
-                    place.execute(params![id, a.id])?;
-                }
+            let theirs = tracks.query_map(params![there], |r| {
+                let is_missing = gone.contains(r.get_ref(1)?.as_str()?);
+                Ok((r.get::<_, i64>(0)?, is_missing))
+            })?;
+            let (missing, here): (Vec<_>, Vec<_>) = theirs
+                .collect::<rusqlite::Result<Vec<_>>>()?
+                .into_iter()
+                .partition(|(id, is_missing)| *is_missing && !moved.contains(id));
+            for (id, _) in here {
+                place.execute(params![id, a.id])?;
             }
-            if missing {
-                rename.execute(params![there, aside(there, a.folder)])?;
-            } else {
+            if missing.is_empty() {
                 conn.execute("DELETE FROM albums WHERE id = ?1", params![there])?;
+            } else {
+                rename.execute(params![there, aside(there, a.folder)])?;
             }
         }
         rename.execute(params![a.id, a.folder])?;
