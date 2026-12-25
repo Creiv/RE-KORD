@@ -168,7 +168,9 @@ Those of LITE alone are in `src/testLite`.
 to the activity: a WebView created again finds the same one. It listens on `127.0.0.1` on a
 port the system picks, and any other app of the phone could try that port, so it asks for an
 [access key](API.md#access-key): a random one at each start, kept in memory only. It is never in
-the settings, in a backup, in a log or on screen. `/admin` is not served.
+the settings, in a backup, in a log or on screen. Covers and songs carry it in their address, so
+everything this hub answers is `no-store`: the WebView keeps nothing of it on disk. `/admin` is not
+served.
 
 The page gets both from the Tauri command `lite_hub`:
 

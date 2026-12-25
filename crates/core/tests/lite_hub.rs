@@ -9,6 +9,7 @@ use rekord_core::access_key::KeySource;
 use rekord_core::backup::{build_backup_zip, restore_backup_zip};
 use rekord_core::desktop_hub::StartError;
 use rekord_core::lite_hub::{Address, Folders, LiteHub, Owner};
+use rekord_core::scan::ScanMode;
 use serde_json::{json, Value};
 use std::path::Path;
 use std::sync::Arc;
@@ -165,6 +166,32 @@ async fn the_page_of_the_app_is_let_in_and_nothing_else_is_served() {
         .build();
     let res = hub.send(site).await;
     assert_eq!(res.header("access-control-allow-origin"), None);
+}
+
+/// The key is in the address of covers and songs: what a browser keeps, it writes
+/// with its address.
+#[tokio::test]
+async fn nothing_it_answers_is_kept_on_disk() {
+    let (lite, key) = Hub::lite("lite-cache");
+    let full = Hub::new("full-cache");
+    for hub in [&lite, &full] {
+        hub.file("Low/Trust/01.mp3", &[0xFF, 0xFB, 0x90, 0x00]);
+        hub.file("Low/Trust/cover.jpg", b"\xFF\xD8\xFFcover");
+        hub.state.run_scan_mode(ScanMode::Full).await.unwrap();
+    }
+    let album = lite.state.db.list_albums().unwrap()[0].id;
+    let cover = format!("/api/v1/covers/album/{album}?v=1");
+    for uri in [cover.as_str(), "/media/Low/Trust/01.mp3?x=1"] {
+        let cached = |res: support::Resp| {
+            assert_eq!(res.status, StatusCode::OK, "{uri}");
+            res.header("cache-control").unwrap()
+        };
+        let with_key = format!("{uri}&accessKey={key}");
+        let on_the_phone = lite.send(req(Method::GET, &with_key).build()).await;
+        assert_eq!(cached(on_the_phone), "no-store", "{uri}");
+        let elsewhere = full.send(req(Method::GET, uri).build()).await;
+        assert!(cached(elsewhere).contains("max-age=31536000"), "{uri}");
+    }
 }
 
 #[tokio::test]
