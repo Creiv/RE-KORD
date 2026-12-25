@@ -119,10 +119,10 @@
       } else {
         await loadCatalogPane(true);
       }
-      await Promise.all([session.loadArtists(), session.loadAllAlbums()]);
     } catch {
       /* ignore */
     }
+    await session.librarySelectionChanged();
   }
 
   async function addArtistCatalog(artistId: string) {
