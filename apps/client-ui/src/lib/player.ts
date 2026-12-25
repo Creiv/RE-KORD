@@ -44,6 +44,7 @@ import {
   forgetNativeQueue,
   nativeLog,
   nativeQueueWanted,
+  pageInBackground,
   pushNativeIntent,
   pushNativeQueue,
 } from "./nativeMedia";
@@ -1200,8 +1201,7 @@ class PlayerController {
   private onAutoplayFailed(e: unknown) {
     const name = e instanceof DOMException ? e.name : "";
     if (name === "AbortError") return;
-    const hidden = typeof document !== "undefined" && document.visibilityState === "hidden";
-    if (hidden && name !== "NotSupportedError") {
+    if (pageInBackground() && name !== "NotSupportedError") {
       nativeLog(`play() refused in the background (${name || String(e)}): will retry`);
       this.playRetry = true;
       this.syncNativeIntent();
@@ -3507,7 +3507,7 @@ class PlayerController {
     this.pendingSeek = target;
     this.emitProgress();
     // Hidden pages get no animation frames (lock-screen seek): apply now.
-    if (typeof document !== "undefined" && document.visibilityState === "hidden") {
+    if (pageInBackground()) {
       this.applyPendingSeek();
       return;
     }

@@ -8,6 +8,7 @@ import android.os.Looper
 import android.os.PowerManager
 import android.os.SystemClock
 import android.util.Log
+import android.view.View
 import android.webkit.JavascriptInterface
 import android.webkit.WebView
 import org.json.JSONObject
@@ -213,6 +214,10 @@ object RekordMediaBridge {
     private const val ANSWER_MS = 3_000L
     /** A page that wakes up later than this no longer runs the command (see [PageCommand]). */
     private const val EXPIRY_MS = 2 * 60_000L
+    /** How long the page is kept awake for a command (longer than the watchdog's beat). */
+    private const val AWAKE_MS = 30_000L
+    /** Once it plays it stays awake by itself: the sound keeps it so. */
+    private const val PLAYING_REST_MS = 2_000L
 
     private val main = Handler(Looper.getMainLooper())
     private var wakeLock: PowerManager.WakeLock? = null
@@ -238,6 +243,47 @@ object RekordMediaBridge {
 
     /** Main thread: a command was dropped without reaching the page. */
     var onDropped: ((action: String) -> Unit)? = null
+
+    /** Tests only (`dumpsys … no-wake`): leaves a frozen page frozen. */
+    var neverWake = false
+    private var heldAwake = false
+    private val rest = Runnable { letRest() }
+
+    /**
+     * Main thread. Makes the page able to do what it is told next.
+     *
+     * Chromium freezes a page that is hidden and silent (after five minutes, one
+     * since version 139): scripts sent from here still run and answer, but events,
+     * timers and downloads wait until the page is seen again, so a play from the
+     * car was taken, answered and left without sound until someone turned the screen
+     * on. There is no call to unfreeze it: it is told that its window is visible,
+     * and the truth again a little later. Nothing is drawn meanwhile.
+     */
+    fun wake() {
+        val view = webView ?: return
+        view.onResume()
+        view.resumeTimers()
+        if (neverWake || view.windowVisibility == View.VISIBLE) return
+        heldAwake = true
+        view.dispatchWindowVisibilityChanged(View.VISIBLE)
+        main.removeCallbacks(rest)
+        main.postDelayed(rest, AWAKE_MS)
+    }
+
+    /** Main thread: the page plays, no need to keep it awake from here. */
+    fun onPlaying() {
+        if (!heldAwake) return
+        main.removeCallbacks(rest)
+        main.postDelayed(rest, PLAYING_REST_MS)
+    }
+
+    private fun letRest() {
+        main.removeCallbacks(rest)
+        if (!heldAwake) return
+        heldAwake = false
+        val view = webView ?: return
+        view.dispatchWindowVisibilityChanged(view.windowVisibility)
+    }
 
     fun attach(context: Context) {
         RekordLog.attach(context)
@@ -287,8 +333,7 @@ object RekordMediaBridge {
         // With the app in the background and the music paused, the WebView is suspended:
         // a play from the notification would talk to a sleeping player. Wake it up
         // first, then tell it what to do.
-        view.onResume()
-        view.resumeTimers()
+        wake()
         // A frozen page never answers. Asking again is safe (the command is numbered:
         // the page runs it once) and needed if the page was replaced in the meantime.
         main.removeCallbacks(answerCheck)
@@ -311,14 +356,20 @@ object RekordMediaBridge {
      * Fire-and-forget event for the page (watchdog heartbeat, network change).
      * No retry and no wake lock of its own (the playback wake lock is held while
      * these are sent), and it never replaces a pending command.
+     * [silent]: no sound is coming out although it should, so the page may be
+     * frozen, or about to be, and could not do anything about it.
      */
-    fun signal(event: String, detailJson: String = "{}") {
+    fun signal(event: String, detailJson: String = "{}", silent: Boolean = false) {
         main.post {
             val view = webView ?: return@post
             // Same as for commands: a WebView paused by the activity would leave the
             // player asleep. While these are sent the page means to play.
-            view.onResume()
-            view.resumeTimers()
+            if (silent) {
+                wake()
+            } else {
+                view.onResume()
+                view.resumeTimers()
+            }
             view.evaluateJavascript(
                 "(function(){if(!window.__rekordNativeMediaReady)return false;" +
                     "window.dispatchEvent(new CustomEvent('$event',{detail:$detailJson}));" +
@@ -338,6 +389,7 @@ object RekordMediaBridge {
             if (MainActivity.inFront || RekordCast.isConnected) return@post
             if (RekordMediaService.keepWebViewAwake) return@post
             val view = webView ?: return@post
+            letRest()
             view.onPause()
             RekordLog.i("WebView paused: nothing to do in the background")
         }
@@ -443,6 +495,13 @@ class RekordMedia(private val activity: MainActivity) {
     /** The kept shell log (`RekordLog`), for Settings › System › Copy report. */
     @JavascriptInterface
     fun recentLog(): String = RekordLog.recent()
+
+    /**
+     * Is the app really on the screen? The page's own visibility says yes also while
+     * it is kept awake with the phone in a pocket ([RekordMediaBridge.wake]).
+     */
+    @JavascriptInterface
+    fun inFront(): Boolean = MainActivity.inFront
 
     /** The queue emptied: end the session and forget the last track. */
     @JavascriptInterface

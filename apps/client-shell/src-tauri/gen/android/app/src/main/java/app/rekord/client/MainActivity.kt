@@ -192,7 +192,7 @@ class MainActivity : TauriActivity() {
   override fun onResume() {
     super.onResume()
     inFront = true
-    if (RekordRenderer.lost) RekordRenderer.startOver(this)
+    if (RekordRenderer.lost) RekordRenderer.startOver(this) else RekordMediaService.onPageInFront()
   }
 
   override fun onPause() {

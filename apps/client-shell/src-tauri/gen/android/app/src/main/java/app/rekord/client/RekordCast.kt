@@ -347,6 +347,9 @@ object RekordCast {
         if (key != lastStateKey) {
             lastStateKey = key
             wakeBriefly()
+            // The page is silent while casting, hence frozen when hidden: it could
+            // not go on to the next track.
+            main.post { RekordMediaBridge.wake() }
         }
         dispatch(JSONObject().put("type", "status").put("status", status))
     }
