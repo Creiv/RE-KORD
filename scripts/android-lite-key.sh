@@ -19,6 +19,12 @@ KEY="$KEYS/rekord-lite.jks"
 die() { echo "Error: $*" >&2; exit 1; }
 # Not for the whole script: keytool would no longer read a path with accents.
 plain_ascii() { local LC_ALL=C; [[ "$1" =~ ^[\!-~]+$ ]]; }
+# As a value of a .properties file: Java eats backslashes, and spaces at the beginning.
+escaped() {
+  local value="${1//\\/\\\\}"
+  [[ "$value" != [[:space:]]* ]] || value="\\$value"
+  printf '%s' "$value"
+}
 
 umask 077
 command -v keytool >/dev/null || die "keytool not found: it comes with a JDK (17 or newer)"
@@ -45,7 +51,7 @@ else
     || die "keytool could not create the key"
 fi
 printf 'storeFile=%s\nstorePassword=%s\nkeyAlias=rekord-lite\nkeyPassword=%s\n' \
-  "${KEY//\\/\\\\}" "${REKORD_PASS//\\/\\\\}" "${REKORD_PASS//\\/\\\\}" > "$PROPS"
+  "$(escaped "$KEY")" "$(escaped "$REKORD_PASS")" "$(escaped "$REKORD_PASS")" > "$PROPS"
 
 digest="$(keytool -list -v -keystore "$KEY" -alias rekord-lite -storepass:env REKORD_PASS 2>/dev/null \
   | sed -n 's/^.*SHA256: *//p' | head -1 | tr -d ':' | tr 'A-F' 'a-f')"
