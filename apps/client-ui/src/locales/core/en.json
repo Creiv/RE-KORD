@@ -145,6 +145,7 @@
   "core.api.errorCode.playlist_tracks_mismatch": "The playlist changed meanwhile: reload it and try again.",
   "core.api.errorCode.scan_in_progress": "A scan is already running.",
   "core.api.errorCode.music_root_not_directory": "The music folder set on the hub does not exist or is not a folder.",
+  "core.api.errorCode.music_folder_read_only": "The music folder can only be read: nothing can be written or deleted there.",
   "core.api.errorCode.name_required": "A name is required.",
   "core.api.errorCode.not_a_zip": "The file is not a ZIP archive.",
   "core.api.errorCode.not_a_theme_archive": "Not a RE-KORD theme package.",
@@ -225,5 +226,7 @@
   "connect.embeddedHubAddressError": "The built-in hub did not start: it cannot listen on this address ({{detail}}). In hub.json or REKORD_BIND write 127.0.0.1:7420 (this computer only) or 0.0.0.0:7420 (the whole network) and restart the app.",
   "connect.embeddedHubPortError": "The built-in hub did not start: another program is using port {{detail}}. Close it, or change the port in hub.json, and restart the app.",
   "connect.embeddedHubDataError": "The built-in hub did not start: its data folder cannot be used. {{detail}}",
+  "connect.embeddedHubDiskFullError": "The built-in hub did not start: there is no space left. Free some and try again. {{detail}}",
+  "connect.embeddedHubDatabaseError": "The built-in hub did not start: the library database is damaged. {{detail}}",
   "connect.embeddedHubKeyError": "The built-in hub did not start: REKORD_ACCESS_KEY is set but not valid (empty, shorter than 32 characters, or with characters other than A–Z a–z 0–9 . _ ~ -). Fix or remove it and restart the app."
 }

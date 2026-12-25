@@ -848,6 +848,12 @@ export const api = {
         track_meta_merged?: number;
         /** The hub's access key after the restore; absent when nothing changed. */
         access_key?: "kept" | "restored";
+        /** Hub ≥ 6.0: the music folder in use after the restore. */
+        music_root?: string;
+        /** The backup's folder is not on that machine, the hub's own stayed. */
+        music_root_kept?: boolean;
+        /** Covers and details not put next to the music: the folder cannot be written. */
+        skipped_files?: number;
         themeImported?: boolean;
         theme?: string | null;
         glassSurfaces?: boolean;

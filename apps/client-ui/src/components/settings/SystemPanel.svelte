@@ -332,6 +332,9 @@
         favorites: tp("stats.favoriteCount", data.favorites ?? 0),
         playlists: tp("core.count.playlists", data.playlists ?? 0),
       });
+      if (data.music_root_kept)
+        j.restoreOk += ` ${t("settings.restoreOkFolder", { folder: data.music_root ?? "" })}`;
+      if (data.skipped_files) j.restoreOk += ` ${t("settings.restoreOkSkipped")}`;
       if (data.access_key === "restored") {
         // The hub was open, the backup's was not: from now on it wants that key.
         // Accepting it reads the hub again.
