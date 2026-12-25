@@ -62,7 +62,7 @@ import {
   type UserPrefs,
 } from "./userPrefs";
 import { SyncBaseStore } from "./syncBase";
-import { movedUserFields, movedValue, movesAhead, trackMoves, type TrackMoves } from "./trackMoves";
+import { movedUserFields, movedValue, movesAhead, pathNow, trackMoves, type TrackMoves } from "./trackMoves";
 import {
   agreedBase,
   changedCounts,
@@ -113,12 +113,15 @@ export type StudioPane = "listen" | "catalog" | "download" | "meta" | "covers";
 export type EditDialog = "none" | "track" | "album" | "cover";
 export type RefreshOptions = { rescan?: boolean; notify?: boolean };
 /** Combines this device's value of a synced key with the hub's (may be undefined). */
-export type SyncedMerge = (local: unknown, remote: unknown) => unknown;
+export type SyncedMerge = (local: unknown, remote: unknown, revision: number | null) => unknown;
 export type SyncedMergeOptions = {
   /** Merge also when this device has no value of its own. */
   always?: boolean;
-  /** The hub took this value for `account` (its local key), maybe left meanwhile. */
-  onPushed?: (value: unknown, account: string) => void;
+  /**
+   * The hub took this value for `account` (its local key), maybe left meanwhile,
+   * and went from one revision to another. Undefined: it took only other things.
+   */
+  onPushed?: (value: unknown, account: string, from: number | null, now: number | null) => void;
 };
 
 /**
@@ -448,6 +451,11 @@ class ClientSession {
   private syncedMerges = new Map<string, SyncedMergeOptions & { merge: SyncedMerge }>();
   /** Revision of the hub's state `syncedSettings` comes from; `syncBase` may be ahead (other tabs). */
   private settingsRevision: number | null = null;
+
+  /** For what is kept next to a synced setting and shared by the tabs. */
+  get revisionOfSettings(): number | null {
+    return this.settingsRevision;
+  }
 
   /** Reactive: the active account's user state has been pulled at least once. */
   get userStateHydrated(): boolean {
@@ -789,11 +797,16 @@ class ClientSession {
   /**
    * Write a synced setting: applied locally at once, pushed to the hub with
    * the next (debounced) user-state push. A key edited here wins over the
-   * hub's value on conflicts until it has been pushed.
+   * hub's value on conflicts until it has been pushed. `madeFrom`: revision of
+   * the hub's copy it comes from, when that may be another tab's.
    */
-  setSyncedSetting(key: string, value: unknown): void {
+  setSyncedSetting(key: string, value: unknown, madeFrom?: number | null): void {
     const k = key.trim();
     if (!k) return;
+    // Made from an older copy than ours: it has to meet the newer one (409) first.
+    if (madeFrom != null && this.settingsRevision != null) {
+      this.settingsRevision = Math.min(madeFrom, this.settingsRevision);
+    }
     if (SETTINGS_PREF_KEYS.has(k)) {
       // Appearance keys live in prefs; the prefs listener does the rest.
       patchUserPrefs({ [k]: value } as Partial<UserPrefs>);
@@ -891,7 +904,15 @@ class ClientSession {
     const held = this.movedPaths;
     let remote: UserStatePayload;
     try {
+      const agreed = () => this.syncBase.read(account)?.revision ?? null;
+      const before = agreed();
       remote = await api.getUserState();
+      // Written meanwhile, here or by another tab: this answer is from before.
+      for (let i = 0; i < 3 && account === accountKey(); i += 1) {
+        const now = agreed();
+        if (now == null || now === before || (remote.revision ?? now) >= now) break;
+        remote = await api.getUserState();
+      }
     } catch {
       /* server may be older / offline — keep unhydrated so we never push defaults */
       return;
@@ -915,7 +936,7 @@ class ClientSession {
    * like were moved by the hub itself and come with its state: moving them here
    * too, before that arrives, would count every play twice.
    */
-  private followMoves(moves: TrackMoves, hubDone: boolean, catalog: Iterable<Track>) {
+  private followMoves(moves: TrackMoves, hubDone: boolean, catalog: readonly Track[]) {
     if (!moves.size) return;
     const follow = (list: Track[]) =>
       list.some((t) => moves.has(t.rel_path))
@@ -925,7 +946,10 @@ class ClientSession {
     this.tracks = follow(this.tracks);
     this.playlistTracks = follow(this.playlistTracks);
     // Saved by path: what is typed must not end up on the file that has the old one now.
-    if (this.editTrack) [this.editTrack] = follow([this.editTrack]) as [Track];
+    // Not with `moves`: it may come from a list that had the new path before the catalog.
+    const { editTrack } = this;
+    const editPath = editTrack && pathNow(editTrack, catalog);
+    if (editPath && editPath !== editTrack.rel_path) this.editTrack = { ...editTrack, rel_path: editPath };
     player.moveTracks(moves);
     // A queue still to be sent goes with the paths of now.
     for (const key of ["queue", "queueCursor"]) {
@@ -1030,6 +1054,7 @@ class ClientSession {
         this.pendingLegacyQueue = lq && Array.isArray(lq.relPaths) && lq.relPaths.length ? lq : null;
       }
       const firstPull = !this.hydrated;
+      const revision = typeof remote.revision === "number" ? remote.revision : null;
       const nextSettings: Record<string, unknown> = { ...settings };
       for (const key of keep) nextSettings[key] = this.syncedSettings[key];
       const mergedDirty = new Set<string>();
@@ -1038,7 +1063,7 @@ class ClientSession {
         if (mine === undefined && !always) continue;
         let merged: unknown;
         try {
-          merged = merge(mine, settings[key]);
+          merged = merge(mine, settings[key], revision);
         } catch {
           continue;
         }
@@ -1060,7 +1085,6 @@ class ClientSession {
       // (re)bound, not on later pulls — a device must not flip the library
       // under someone who is browsing it.
       if (firstPull) this.applyLibraryPrefs(nextSettings);
-      const revision = typeof remote.revision === "number" ? remote.revision : null;
       this.syncBase.write(account, { revision, fields: remoteFields });
       this.settingsRevision = revision;
       this.moodPrefsTick += 1;
@@ -1268,8 +1292,8 @@ class ClientSession {
           continue;
         }
         this.syncBase.write(account, { revision, fields: sent });
-        for (const key of settingKeys) {
-          this.syncedMerges.get(key)?.onPushed?.(body.settings?.[key], account);
+        for (const [key, { onPushed }] of this.syncedMerges) {
+          onPushed?.(body.settings?.[key], account, body.expectedRevision ?? null, revision);
         }
         // Answered after a switch: what is unsent now is the new account's.
         if (account !== accountKey()) return;
@@ -2234,7 +2258,7 @@ class ClientSession {
     const moves = trackMoves(known, changes.updated, (rel) => removed.has(rel));
     for (const rel of changes.removed) byPath.delete(rel);
     for (const track of changes.updated) byPath.set(track.rel_path, track);
-    this.followMoves(moves, !changes.scanning, byPath.values());
+    this.followMoves(moves, !changes.scanning, [...byPath.values()]);
     // Edited tracks (here, in Studio or on another client) also reach the
     // lists on screen and the player queue / bar / OS media controls.
     if (changes.updated.length) {

@@ -128,7 +128,9 @@ moved outside RE-KORD, the scan that finds them makes the sidecars of those fold
 the catalog says: a row that belongs to another file is replaced, and one that a file left
 behind is removed. Where files came from another folder, rows of no file are removed too:
 they could be of any of them. So a sidecar edited by hand is read by a scan of its own, before the files
-next to it are renamed.
+next to it are renamed. In a folder that cannot be written, or whose disk is away at that moment,
+the rows keep the names of before: they are not read again until they can be corrected. What they
+say is in the catalog, and a backup has it by the names of now.
 
 A value that came from the tags follows the file: when the tag changes the value changes,
 when the tag is removed the file-name fallback (or nothing) takes its place. Lyrics stored

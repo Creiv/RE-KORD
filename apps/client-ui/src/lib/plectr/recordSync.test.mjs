@@ -189,6 +189,7 @@ test("records under the old name of the loose tracks' folder stay one track", ()
 test("the mirror reads back as written, and an older client reads it as its own", () => {
   const mirror = play(sent(store({ "A/01": [100, 1] })), "A/02", 300, 5);
   mirror.unsent.settings = { speed: 1.5 };
+  mirror.rev = 7;
   const raw = viaHub(mirrorJson(mirror));
   assert.deepEqual(parseMirror(raw), mirror);
   assert.deepEqual(normalizePlectrStore(raw), mirror.store);

@@ -16,6 +16,7 @@
 import { ApiError, api } from "../api";
 import { localAccountId } from "../hubScope";
 import { session } from "../session.svelte";
+import { type SongRow, pathNow } from "../trackMoves";
 import { sameJsonValue } from "../userStateMerge";
 import { readLegacyPlectrPlayMode } from "./difficulty";
 import { RecordMoves, movePlectrRecords, recordsWithoutTrack } from "./recordMoves";
@@ -48,10 +49,12 @@ import type { DifficultyId, GameResult } from "./types";
 export const PLECTR_SETTING_KEY = "plectr";
 const LOCAL_PREFIX = "rekord.next.plectr.";
 const META_PREFIX = "rekord.next.plectr.meta.";
+/** First wait for a scan of the hub to end; each one after it is twice as long. */
+const FOLLOW_RETRY_MS = 15_000;
 
 type SyncedSettingsApi = {
   syncedSetting: (key: string) => unknown;
-  setSyncedSetting: (key: string, value: unknown) => void;
+  setSyncedSetting: (key: string, value: unknown, madeFrom?: number | null) => void;
 };
 
 type LocalMeta = { legacyImported?: boolean };
@@ -120,14 +123,16 @@ class PlectrPersistence {
    * (`left`): anything else there was written later, by another tab.
    */
   private unstored = new Map<string, { left: string | null; mirror: PlectrMirror }>();
+  /** Set while the hub was still scanning (`followMovedFiles`). */
+  private lookAgain: ReturnType<typeof setTimeout> | undefined;
 
   constructor() {
-    session.registerSyncedMerge(PLECTR_SETTING_KEY, (local, remote) => this.hubCopyIn(local, remote), {
+    session.registerSyncedMerge(PLECTR_SETTING_KEY, (local, remote, rev) => this.hubCopyIn(local, remote, rev), {
       always: true,
-      onPushed: (value, account) => this.noteSent(value, account),
+      onPushed: (value, account, from, now) => this.noteSent(value, account, from, now),
     });
     // Loaded after the account state came in.
-    if (session.userStateHydrated) this.hubCopyIn(readSyncedRaw(), readSyncedRaw());
+    if (session.userStateHydrated) this.hubCopyIn(readSyncedRaw(), readSyncedRaw(), session.revisionOfSettings);
     if (typeof window !== "undefined") {
       window.addEventListener("rekord-account-session-changed", () => {
         this.revision += 1;
@@ -158,17 +163,17 @@ class PlectrPersistence {
     const mirror = this.readMirror(account);
     if (mirror && !mirror.old) return mirror;
     const synced = normalizePlectrStore(readSyncedRaw());
-    if (!mirror) return { store: synced, unsent: null, old: false };
+    if (!mirror) return { store: synced, unsent: null, old: false, rev: session.revisionOfSettings };
     return { ...mirror, store: mergePlectrStores(synced, mirror.store) };
   }
 
   /** Pull / 409 rebase: what goes on in the synced setting, the hub's own value if we add nothing. */
-  private hubCopyIn(synced: unknown, hub: unknown): unknown {
+  private hubCopyIn(synced: unknown, hub: unknown, rev: number | null): unknown {
     const account = accountKey();
     const mirror = this.readMirror(account);
     // Nothing was ever saved here: the synced setting is all there is to know.
     if (!mirror) return hub;
-    const next = takeHubCopy(mirror, synced, hub, this.moves.all);
+    const next = { ...takeHubCopy(mirror, synced, hub, this.moves.all), rev };
     if (!sameJsonValue(next, mirror)) {
       this.writeMirror(account, next);
       this.revision += 1;
@@ -177,12 +182,15 @@ class PlectrPersistence {
   }
 
   /** The hub took `value`, sent for `account` (maybe not the one in use any more). */
-  private noteSent(value: unknown, account: string) {
+  private noteSent(value: unknown, account: string, from: number | null, now: number | null) {
     // Read again: another tab may have added a run meanwhile.
     const mirror = this.readMirror(account);
-    if (!mirror?.unsent) return;
-    const unsent = stillUnsent(mirror.unsent, normalizePlectrStore(value));
-    if (!sameJsonValue(unsent, mirror.unsent)) this.writeMirror(account, { ...mirror, unsent });
+    if (!mirror || mirror.old) return;
+    const sent = value !== undefined;
+    const unsent = sent ? stillUnsent(mirror.unsent, normalizePlectrStore(value)) : mirror.unsent;
+    // Only other things sent: the records there are still those of `from`, if it was checked.
+    const rev = mirror.rev === from && (sent || from != null) ? now : mirror.rev;
+    this.writeMirror(account, { ...mirror, unsent, rev });
   }
 
   /** Every change made here: noted as unsent, then handed to the session to be sent. */
@@ -198,17 +206,19 @@ class PlectrPersistence {
 
   private save(account: string, mirror: PlectrMirror) {
     this.writeMirror(account, mirror);
-    syncedApi()?.setSyncedSetting(PLECTR_SETTING_KEY, mirror.store);
+    syncedApi()?.setSyncedSetting(PLECTR_SETTING_KEY, mirror.store, mirror.rev);
     this.revision += 1;
   }
 
   /* ── Reading ── */
 
-  /** Moves of files the hub told of; they are of this hub and account only. */
+  /** Moves of files the hub told of; they are of this hub, account and catalog only. */
   private get moves(): RecordMoves {
     const scope = accountKey();
     if (this.known?.scope !== scope) this.known = { scope, moves: new RecordMoves(askMoves) };
-    return this.known.moves;
+    const { moves } = this.known;
+    if (moves.startOver(session.catalogTracks)) this.cache = null;
+    return moves;
   }
 
   /** Current records for the active account (reactive). */
@@ -216,9 +226,10 @@ class PlectrPersistence {
     const rev = this.revision;
     const account = accountKey();
     const syncedRaw = readSyncedRaw();
+    const moves = this.moves;
     const c = this.cache;
     if (c && c.rev === rev && c.account === account && c.synced === syncedRaw) return c.store;
-    const store = movePlectrRecords(this.mirrorOf(account).store, this.moves.all);
+    const store = movePlectrRecords(this.mirrorOf(account).store, moves.all);
     this.cache = { rev, account, synced: syncedRaw, store };
     return store;
   }
@@ -259,12 +270,15 @@ class PlectrPersistence {
     relPath: string,
     result: GameResult,
     difficulty: DifficultyId,
-    opts: RunApplyOptions = {},
+    opts: RunApplyOptions & { song?: SongRow | null } = {},
   ): { newRecord: boolean; previous: GameResult | null } {
     const current = this.store;
-    // The file may have been renamed during the run, unless the name is in use.
+    // The file may have been renamed during the run, and its name be another's now.
+    const { catalogTracks } = session;
+    const now = opts.song && pathNow(opts.song, catalogTracks);
     const moved = this.moves.all.get(relPath);
-    const path = moved && !session.catalogTracks.some((t) => t.rel_path === relPath) ? moved : relPath;
+    const inUse = () => catalogTracks.some((t) => t.rel_path === relPath);
+    const path = now ?? (moved && !inUse() ? moved : relPath);
     const out = applyRunToStore(current, path, result, difficulty, new Date(), opts);
     if (out.store !== current) {
       this.commit((mine) => addRun(mine, current, out.store, path, difficulty));
@@ -304,12 +318,13 @@ class PlectrPersistence {
    * whether the file was renamed or moved, and then they show under the new
    * path. To be called when the catalog changes.
    */
-  async followMovedFiles(): Promise<void> {
-    const store = this.store;
-    if (!countPlectrTracksPlayed(store.bests) && !Object.keys(store.byDifficulty).length) return;
+  async followMovedFiles(retryMs = FOLLOW_RETRY_MS): Promise<void> {
+    clearTimeout(this.lookAgain);
     const moves = this.moves;
     const account = accountKey();
     const tracks = session.catalogTracks;
+    const store = this.store;
+    if (!countPlectrTracksPlayed(store.bests) && !Object.keys(store.byDifficulty).length) return;
     const catalog = new Set(tracks.map((track) => track.rel_path));
     const hasTrack = (relPath: string) => catalog.has(relPath);
     const before = moves.all.size;
@@ -329,9 +344,16 @@ class PlectrPersistence {
       // put back by a client before 6.0.
       await session.pullUserState();
       if (this.moves !== moves || !behind()) return;
-      if ((await api.stats()).scanning || this.moves !== moves) return;
+      const { scanning } = await api.stats();
+      if (this.moves !== moves) return;
       // Changed again meanwhile: an old name may be in use by now. Called for that too.
       if (session.catalogTracks !== tracks) return;
+      if (scanning) {
+        // It may change nothing more, and then nobody would call.
+        clearTimeout(this.lookAgain);
+        this.lookAgain = setTimeout(() => void this.followMovedFiles(retryMs * 2), retryMs);
+        return;
+      }
     } catch {
       // Hub away: at the next change.
       return;
@@ -352,7 +374,7 @@ class PlectrPersistence {
     const account = accountKey();
     const mirror = this.readMirror(account);
     if (session.userStateHydrated && mirror?.unsent) {
-      syncedApi()?.setSyncedSetting(PLECTR_SETTING_KEY, mirror.store);
+      syncedApi()?.setSyncedSetting(PLECTR_SETTING_KEY, mirror.store, mirror.rev);
     }
 
     const metaKey = META_PREFIX + account;

@@ -62,6 +62,7 @@ class Hub extends FakeHub {
     const from = new Set(a.tracks.map((t) => t.rel_path));
     a.tracks = a.tracks.map((t) => ({ ...t, rel_path: moves[t.rel_path] ?? t.rel_path }));
     const now = new Set(a.tracks.map((t) => t.rel_path));
+    for (const [old, path] of Object.entries(this.log)) this.log[old] = moves[path] ?? path;
     Object.assign(this.log, moves);
     this.delta = {
       revision: `r${Date.now()}`, full: false,
@@ -301,9 +302,85 @@ scenarios["a run saved under the old name during the scan is moved, once the hub
   assert.deepEqual(shown(), { "B/New.mp3": 500 });
   assert.equal(hub.scores()[p(1)], 500, "not yet");
   hub.scanning = false;
-  await settle();
+  // Nothing in the catalog changes any more: it looks again by itself.
+  await tick(15_000);
   assert.deepEqual(hub.scores(), { "B/New.mp3": 500 });
   assert.deepEqual(scores(stored()), { "B/New.mp3": 500 });
+};
+
+scenarios["a name learnt is asked again once the files have moved on"] = async () => {
+  const hub = newHub();
+  leftBy("6.0");
+  const { settle, shown } = await app();
+  // Another device, away until now, sends what it has.
+  const late = (map) => {
+    const { plectr } = hub.state().settings;
+    const more = records(map);
+    hub.write("default", {
+      settings: {
+        plectr: {
+          ...plectr,
+          bests: { ...plectr.bests, ...more.bests },
+          byDifficulty: { ...plectr.byDifficulty, ...more.byDifficulty },
+        },
+      },
+    });
+  };
+  hub.rename({ [p(2)]: p(7) });
+  await tick(4000);
+  late({ [p(2)]: [950, 9] });
+  await tick(1000);
+  await settle();
+  assert.deepEqual(hub.scores(), { [p(1)]: 100, [p(7)]: 950 });
+  hub.rename({ [p(7)]: p(1), [p(1)]: p(7) });
+  await tick(4000);
+  late({ [p(2)]: [600, 9] });
+  await tick(1000);
+  await settle();
+  assert.deepEqual(hub.scores(), { [p(1)]: 950, [p(7)]: 100 }, "not to the song that is there now");
+  assert.deepEqual(shown(), hub.scores());
+};
+
+scenarios["a run on a file that took a name left by another is its own"] = async () => {
+  const hub = newHub({ n: 5 });
+  leftBy("6.0");
+  hub.down = true;
+  const { session, plectrRecords, settle, shown } = await app();
+  const back = async () => {
+    hub.down = false;
+    await tick(20_000);
+    await session.refreshAll();
+    await tick(5000);
+    await settle();
+  };
+  plectrRecords.recordRun(p(4), run(200), "easy");
+  hub.rename({ [p(4)]: p(7) });
+  await back();
+  assert.deepEqual(hub.scores(), { [p(1)]: 100, [p(2)]: 900, [p(7)]: 200 });
+  plectrRecords.resetRecords();
+  await tick(3000);
+  hub.rename({ [p(5)]: p(4) });
+  await tick(4000);
+  await settle();
+  hub.down = true;
+  plectrRecords.recordRun(p(4), run(300), "easy");
+  assert.deepEqual(shown(), { [p(4)]: 300 });
+  await back();
+  assert.deepEqual(hub.scores(), { [p(4)]: 300 });
+};
+
+scenarios["names swapped in the last seconds of a run: it goes to the song that was played"] = async () => {
+  const hub = newHub({ n: 3, plectr: records({}) });
+  leftBy("6.0", records({}));
+  const { session, plectrRecords } = await app();
+  const [song, , other] = session.catalogTracks;
+  hub.rename(SWAP);
+  await tick(4000);
+  plectrRecords.recordRun(p(1), run(400), "easy", { song });
+  // An id given out again after its track was deleted is no proof.
+  plectrRecords.recordRun(p(3), run(70), "easy", { song: { ...other, id: 2, title: "Gone", duration_ms: 9000 } });
+  await tick(3000);
+  assert.deepEqual(hub.scores(), { [p(2)]: 400, [p(3)]: 70 });
 };
 
 scenarios["records reset here with the hub away: the hub's go, a run after it stays"] = async () => {
@@ -354,6 +431,71 @@ scenarios["two tabs: a run of the other one is shown here and is not undone by t
   assert.deepEqual(hub.scores(), { [p(1)]: 900, [p(2)]: 100, [p(3)]: 300, [p(4)]: 200 });
   assert.deepEqual(shown(), hub.scores());
   assert.equal(stored().unsent, null);
+};
+
+/** The other tab saved and sent a run, and this one has not heard of it from the hub. */
+function savedByOtherTab(hub, map) {
+  const { publish } = hub;
+  hub.publish = () => {};
+  const plectr = records(map);
+  const revision = hub.write("default", { settings: { plectr } });
+  hub.publish = publish;
+  const base = readJson("rekord.next.userStateSync.default");
+  otherTabWrites("rekord.next.userStateSync.default", JSON.stringify({ ...base, revision }));
+  otherTabWrites(MIRROR, JSON.stringify({ ...plectr, unsent: null, rev: revision }));
+}
+
+scenarios["two tabs: an answer from before the other one's run does not take it away"] = async () => {
+  const hub = newHub({ n: 5 });
+  leftBy("6.0");
+  const { plectrRecords, shown } = await app();
+  const { fetch } = globalThis;
+  globalThis.fetch = async (input, init) => {
+    const answer = await fetch(input, init);
+    if (String(input).includes("/user-state")) await new Promise((r) => setTimeout(r, 3000));
+    return answer;
+  };
+  await tick(20_000);
+  hub.calls = [];
+  window.dispatchEvent(new Event("focus"));
+  await tick(1000);
+  assert.equal(hub.count("GET /api/v1/user-state"), 1);
+  const after = { ...BEFORE, [p(3)]: [300, 9] };
+  savedByOtherTab(hub, after);
+  await tick(2500);
+  assert.deepEqual(scores(stored()), scores(records(after)));
+  await tick(5000);
+  assert.deepEqual(shown(), scores(records(after)));
+  plectrRecords.setDifficulty("hard");
+  await tick(9000);
+  assert.deepEqual(hub.scores(), scores(records(after)));
+  assert.equal(hub.state().settings.plectr.difficulty, "hard");
+};
+
+scenarios["two tabs: records the other one had from before meet the hub's first"] = async () => {
+  const hub = newHub({ n: 5 });
+  leftBy("6.0");
+  const { plectrRecords, shown } = await app();
+  const { rev } = stored();
+  plectrRecords.recordRun(p(3), run(300), "easy");
+  await tick(3000);
+  // It started its run before that, and noted it on top of what it had.
+  const mine = records({ [p(4)]: [200, 9] }, { runs: 1 });
+  otherTabWrites(MIRROR, JSON.stringify({ ...records({ ...BEFORE, [p(4)]: [200, 9] }), unsent: { records: mine }, rev }));
+  plectrRecords.recordRun(p(5), run(50), "easy");
+  await tick(3000);
+  assert.deepEqual(hub.scores(), { [p(1)]: 100, [p(2)]: 900, [p(3)]: 300, [p(4)]: 200, [p(5)]: 50 });
+  assert.deepEqual(shown(), hub.scores());
+  assert.equal(stored().unsent, null);
+  // Anything else sent from here leaves them as they are: no doubt at the next run.
+  hub.calls = [];
+  const { patchUserPrefs } = await import("../userPrefs.ts");
+  patchUserPrefs({ playCounts: { [p(1)]: 1 } });
+  await tick(3000);
+  plectrRecords.recordRun(p(5), run(60), "easy");
+  await tick(3000);
+  assert.equal(hub.scores()[p(5)], 60);
+  assert.equal(hub.count(PATCH), 2);
 };
 
 scenarios["another tab adds a run while this one's push is out: it stays unsent"] = async () => {

@@ -60,11 +60,25 @@ export function recordsWithoutTrack(
 export class RecordMoves {
   private moves = new Map<string, string>();
   private asked = new Set<string>();
+  private catalog: unknown = null;
   private ask: (paths: string[]) => Promise<Record<string, string>>;
 
   /** `ask` gives the path of now for those the hub saw moving. */
   constructor(ask: (paths: string[]) => Promise<Record<string, string>>) {
     this.ask = ask;
+  }
+
+  /**
+   * With another catalog all is asked again: a name learnt then may be another
+   * file's by now, also one that was left free. True when something was known.
+   */
+  startOver(catalog: unknown): boolean {
+    if (this.catalog === catalog) return false;
+    this.catalog = catalog;
+    this.asked.clear();
+    if (!this.moves.size) return false;
+    this.moves.clear();
+    return true;
   }
 
   get all(): PathMoves {
@@ -81,7 +95,9 @@ export class RecordMoves {
     }
     const unknown = paths.filter((path) => !this.asked.has(path) && !this.moves.has(path));
     if (!unknown.length) return false;
+    const { catalog } = this;
     const found = await this.ask([...new Set(unknown.flatMap(relPathAliases))]);
+    if (this.catalog !== catalog) return false;
     for (const path of unknown) this.asked.add(path);
     const learnt = Object.entries(found);
     for (const [from, now] of this.moves) this.moves.set(from, found[now] ?? now);
