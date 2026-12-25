@@ -8,7 +8,8 @@
 set -euo pipefail
 REAL=""
 while IFS= read -r found; do
-  [[ "$found" -ef "$0" ]] || { REAL="$found"; break; }
+  # Not this one, nor the one of another copy of the repo: they would call each other.
+  [[ "$found" -ef "$0" || "$found" == */scripts/lib/android-cargo/cargo ]] || { REAL="$found"; break; }
 done < <(type -aP cargo)
 [[ -n "$REAL" ]] || { echo "ERROR: cargo not found" >&2; exit 127; }
 if [[ "${1:-}" == build && " $* " == *" --lib "* && " $* " == *-linux-android* ]]; then

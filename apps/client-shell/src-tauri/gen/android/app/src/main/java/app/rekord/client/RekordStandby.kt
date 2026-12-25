@@ -62,6 +62,19 @@ object StandbyOrder {
     }
 
     /**
+     * [previous], going back past what cannot be played: landing on it would only come
+     * forward again. With nothing to go back to the track of now starts over.
+     */
+    fun previousThere(index: Int, size: Int, repeat: String, positionMs: Long, there: (Int) -> Boolean): Int {
+        var at = previous(index, size, repeat, positionMs)
+        repeat(size) {
+            if (at == index || there(at)) return at
+            at = previous(at, size, repeat, 0L).takeIf { it != at } ?: return index
+        }
+        return index
+    }
+
+    /**
      * Wait before trying a track again after a network error; null = give the track up.
      * A file on this device that cannot be read now cannot be read in a second either.
      */
@@ -92,12 +105,20 @@ class StandbyStall {
     val suspect: Boolean
         get() = slow > 0
 
+    /** The last look found it playing as it should. */
+    var plays = false
+        private set
+
     /** Playing from here: a start, or a seek. */
     fun from(nowMs: Long, positionMs: Long) {
         sinceMs = nowMs
         fromMs = positionMs
         slow = 0
+        plays = false
     }
+
+    /** How long until the next look has something to say. */
+    fun waitMs(nowMs: Long): Long = maxOf(0L, sinceMs + WINDOW_MS - nowMs)
 
     /** Asked every now and then while the track should be playing. */
     fun stuck(nowMs: Long, positionMs: Long): Boolean {
@@ -108,11 +129,106 @@ class StandbyStall {
         fromMs = positionMs
         // Twice in a row: a car that is slow to connect holds a good song for a while too.
         slow = if (moved * 10 < elapsed * 8) slow + 1 else 0
+        plays = slow == 0
         return slow >= 2
     }
 
     companion object {
         const val WINDOW_MS = 5_000L
+    }
+}
+
+/**
+ * What to do with a track that does not play: try it again, go on to another one, or
+ * stop. A player that opens a file has not played it yet: what failed is only forgotten
+ * once something is heard, or a queue of bad files would go round for ever. Plain
+ * Kotlin, covered by `StandbyFailuresTest`.
+ */
+class StandbyFailures {
+    /** Of the track of now, in a row. */
+    private var tries = 0
+    /** Tracks that did not even open, in a row: the hub is gone, not one bad song. */
+    private var givenUp = 0
+    /** Tracks given up in a row that opened, or are files, with nothing heard. */
+    private var mute = 0
+    private var opened = false
+    private var heard = false
+    private val undecodable = HashSet<String>()
+
+    /** A file that this device turned out not to play. */
+    fun passesOver(path: String): Boolean = path in undecodable
+
+    /** Music was asked for by hand. */
+    fun startOver() {
+        tries = 0
+        givenUp = 0
+        mute = 0
+    }
+
+    /** Another track, or the network is back: the tries are counted again. */
+    fun firstTry() {
+        tries = 0
+    }
+
+    /** The track of now goes to the player, for the first time or again. */
+    fun opening() {
+        opened = false
+        heard = false
+    }
+
+    /** The player has it, which is not to say that it plays. */
+    fun opened() {
+        opened = true
+        givenUp = 0
+    }
+
+    /** It plays, or did to its end. */
+    fun plays(path: String) {
+        heard = true
+        startOver()
+        undecodable.remove(path)
+    }
+
+    /**
+     * Over at [positionMs], before anything was heard: an empty or broken file, unless
+     * it is a song that lasts no longer ([durationMs], 0 = not known).
+     */
+    fun endedEmpty(positionMs: Long, durationMs: Long): Boolean =
+        !heard && positionMs < EMPTY_MS && durationMs !in 1L until EMPTY_MS
+
+    /** It failed: wait this long and try it again, or null = give it up. */
+    fun retryDelayMs(file: Boolean): Long? {
+        tries += 1
+        return StandbyOrder.retryDelayMs(tries, file)
+    }
+
+    /**
+     * Given up: the track to go on with, null = stop. [file]: it is on this device, and
+     * still [there]. [next] is asked once this one is passed over.
+     */
+    fun giveUp(path: String, file: Boolean, there: Boolean, next: () -> Int?): Int? {
+        when {
+            !file && !opened -> givenUp += 1
+            !heard -> {
+                mute += 1
+                if (file && there) undecodable.add(path)
+            }
+        }
+        val to = next()
+        // None is left. It may as well be the phone, or the car, that lets no sound out:
+        // the next play finds them all again.
+        if (to == null) forget()
+        return to?.takeIf { givenUp < MAX_GIVEN_UP && mute < MAX_MUTE }
+    }
+
+    /** A file passed over by mistake is not lost for as long as the service lives. */
+    fun forget() = undecodable.clear()
+
+    companion object {
+        const val MAX_GIVEN_UP = 3
+        /** At ten seconds each: the silence after which a page is let go too. */
+        const val MAX_MUTE = 60
+        private const val EMPTY_MS = 1_000L
     }
 }
 
@@ -142,17 +258,13 @@ class RekordStandby(private val context: Context, private val onState: (NowPlayi
 
     private var player: MediaPlayer? = null
     private var prepared = false
-    private var failures = 0
-    /** Tracks given up in a row: the hub is gone, not one bad file. */
-    private var givenUp = 0
     private var pauseReason = ""
     private var focus: AudioFocusRequest? = null
     /** Paused by a short interruption (a call, the navigator): resumes by itself. */
     private var pausedByFocus = false
     private val played = LinkedHashSet<String>()
     private val stall = StandbyStall()
-    /** Files that this device turned out not to decode. */
-    private val undecodable = HashSet<String>()
+    private val failures = StandbyFailures()
     /** Queue received while handing over: the page's, for after it has taken over. */
     private var next: String? = null
 
@@ -240,8 +352,7 @@ class RekordStandby(private val context: Context, private val onState: (NowPlayi
         if (active && wantsPlay) return
         pauseReason = ""
         pausedByFocus = false
-        givenUp = 0
-        failures = 0
+        failures.startOver()
         if (!active) {
             active = true
             val track = tracks[index]
@@ -263,6 +374,7 @@ class RekordStandby(private val context: Context, private val onState: (NowPlayi
     fun pause(reason: String) {
         if (!active) return
         main.removeCallbacks(retry)
+        main.removeCallbacks(check)
         wantsPlay = false
         pauseReason = reason
         if (prepared && player?.isPlaying == true) player?.pause()
@@ -278,18 +390,19 @@ class RekordStandby(private val context: Context, private val onState: (NowPlayi
         if (!available) return
         count()
         val to = if (forward) {
-            StandbyOrder.next(index, tracks.size, repeat, skipped = true) ?: return finish()
+            val next = StandbyOrder.next(index, tracks.size, repeat, skipped = true) ?: return finish()
+            thereFrom(next) ?: next
         } else {
-            StandbyOrder.previous(index, tracks.size, repeat, positionMs())
+            StandbyOrder.previousThere(index, tracks.size, repeat, positionMs(), ::playable)
         }
-        givenUp = 0
+        failures.startOver()
         go(to)
     }
 
     fun seek(ms: Long) {
         if (!active) return
         if (prepared) player?.seekTo(ms.toInt()) else startAtMs = ms
-        stall.from(SystemClock.elapsedRealtime(), ms)
+        stall.from(SystemClock.uptimeMillis(), ms)
         report(ms)
     }
 
@@ -297,7 +410,7 @@ class RekordStandby(private val context: Context, private val onState: (NowPlayi
     fun onNetwork() {
         if (active && wantsPlay && !prepared && tracks[index].file == null) {
             main.removeCallbacks(retry)
-            failures = 0
+            failures.firstTry()
             open(play = true)
         }
     }
@@ -305,14 +418,16 @@ class RekordStandby(private val context: Context, private val onState: (NowPlayi
     /** Every few seconds while playing: position for the session, progress on disk. */
     fun tick() {
         if (!active) return
-        val track = tracks[index]
-        val playing = wantsPlay && prepared && track.file != null
-        if (playing && stall.stuck(SystemClock.elapsedRealtime(), positionMs())) {
-            undecodable.add(track.path)
-            failed("the position does not move")
-            return
+        if (wantsPlay && prepared) {
+            val track = tracks[index]
+            val stuck = stall.stuck(SystemClock.uptimeMillis(), positionMs())
+            if (stall.plays) failures.plays(track.path)
+            // From the hub it may be waiting for the network, as long as that takes.
+            if (track.file != null) {
+                if (stuck) return failed("the position does not move")
+                if (stall.suspect) lookAgain()
+            }
         }
-        if (playing && stall.suspect) lookAgain()
         count()
         report()
         keep()
@@ -347,6 +462,7 @@ class RekordStandby(private val context: Context, private val onState: (NowPlayi
         wantsPlay = false
         startAtMs = 0L
         played.clear()
+        failures.forget()
         closePlayer()
         dropFocus()
         prefs.edit().clear().apply()
@@ -377,7 +493,7 @@ class RekordStandby(private val context: Context, private val onState: (NowPlayi
     private fun go(to: Int) {
         index = to
         startAtMs = 0L
-        failures = 0
+        failures.firstTry()
         val play = wantsPlay || !active
         active = true
         open(play)
@@ -399,13 +515,13 @@ class RekordStandby(private val context: Context, private val onState: (NowPlayi
         val track = tracks[index]
         val p = MediaPlayer()
         player = p
+        failures.opening()
         try {
             p.setAudioAttributes(ATTRIBUTES)
             p.setOnPreparedListener {
                 if (player !== p) return@setOnPreparedListener
                 prepared = true
-                failures = 0
-                givenUp = 0
+                failures.opened()
                 if (startAtMs > 0L) p.seekTo(startAtMs.toInt())
                 if (wantsPlay) start(p, startAtMs)
                 report(startAtMs)
@@ -413,9 +529,13 @@ class RekordStandby(private val context: Context, private val onState: (NowPlayi
             }
             p.setOnCompletionListener {
                 if (player !== p) return@setOnCompletionListener
+                if (failures.endedEmpty(positionMs(), track.durationMs)) {
+                    failed("over as soon as it started")
+                    return@setOnCompletionListener
+                }
                 played.add(track.path)
-                val to = StandbyOrder.next(index, tracks.size, repeat, skipped = false)
-                    ?.let { if (playable(it)) it else StandbyOrder.nextThere(index, tracks.size, repeat, ::playable) }
+                failures.plays(track.path)
+                val to = StandbyOrder.next(index, tracks.size, repeat, skipped = false)?.let(::thereFrom)
                 if (to == null) finish() else go(to)
             }
             p.setOnErrorListener { _, what, extra ->
@@ -438,30 +558,36 @@ class RekordStandby(private val context: Context, private val onState: (NowPlayi
 
     private fun start(p: MediaPlayer, at: Long) {
         p.start()
-        stall.from(SystemClock.elapsedRealtime(), at)
+        stall.from(SystemClock.uptimeMillis(), at)
         lookAgain()
     }
 
     /** Before the next beat of the service: a file that makes no sound is a silence. */
     private fun lookAgain() {
         main.removeCallbacks(check)
-        main.postDelayed(check, StandbyStall.WINDOW_MS)
+        main.postDelayed(check, stall.waitMs(SystemClock.uptimeMillis()))
     }
 
     private fun failed(why: String) {
         val at = if (prepared) positionMs() else startAtMs
         closePlayer()
         startAtMs = at
-        failures += 1
-        val wait = StandbyOrder.retryDelayMs(failures, file = tracks[index].file != null)
+        // Paused while it was loading: trying again would start the music by itself.
+        if (!wantsPlay) {
+            RekordLog.i("standby: $why while paused")
+            return
+        }
+        val track = tracks[index]
+        val wait = failures.retryDelayMs(file = track.file != null)
         if (wait != null) {
             RekordLog.i("standby: $why at ${at / 1000}s, trying again in ${wait / 1000}s")
             main.postDelayed(retry, wait)
             return
         }
-        givenUp += 1
-        val to = StandbyOrder.nextThere(index, tracks.size, repeat, ::playable)
-        if (givenUp >= MAX_GIVEN_UP || to == null) {
+        val to = failures.giveUp(track.path, file = track.file != null, there = isThere(track)) {
+            StandbyOrder.nextThere(index, tracks.size, repeat, ::playable)
+        }
+        if (to == null) {
             RekordLog.w("standby: $why, nothing plays: giving up")
             pause("error")
             return
@@ -470,10 +596,13 @@ class RekordStandby(private val context: Context, private val onState: (NowPlayi
         go(to)
     }
 
-    private fun playable(i: Int): Boolean {
-        val track = tracks[i]
-        return track.path !in undecodable && (track.file == null || File(track.file).canRead())
-    }
+    /** [to], or the first after it that can be played. Null = none. */
+    private fun thereFrom(to: Int): Int? =
+        if (playable(to)) to else StandbyOrder.nextThere(to, tracks.size, repeat, ::playable)
+
+    private fun playable(i: Int): Boolean = !failures.passesOver(tracks[i].path) && isThere(tracks[i])
+
+    private fun isThere(track: StandbyTrack) = track.file == null || File(track.file).canRead()
 
     private fun closePlayer() {
         prepared = false
@@ -567,7 +696,6 @@ class RekordStandby(private val context: Context, private val onState: (NowPlayi
         private const val KEY_INDEX = "index"
         private const val KEY_POSITION = "positionMs"
         private const val KEY_PLAYED = "played"
-        private const val MAX_GIVEN_UP = 3
 
         private val ATTRIBUTES: AudioAttributes = AudioAttributes.Builder()
             .setUsage(AudioAttributes.USAGE_MEDIA)

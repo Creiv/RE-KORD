@@ -136,8 +136,11 @@ inside `gen/android`.
 ./scripts/android-lite-key.sh    # once: asks for a password, writes ~/rekord-keys/rekord-lite.jks
 ```
 
-Keep a copy of that file and its password elsewhere. `pack:android:lite` refuses to package a
-release signed with the SDK debug key; for a trial set `REKORD_ANDROID_SIGNER=any`.
+Keep a copy of that file and its password elsewhere. In another clone, or on another computer
+once the key is copied there, the same command finds it, asks for its password and writes
+`keystore-lite.properties` only. The folder is `~/rekord-keys`, or the one in `REKORD_KEYS`.
+`pack:android:lite` refuses to package a release signed with an SDK debug key; for a trial set
+`REKORD_ANDROID_SIGNER=any`.
 
 ### Coming from the legacy APK: uninstall first
 
@@ -647,7 +650,11 @@ plays instead, with the system's `MediaPlayer`:
 - the page leaves it the queue (`RekordMediaNative.queue`: 10 tracks back, 150 ahead, with
   their stream addresses) in `files/standby-queue.json` at every change;
 - it serves only when there is no page (`standbyServes`): commands, audio focus, network
-  retries (1, 3, 8, 20 s, then the next track; three in a row and it stops), position on disk;
+  retries (1, 3, 8, 20 s, then the next track; three in a row that do not even open and it
+  stops), position on disk;
+- a file on the phone that makes no sound (no decoder: `MediaPlayer` may say nothing, but the
+  position does not move) is given up after ten seconds and passed over from then on, until
+  no other song can be played or the page is back (`StandbyFailures`);
 - when the app is opened, the first state of the page is held back and the page gets a
   `rekord:standby` event with track, second and the tracks listened to. The standby goes on
   until the page sounds and takes the audio focus.
