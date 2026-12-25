@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::metadata::sidecar;
-use crate::moves::{MovedFiles, Place};
+use crate::moves::{ChosenSong, MovedFiles, Place};
 use crate::relocate::{Compared, Relocated};
 use crate::selection::LibrarySelection;
 use crate::sync::LockRecover;
@@ -492,10 +492,10 @@ impl Chosen {
 }
 
 /// The songs of the backup that are in an album or of an artist chosen in it.
-fn songs_of<'a>(
-    sel: &'a LibrarySelection,
+fn songs_of<'s, 'a: 's>(
+    sel: &'s LibrarySelection,
     songs: &'a [(&'a str, Place)],
-) -> impl Iterator<Item = &'a (&'a str, Place)> {
+) -> impl Iterator<Item = &'a (&'a str, Place)> + 's {
     let albums: HashSet<&str> = sel.albums.iter().map(String::as_str).collect();
     let artists: HashSet<&str> = sel.artists.iter().map(String::as_str).collect();
     songs.iter().filter(move |(_, place)| {
@@ -535,7 +535,7 @@ fn relink(
         .iter()
         .map(|song| (song.rel_path.as_str(), song.place()))
         .collect();
-    let seen_to_move = db.paths_moved_from()?;
+    let seen_to_move = db.moved_lately()?;
     let mut wanted: HashSet<&str> = HashSet::new();
     for bundle in accounts.values() {
         for rel in bundle.paths() {
@@ -545,7 +545,7 @@ fn relink(
                 // An old backup does not say what it was: in the folder it comes
                 // from, a path that is not here waits for its file.
                 None => {
-                    (other_folders || now.is_theirs(rel) || seen_to_move.contains(rel))
+                    (other_folders || now.is_theirs(rel) || seen_to_move.contains_key(rel))
                         && wanted.insert(rel)
                 }
             };
@@ -553,7 +553,7 @@ fn relink(
         // Whoever chose an album has not said its songs, and neither has an old
         // backup: those that this hub saw leave it.
         if let Some(sel) = bundle.selection.as_ref().filter(|sel| !sel.include_all) {
-            wanted.extend(seen_to_move.iter().map(String::as_str).filter(|rel| {
+            wanted.extend(seen_to_move.keys().map(String::as_str).filter(|rel| {
                 let from = Place::by_path(rel);
                 sel.albums.contains(&from.album) || sel.artists.contains(&from.artist)
             }));
@@ -609,8 +609,12 @@ fn relink(
                 .map(str::to_string)
         };
         let again = |mut sel: LibrarySelection| {
-            let songs: Vec<(Place, Option<String>)> = songs_of(&sel, &theirs)
-                .map(|(rel, place)| (place.clone(), here(rel)))
+            let songs: Vec<ChosenSong<'_>> = songs_of(&sel, &theirs)
+                .map(|(rel, from)| ChosenSong {
+                    rel,
+                    from,
+                    here: here(rel),
+                })
                 .collect();
             let single = sel.tracks.iter().filter_map(|rel| match here(rel) {
                 None if now.is_another(rel) => None,
@@ -619,7 +623,9 @@ fn relink(
             });
             let mut seen = HashSet::new();
             sel.tracks = single.filter(|rel| seen.insert(rel.clone())).collect();
-            crate::moves::choose_again(&mut sel, &songs, &catalog);
+            crate::moves::choose_again(&mut sel, &songs, &catalog, |missing, ours, left| {
+                now.may_be_part_of(missing, ours, left)
+            });
             sel
         };
         if let Some(sel) = chosen.selection {
@@ -649,6 +655,12 @@ fn is_image(rel: &str) -> bool {
 
 /// Where the files of a backup that belong next to the music go.
 struct Unpack {
+    db: Db,
+    /// The catalog is of the songs of another music folder.
+    other_root: bool,
+    /// The catalog knows nothing of what is typed: the hub is being set up, and what is
+    /// next to the music is all there is of it.
+    set_up: bool,
     music_root: PathBuf,
     /// The music folder cannot be written (a phone that only gave access to
     /// listen): what the hub reads out of these files is unpacked here, and goes
@@ -690,7 +702,13 @@ impl Details {
 }
 
 impl Unpack {
-    fn new(state: &AppState, music_root: &Path, moved: bool, songs: Compared) -> Result<Self> {
+    fn new(
+        state: &AppState,
+        music_root: &Path,
+        moved: bool,
+        set_up: bool,
+        songs: Compared,
+    ) -> Result<Self> {
         let probe = music_root.join(format!(".write-test-{}.tmp", uuid::Uuid::new_v4().simple()));
         let writable = match File::create(&probe) {
             Ok(_) => {
@@ -710,6 +728,9 @@ impl Unpack {
             Some(dir)
         };
         Ok(Self {
+            db: state.db.clone(),
+            other_root: state.music_root_changed(),
+            set_up,
             music_root: music_root.to_path_buf(),
             aside,
             moved,
@@ -769,15 +790,18 @@ impl Unpack {
             self.skipped += 1;
             return Ok(());
         }
-        let rows = match details {
-            Some(Details::Songs) => read_zip_string(archive, name)?
+        let says = match details {
+            Some(_) => read_zip_string(archive, name)?
                 .and_then(|raw| serde_json::from_str::<Map<String, Value>>(&raw).ok()),
-            _ => None,
+            None => None,
         };
-        match rows {
-            Some(rows) => {
-                let rows = self.rows_for_here(folder, rows, dest.parent());
-                sidecar::write_atomic(&dest, &serde_json::to_vec_pretty(&rows)?)?;
+        match says {
+            Some(says) => {
+                let says = match details {
+                    Some(Details::Album) => self.album_for_here(folder, says, dest.parent())?,
+                    _ => self.rows_for_here(folder, says, dest.parent())?,
+                };
+                sidecar::write_atomic(&dest, &serde_json::to_vec_pretty(&says)?)?;
             }
             None => {
                 let mut file = archive.by_name(name)?;
@@ -798,31 +822,78 @@ impl Unpack {
 
 impl Unpack {
     /// The rows of the backup for the songs of a folder, without those of other
-    /// songs than the ones here, and with what is here of songs it does not know.
+    /// songs than the ones here, and with what was typed here that it does not say.
     fn rows_for_here(
         &self,
         folder: &str,
         mut rows: Map<String, Value>,
         dir: Option<&Path>,
-    ) -> Map<String, Value> {
+    ) -> Result<Map<String, Value>> {
         let path = |name: &str| self.songs.path_in(folder, name);
         rows.retain(|name, _| !self.songs.is_another(&path(name)));
+        let theirs = rows.clone();
         let there = dir.map(|dir| sidecar::read_object(&sidecar::track_read_path(dir)));
         if let Some(Value::Object(there)) = there {
-            for (name, row) in there {
+            // Written when the file had the name of before: the backup has it under the
+            // one of now.
+            let of_before = |name: &str, row: &Value| {
+                theirs.iter().any(|(now, says)| {
+                    now != name && same_typed(says, row) && {
+                        let there = there.get(now);
+                        !there.is_some_and(|there| same_typed(says, there))
+                    }
+                })
+            };
+            for (name, row) in there.clone() {
                 let rel = path(&name);
                 let not_theirs = !self.songs.is_theirs(&rel) || self.songs.is_another(&rel);
-                // Not in the catalog yet, on a hub that is just being set up.
-                let is_here = || dir.is_some_and(|dir| dir.join(&name).is_file());
-                if self.songs.knows_theirs()
-                    && not_theirs
-                    && (self.songs.is_ours(&rel) || is_here())
-                {
+                if self.set_up {
+                    // An old backup does not say its songs, and nobody has read these yet.
+                    let is_here = dir.is_some_and(|dir| dir.join(&name).is_file());
+                    if (is_here || self.songs.is_ours(&rel)) && !of_before(&name, &row) {
+                        add_typed(rows.entry(name).or_insert_with(|| json!({})), row);
+                    }
+                } else if self.songs.knows_theirs() && not_theirs && self.songs.is_ours(&rel) {
                     rows.entry(name).or_insert(row);
                 }
             }
         }
-        rows
+        if !self.set_up && !self.other_root {
+            for (name, known) in self.db.curated_tracks_in(folder)? {
+                let row = rows.remove(&name);
+                let row = crate::moves::with_what_is_typed(row, &name, &known);
+                rows.extend(row.map(|row| (name, row)));
+            }
+        }
+        Ok(rows)
+    }
+
+    /// The same for the details of the album.
+    fn album_for_here(
+        &self,
+        folder: &str,
+        says: Map<String, Value>,
+        dir: Option<&Path>,
+    ) -> Result<Map<String, Value>> {
+        let mut says = Value::Object(says);
+        if self.set_up {
+            if let Some(dir) = dir {
+                let there = sidecar::read_object(&sidecar::album_read_path(dir));
+                add_typed(&mut says, there);
+            }
+        } else if !self.other_root {
+            let key = match self.db.grouped_by_tags() {
+                true => self.db.album_alone_in(folder)?.unwrap_or_default(),
+                false => folder.to_string(),
+            };
+            if let Some(known) = self.db.curated_album(&key)? {
+                says = crate::moves::album_with_what_is_typed(says, &key, &known);
+            }
+        }
+        match says {
+            Value::Object(says) => Ok(says),
+            _ => Ok(Map::new()),
+        }
     }
 
     /// After the scan, which knows the songs that were not in the catalog before: the
@@ -857,6 +928,44 @@ impl Unpack {
             }
         }
         Ok(())
+    }
+}
+
+/// Whether a person typed the same in the two, and something.
+fn same_typed(a: &Value, b: &Value) -> bool {
+    let typed = |row: &Value| -> Vec<(&str, Value)> {
+        let fields = sidecar::FIELDS.iter().map(|(key, _)| *key);
+        fields
+            .filter(|key| sidecar::row_user_edited(row, key) || sidecar::row_emptied(row, key))
+            .map(|key| (key, row.get(key).cloned().unwrap_or_default()))
+            .collect()
+    };
+    let a = typed(a);
+    !a.is_empty() && a == typed(b)
+}
+
+/// What a person typed or emptied in `there` that `row` does not say.
+fn add_typed(row: &mut Value, there: Value) {
+    let empty = row.as_object().is_none_or(Map::is_empty);
+    if empty {
+        *row = there;
+        return;
+    }
+    for (key, _) in sidecar::FIELDS {
+        let says = row.get(key).is_some_and(|value| !value.is_null());
+        if says || sidecar::row_emptied(row, key) {
+            continue;
+        }
+        let Some(row) = row.as_object_mut() else {
+            return;
+        };
+        if sidecar::row_emptied(&there, key) {
+            sidecar::mark_emptied(row, key);
+        } else if sidecar::row_user_edited(&there, key) {
+            // Before the value: a row without a list has all its own typed.
+            sidecar::mark_user_edited(row, &[key]);
+            row.insert(key.to_string(), there[key].clone());
+        }
     }
 }
 
@@ -1088,12 +1197,14 @@ pub async fn restore_backup(state: &AppState, zip: impl Read + Seek) -> Result<R
         scan_held(state, &music_root, lease).await?.0
     } else {
         // The rows next to the music may still go by the names of before.
-        crate::moves::follow_moves(&state.db, &data_dir, Some(&music_root));
+        if !state.music_root_changed() {
+            crate::moves::follow_moves(&state.db, &data_dir, Some(&music_root));
+        }
         lease
     };
 
     let before = Compared::new(&songs, state.db.song_names()?);
-    let mut unpack = Unpack::new(state, &music_root, moved, before)?;
+    let mut unpack = Unpack::new(state, &music_root, moved, was_empty, before)?;
     let zip_names = zip_names(&archive);
     // The files of the library, shared first.
     let shared = |name: &str| name.starts_with("libraries/shared/");

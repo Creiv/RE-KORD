@@ -193,7 +193,7 @@ impl AppState {
 
     /// The catalog was indexed from another folder than the configured one
     /// (new path in the admin panel, `REKORD_MUSIC_ROOT`, a moved disk).
-    fn music_root_changed(&self) -> bool {
+    pub(crate) fn music_root_changed(&self) -> bool {
         let root = self.config.lock_or_recover().music_root.clone();
         let Some(root) = root.and_then(|r| r.canonicalize().ok()) else {
             return false;

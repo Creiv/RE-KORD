@@ -71,27 +71,71 @@ impl Compared {
             .to_string()
     }
 
-    /// Folders with songs both in the backup and in this library, none of them the
-    /// same song.
+    /// Folders that are an album in the backup and another one in this library.
     pub fn folders_of_others(&self) -> HashSet<String> {
-        let mut ours: HashMap<&str, Vec<&SongPlace>> = HashMap::new();
-        for (rel, song) in &self.ours {
-            let folder = crate::places::song_dir(rel);
-            ours.entry(folder).or_default().push(song);
+        fn by_folder(songs: &HashMap<String, SongPlace>) -> HashMap<&str, Vec<&SongPlace>> {
+            let mut folders: HashMap<&str, Vec<&SongPlace>> = HashMap::new();
+            for (rel, song) in songs {
+                let folder = crate::places::song_dir(rel);
+                folders.entry(folder).or_default().push(song);
+            }
+            folders
         }
-        let mut same: HashMap<&str, bool> = HashMap::new();
-        for (rel, theirs) in &self.theirs {
-            let folder = crate::places::song_dir(rel);
+        let ours = by_folder(&self.ours);
+        let mut by_title: HashMap<&str, Vec<&SongPlace>> = HashMap::new();
+        for song in self.ours.values() {
+            by_title.entry(&song.title).or_default().push(song);
+        }
+        let titles_there = self.their_titles();
+        let mut others = HashSet::new();
+        for (folder, theirs) in by_folder(&self.theirs) {
             let Some(ours) = ours.get(folder) else {
                 continue;
             };
-            let as_it_was = |ours: &&SongPlace| ours.rel == *rel && !theirs.is_another(ours);
-            let renamed = |ours: &&SongPlace| theirs.is_same_song(ours) && theirs.lasts_as(ours);
-            let found = same.entry(folder).or_default();
-            *found = *found || ours.iter().any(|song| as_it_was(song) || renamed(song));
+            let as_it_was =
+                |song: &&SongPlace| self.is_ours(&song.rel) && !self.is_another(&song.rel);
+            let found = |song: &SongPlace, here: bool| {
+                let alike = by_title.get(song.title.as_str()).into_iter().flatten();
+                alike
+                    .filter(|other| (crate::places::song_dir(&other.rel) == folder) == here)
+                    .any(|other| song.is_same_song(other) && song.lasts_as(other))
+            };
+            if theirs
+                .iter()
+                .any(|song| as_it_was(song) || found(song, true))
+            {
+                continue;
+            }
+            let (left, missing): (Vec<_>, Vec<_>) =
+                theirs.into_iter().partition(|song| found(song, false));
+            let another = !left.is_empty() || knows_one(&titles_there, ours);
+            if !is_part_of_it(&missing, ours, another) {
+                others.insert(folder.to_string());
+            }
         }
-        let others = same.into_iter().filter(|(_, same)| !same);
-        others.map(|(folder, _)| folder.to_string()).collect()
+        others
+    }
+
+    /// Whether the songs of here under a name (`ours`) may be of the album or artist that
+    /// has it in the backup, when none is one of its songs. `missing`: those that are
+    /// not here. `left`: others of its are, under another name.
+    pub fn may_be_part_of(&self, missing: &[&str], ours: &[&str], left: bool) -> bool {
+        let of = |songs: &HashMap<String, SongPlace>, rels: &[&str]| -> bool {
+            rels.iter().all(|rel| songs.contains_key(*rel))
+        };
+        debug_assert!(of(&self.theirs, missing) && of(&self.ours, ours));
+        let missing: Vec<_> = missing.iter().filter_map(|r| self.theirs.get(*r)).collect();
+        let ours: Vec<_> = ours.iter().filter_map(|rel| self.ours.get(*rel)).collect();
+        let another = left || knows_one(&self.their_titles(), &ours);
+        is_part_of_it(&missing, &ours, another)
+    }
+
+    fn their_titles(&self) -> HashMap<&str, Vec<&SongPlace>> {
+        let mut titles: HashMap<&str, Vec<&SongPlace>> = HashMap::new();
+        for song in self.theirs.values() {
+            titles.entry(&song.title).or_default().push(song);
+        }
+        titles
     }
 
     /// Folders with songs of this library.
@@ -319,6 +363,17 @@ impl SongPlace {
         names(self).into_iter().any(met)
     }
 
+    /// By the file where it says so: in two folders with the same name the library has
+    /// the same artist for both.
+    fn has_same_singer(&self, song: &SongPlace) -> bool {
+        fn sings(place: &SongPlace) -> &str {
+            Some(place.singer.as_str())
+                .filter(|name| !name.is_empty())
+                .unwrap_or(&place.artist)
+        }
+        meet(sings(self), sings(song))
+    }
+
     fn is_same_song(&self, song: &SongPlace) -> bool {
         !self.title.is_empty() && self.title == song.title && self.shares_artist(song)
     }
@@ -365,6 +420,28 @@ impl SongPlace {
             (album, same, folder, artist, common)
         })
     }
+}
+
+/// Whether one of `ours` is a song of the backup (by title), wherever it was.
+fn knows_one(theirs: &HashMap<&str, Vec<&SongPlace>>, ours: &[&SongPlace]) -> bool {
+    ours.iter().any(|song| {
+        let mut alike = theirs.get(song.title.as_str()).into_iter().flatten();
+        alike.any(|other| other.is_same_song(song) && other.lasts_as(song))
+    })
+}
+
+/// Another edition of an album (`Death on Two Legs (Remastered)`), or other songs of it:
+/// the same who sings, and no sign that it is `another` album: songs of the one of the
+/// backup are here under another name, or those of here had another name there.
+fn is_part_of_it(missing: &[&SongPlace], ours: &[&SongPlace], another: bool) -> bool {
+    // More than any album has: a folder of everything says nothing of its songs.
+    const ENOUGH: usize = 1000;
+    let mut missing = missing.iter().take(ENOUGH);
+    missing.any(|a| {
+        ours.iter().take(ENOUGH).any(|b| {
+            (meet(&a.title, &b.title) && a.shares_artist(b)) || (!another && a.has_same_singer(b))
+        })
+    })
 }
 
 /// The one with the highest score, unless there are two.

@@ -135,6 +135,10 @@ pub(super) fn follow(
         done: true,
         behind: BTreeSet::new(),
     };
+    let went = match behind.is_empty() {
+        true => HashMap::new(),
+        false => db.moved_lately()?,
+    };
     // Where files arrived first: stopped in between, a row is there twice.
     let (arrivals, others): (Vec<_>, Vec<_>) = folders
         .iter()
@@ -158,11 +162,14 @@ pub(super) fn follow(
             // Not before: what is typed meanwhile waits for this file.
             let known = db.curated_tracks_in(at)?;
             // The songs were away for a scan, and the catalog has them as new: these
-            // rows are all there is of what was typed.
+            // rows are all there is of what was typed, but for those of files that went
+            // elsewhere with it.
             forgotten = only_behind
                 && !known.is_empty()
                 && known.values().all(|track| track.user | track.edited == 0)
-                && rows.iter().any(|(name, row)| is_typed(row, name));
+                && rows
+                    .iter()
+                    .any(|(name, row)| is_typed(row, name) && !has_followed(db, &went, at, name));
             if forgotten {
                 return Ok((false, ()));
             }
@@ -290,8 +297,44 @@ fn track_row(row: Option<&Value>, was: &str, name: &str, track: &Curated) -> Opt
     Some(row)
 }
 
+/// `row`, which comes from a backup, with what was typed here that it does not say.
+/// `None`: there is nothing to say.
+pub(crate) fn with_what_is_typed(row: Option<Value>, name: &str, known: &Curated) -> Option<Value> {
+    if known.user == 0 {
+        return row;
+    }
+    let Some(Value::Object(mut row)) = row else {
+        return from_catalog(known).map(Value::Object);
+    };
+    let says = curated_track_from_sidecar(&json!(row), name).unwrap_or_default();
+    complete(&mut row, says.user_mask | says.removed_mask, known);
+    Some(Value::Object(row))
+}
+
+/// The same for an album.
+pub(crate) fn album_with_what_is_typed(row: Value, key: &str, known: &Curated) -> Value {
+    let Value::Object(mut row) = row else {
+        return row;
+    };
+    if known.user != 0 {
+        let says = curated_album_from_sidecar(&json!(row), key).unwrap_or_default();
+        complete(&mut row, says.user_mask | says.removed_mask, known);
+    }
+    Value::Object(row)
+}
+
 fn is_typed(row: &Value, name: &str) -> bool {
     curated_track_from_sidecar(row, name).is_some_and(|row| row.user_mask | row.removed_mask != 0)
+}
+
+/// Is what was typed for the file that was `name` in `at` with it in another folder?
+fn has_followed(db: &Db, went: &HashMap<String, String>, at: &str, name: &str) -> bool {
+    let old = format!("{at}/{name}");
+    let Some((to, now)) = went.get(old.trim_start_matches('/')).map(|new| split(new)) else {
+        return false;
+    };
+    let there = || db.curated_tracks_in(to).unwrap_or_default();
+    to != at && there().get(now).is_some_and(|track| track.user != 0)
 }
 
 fn stem(name: &str) -> &str {

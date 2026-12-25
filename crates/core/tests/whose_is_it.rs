@@ -941,3 +941,228 @@ async fn an_album_split_in_discs_where_nothing_can_be_written() {
         assert_eq!(dev.labels()["Low/Trust"], "Kranky", "lite: {lite}");
     }
 }
+
+/// Typed after the backup, on songs and an album that are in it: a backup says what it
+/// has, and takes nothing else away. On the hub it was made on, and on one that is set up
+/// again; with a backup of this version and with an old one.
+#[tokio::test]
+async fn what_was_typed_after_the_backup_for_what_is_in_it() {
+    for (again, old_backup) in [(false, false), (false, true), (true, false), (true, true)] {
+        let case = format!("again: {again}, old: {old_backup}");
+        let mut dev = Dev::computer("typed-after");
+        for n in 1..=3 {
+            let rel = format!("Low/Trust/{n:02}.mp3");
+            dev.put(&rel, "Low", "Trust", &format!("Song {n}"), 100 * n);
+        }
+        dev.scan().await;
+        dev.title("Low/Trust/01.mp3", "First").await;
+        let country = json!({ "albumPath": "Low/Trust", "patch": { "country": "US" } });
+        dev.save("/api/v1/album-info/save", country).await;
+        let zip = dev.zip();
+        let zip = if old_backup { as_5_4(&zip) } else { zip };
+        dev.title("Low/Trust/02.mp3", "Second").await;
+        let genre = json!({ "relPath": "Low/Trust/01.mp3", "patch": { "genre": "Slow" } });
+        dev.save("/api/v1/track-info/save", genre).await;
+        dev.label("Low/Trust", "Kranky").await;
+        if again {
+            let new = Dev::computer("typed-after-new");
+            std::fs::remove_dir_all(&new.hub.root).unwrap();
+            std::fs::rename(&dev.hub.root, &new.hub.root).unwrap();
+            dev = new;
+        }
+        dev.restore(&zip).await;
+        for time in ["restored", "scanned"] {
+            let titles = map(&[
+                ("Low/Trust/01.mp3", "First"),
+                ("Low/Trust/02.mp3", "Second"),
+                ("Low/Trust/03.mp3", "Song 3"),
+            ]);
+            assert_eq!(dev.titles(), titles, "{case}, {time}");
+            let genres = dev.all("SELECT rel_path, genre FROM tracks");
+            assert_eq!(genres["Low/Trust/01.mp3"], "Slow", "{case}, {time}");
+            assert_eq!(dev.labels()["Low/Trust"], "Kranky", "{case}, {time}");
+            let rows = dev.json("Low/Trust/kord-trackinfo.json");
+            assert_eq!(rows["01.mp3"]["title"], "First", "{case}, {time}");
+            assert_eq!(rows["01.mp3"]["genre"], "Slow", "{case}, {time}");
+            assert_eq!(rows["02.mp3"]["title"], "Second", "{case}, {time}");
+            let album = dev.json("Low/Trust/kord-albuminfo.json");
+            assert_eq!(album["label"], "Kranky", "{case}, {time}");
+            assert_eq!(album["country"], "US", "{case}, {time}");
+            dev.scan().await;
+        }
+    }
+}
+
+/// The album is there in another edition: files, titles and lengths are others. It is
+/// still the one that was chosen, and the label and cover of the backup are its own.
+#[tokio::test]
+async fn an_album_that_is_here_in_another_edition() {
+    let old = Dev::computer("edition-old");
+    old.put("Queen/Opera/01.mp3", "Queen", "Opera", "Death", 150);
+    old.put("Queen/Opera/02.mp3", "Queen", "Opera", "Lazing", 350);
+    old.hub.file("Queen/Opera/cover.jpg", b"\xFF\xD8\xFFopera");
+    old.scan().await;
+    old.label("Queen/Opera", "EMI").await;
+    let kid = old.kid(&["Queen/Opera"]);
+    let zip = old.zip();
+    old.away();
+    let new = Dev::computer("edition-new");
+    let remaster = [
+        ("01 - Death.mp3", "Death (Remastered)", 620),
+        ("02 - Lazing.mp3", "Lazing (Remastered)", 830),
+    ];
+    for (file, title, size) in remaster {
+        new.put(
+            &format!("Queen/Opera/{file}"),
+            "Queen",
+            "Opera",
+            title,
+            size,
+        );
+    }
+    // One of its songs is in a collection too.
+    new.put("Queen/Hits/07.mp3", "Queen", "Hits", "Death", 150);
+    new.scan().await;
+    new.restore(&zip).await;
+    let sees = new.sees(&kid).await;
+    assert!(
+        sees.contains(&"Lazing (Remastered)".to_string()),
+        "{sees:?}"
+    );
+    assert_eq!(new.labels()["Queen/Opera"], "EMI");
+    assert!(new.hub.root.join("Queen/Opera/cover.jpg").is_file());
+}
+
+/// None of the songs an artist or an album had is here, only others of theirs.
+#[tokio::test]
+async fn an_artist_and_an_album_with_other_songs_here() {
+    use rekord_core::selection::{
+        read_library_selection, write_library_selection, LibrarySelection,
+    };
+    let old = Dev::computer("others-of-theirs-old");
+    old.put("Queen/Opera/01.mp3", "Queen", "Opera", "Death", 150);
+    old.put("Low/Trust/01.mp3", "Low", "Trust", "Canada", 250);
+    old.put("Mix/Hits/01.mp3", "Abba", "Hits", "SOS", 350);
+    old.scan().await;
+    let kid = old.kid(&[]);
+    let chosen = LibrarySelection {
+        artists: vec!["Queen".into()],
+        albums: vec!["Low/Trust".into(), "Mix/Hits".into()],
+        ..Default::default()
+    };
+    write_library_selection(&old.hub.data, &kid, &chosen).unwrap();
+    let zip = old.zip();
+    old.away();
+    let new = Dev::computer("others-of-theirs-new");
+    new.put(
+        "Queen/Jazz/01 Mustapha.mp3",
+        "Queen",
+        "Jazz",
+        "Mustapha",
+        500,
+    );
+    new.put("Low/Trust/05 Last.mp3", "Low", "Trust", "Last", 600);
+    // This one is of somebody else.
+    new.put(
+        "Mix/Hits/01 Explicit.mp3",
+        "Nobody",
+        "Hits",
+        "Explicit",
+        700,
+    );
+    new.scan().await;
+    new.restore(&zip).await;
+    assert_eq!(new.sees(&kid).await, ["Last", "Mustapha"]);
+    let now = read_library_selection(&new.hub.data, &kid).unwrap();
+    assert_eq!(now.artists, ["Queen"]);
+    assert_eq!(now.albums, ["Low/Trust"]);
+}
+
+/// The one song with a typed title leaves a folder that cannot be written then: what is
+/// typed went with it, and its row does not stay behind for ever.
+#[cfg(unix)]
+#[tokio::test]
+async fn the_row_of_a_song_that_left_a_folder_that_could_not_be_written() {
+    let dev = Dev::computer("left-behind");
+    dev.put("Low/Trust/01.mp3", "Low", "Trust", "Canada", 150);
+    dev.put("Low/Trust/02.mp3", "Low", "Trust", "Last", 250);
+    dev.put("Abba/Gold/01.mp3", "Abba", "Gold", "SOS", 350);
+    dev.scan().await;
+    dev.title("Low/Trust/01.mp3", "Typed").await;
+    dev.mv("Low/Trust/01.mp3", "Abba/Gold/05.mp3");
+    let folder = dev.hub.root.join("Low/Trust");
+    mode(&folder, 0o555);
+    dev.scan().await;
+    mode(&folder, 0o755);
+    dev.scan().await;
+    assert_eq!(dev.titles()["Abba/Gold/05.mp3"], "Typed");
+    assert_eq!(dev.json("Low/Trust/kord-trackinfo.json"), json!({}));
+    let behind = dev.hub.state.db.get_meta("sidecars_behind").unwrap();
+    assert_eq!(behind.as_deref(), Some("[]"));
+}
+
+/// Two files changed names in a folder that could not be written, and the hub is set up
+/// again from a backup made then: the backup has the names of now. What was typed after
+/// it, the same for two songs, stays.
+#[cfg(unix)]
+#[tokio::test]
+async fn set_up_again_where_the_rows_have_the_names_of_before() {
+    let dev = Dev::computer("names-of-before");
+    for n in 1..=4 {
+        let rel = format!("Low/Trust/{n:02}.mp3");
+        dev.put(&rel, "Low", "Trust", &format!("Song {n}"), 100 * n);
+    }
+    dev.scan().await;
+    for (n, title, genre) in [(1, "First", "Slow"), (2, "Second", ""), (3, "", "Rock")] {
+        let patch = json!({ "title": title, "genre": genre });
+        let patch: serde_json::Map<_, _> = patch.as_object().unwrap().clone();
+        let patch: serde_json::Map<_, _> = patch.into_iter().filter(|(_, v)| v != "").collect();
+        let body = json!({ "relPath": format!("Low/Trust/{n:02}.mp3"), "patch": patch });
+        dev.save("/api/v1/track-info/save", body).await;
+    }
+    dev.mv("Low/Trust/01.mp3", "Low/Trust/x.mp3");
+    dev.mv("Low/Trust/02.mp3", "Low/Trust/01.mp3");
+    dev.mv("Low/Trust/x.mp3", "Low/Trust/02.mp3");
+    let folder = dev.hub.root.join("Low/Trust");
+    mode(&folder, 0o555);
+    dev.scan().await;
+    let zip = dev.zip();
+    mode(&folder, 0o755);
+    let file = folder.join("kord-trackinfo.json");
+    let mut rows = dev.json("Low/Trust/kord-trackinfo.json");
+    assert_eq!(rows["01.mp3"]["title"], "First", "the names of before");
+    rows["04.mp3"] = rows["03.mp3"].clone();
+    std::fs::write(&file, rows.to_string()).unwrap();
+    let new = Dev::computer("names-of-before-new");
+    std::fs::remove_dir_all(&new.hub.root).unwrap();
+    std::fs::rename(&dev.hub.root, &new.hub.root).unwrap();
+    new.restore(&zip).await;
+    let titles = new.titles();
+    assert_eq!(titles["Low/Trust/01.mp3"], "Second");
+    assert_eq!(titles["Low/Trust/02.mp3"], "First");
+    let genres = new.all("SELECT rel_path, coalesce(genre, '') FROM tracks");
+    let of = |n: u32| genres[&format!("Low/Trust/{n:02}.mp3")].as_str();
+    assert_eq!([of(1), of(2), of(3), of(4)], ["", "Slow", "Rock", "Rock"]);
+}
+
+/// The only song of an album is gone, and its folder has the songs of another album of the
+/// same artist, which the backup knows by another name: they are not "other songs of it".
+#[tokio::test]
+async fn an_album_of_the_same_artist_that_the_backup_knows_by_another_name() {
+    let dev = Dev::computer("same-artist");
+    dev.put("Abba/Gold/01.mp3", "Abba", "Gold", "SOS", 150);
+    dev.put("Abba/Live/01.mp3", "Abba", "Live", "Waterloo", 250);
+    dev.scan().await;
+    dev.label("Abba/Gold", "Of Gold").await;
+    dev.label("Abba/Live", "Of Live").await;
+    let kid = dev.kid(&["Abba/Gold"]);
+    let zip = dev.zip();
+    std::fs::remove_dir_all(dev.hub.root.join("Abba/Gold")).unwrap();
+    dev.mv("Abba/Live", "Abba/Gold");
+    dev.scan().await;
+    dev.restore(&zip).await;
+    assert_eq!(dev.labels()["Abba/Gold"], "Of Live");
+    assert!(dev.sees(&kid).await.is_empty());
+    dev.scan().await;
+    assert_eq!(dev.labels()["Abba/Gold"], "Of Live");
+}

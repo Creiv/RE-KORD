@@ -618,10 +618,10 @@ impl Db {
         Ok(out)
     }
 
-    /// Paths of files that were seen to move, lately.
-    pub(crate) fn paths_moved_from(&self) -> Result<HashSet<String>> {
+    /// Files that were seen to move, lately: path of before → path of now.
+    pub(crate) fn moved_lately(&self) -> Result<HashMap<String, String>> {
         let log: Vec<(String, String)> = read_meta(&self.read(), MOVED_KEY)?;
-        Ok(log.into_iter().map(|(old, _)| old).collect())
+        Ok(log.into_iter().collect())
     }
 
     pub fn set_moves_followed(&self, followed: &HashMap<String, usize>) -> Result<()> {

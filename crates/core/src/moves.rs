@@ -34,6 +34,7 @@ use tracing::{info, warn};
 
 pub(crate) mod homes;
 mod sidecars;
+pub(crate) use sidecars::{album_with_what_is_typed, with_what_is_typed};
 
 /// FAT and some network shares round dates to two seconds.
 const MTIME_SLACK_SECS: i64 = 2;
@@ -1186,44 +1187,59 @@ fn show_where_they_are(
     changed
 }
 
-/// What an account chose in another library, in this one: it sees the songs it could
-/// see and never more. `songs`: those of the albums and artists it chose there, with
-/// their path here. A name nobody has here waits for the files that are missing; one
-/// that has none of those songs here is another's.
+/// A song of an album or artist chosen in another library.
+pub(crate) struct ChosenSong<'a> {
+    /// Its path there.
+    pub rel: &'a str,
+    pub from: &'a Place,
+    /// Its path here.
+    pub here: Option<String>,
+}
+
+/// What an account chose in another library, in this one: the songs of the albums and
+/// artists it chose, wherever they are. A name stays when one of them is under it here,
+/// or while some are missing; not when it is another album's or artist's here.
+/// `may_be_part_of`: the songs that are missing, those of here under the name, and
+/// whether others are here under another name.
 pub(crate) fn choose_again(
     sel: &mut LibrarySelection,
-    songs: &[(Place, Option<String>)],
+    songs: &[ChosenSong<'_>],
     catalog: &Catalog<'_>,
+    may_be_part_of: impl Fn(&[&str], &[&str], bool) -> bool,
 ) {
     let shown: HashMap<&str, &Place> = songs
         .iter()
-        .filter_map(|(from, here)| Some((here.as_deref()?, from)))
+        .filter_map(|song| Some((song.here.as_deref()?, song.from)))
         .collect();
-    let has_some = |name: &str, of: fn(&Place) -> &str, tracks: Option<&Vec<&str>>| {
+    let has_some = |name: &str, of: fn(&Place) -> &str, tracks: &[&str]| {
         let is_from = |t: &&str| shown.get(t).is_some_and(|from| of(from) == name);
-        tracks.is_some_and(|tracks| tracks.iter().any(is_from))
+        tracks.iter().any(is_from)
     };
-    // `Some(true)`: all of them are here. `None`: nothing is known of that name.
-    let all_here = |name: &str, of: fn(&Place) -> &str| {
-        let its = songs.iter().filter(|(from, _)| of(from) == name);
-        its.map(|(_, here)| here.is_some()).reduce(|a, b| a && b)
+    // Its songs that are not here, and whether others are.
+    let missing = |name: &str, of: fn(&Place) -> &str| {
+        let its = songs.iter().filter(|song| of(song.from) == name);
+        let (here, missing): (Vec<_>, Vec<_>) = its.partition(|song| song.here.is_some());
+        let missing: Vec<&str> = missing.iter().map(|song| song.rel).collect();
+        (missing, !here.is_empty())
     };
+    let nothing = Vec::new();
     sel.albums.retain(|key| {
-        let here = catalog.albums.get(key.as_str());
-        match all_here(key, |p| &p.album) {
-            None => true,
-            Some(all) => has_some(key, |p| &p.album, here) || (here.is_none() && !all),
-        }
+        let here = catalog.albums.get(key.as_str()).unwrap_or(&nothing);
+        let (missing, left) = missing(key, |p| &p.album);
+        (missing.is_empty() && !left)
+            || has_some(key, |p| &p.album, here)
+            || (!missing.is_empty() && (here.is_empty() || may_be_part_of(&missing, here, left)))
     });
     let mut left_artists = Vec::new();
     sel.artists.retain(|name| {
-        let here = catalog.artists.get(name.as_str());
-        let all = all_here(name, |p| &p.artist);
-        if all.is_none() || has_some(name, |p| &p.artist, here) {
+        let here = catalog.artists.get(name.as_str()).unwrap_or(&nothing);
+        let (missing, left) = missing(name, |p| &p.artist);
+        if (missing.is_empty() && !left) || has_some(name, |p| &p.artist, here) {
             return true;
         }
         left_artists.push(name.clone());
-        here.is_none() && all == Some(false)
+        // Songs of an artist are in the albums of others too.
+        !missing.is_empty() && (here.is_empty() || may_be_part_of(&missing, here, false))
     });
     show_where_they_are(sel, &shown, &left_artists, catalog);
 }
