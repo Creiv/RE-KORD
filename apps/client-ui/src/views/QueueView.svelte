@@ -73,7 +73,7 @@
           <UiIcon name="queueMusic" />
           {t("page.queue.save")}
         </Button>
-        <Button variant="ghost" tone="danger" onclick={() => player.clearQueue()}>
+        <Button variant="ghost" tone="danger" onclick={() => session.clearQueue()}>
           {t("page.queue.clear")}
         </Button>
       {/if}

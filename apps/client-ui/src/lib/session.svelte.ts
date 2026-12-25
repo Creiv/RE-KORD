@@ -2531,6 +2531,47 @@ class ClientSession {
     player.playRadioFromSeed(seed, pool, true);
   }
 
+  /** "Clear" on the queue page: no question first, an Undo after. */
+  clearQueue() {
+    const cleared = player.clearQueue();
+    if (!cleared) return;
+    // Another queue started (or this one is back): nothing left to undo.
+    this.offerUndo(
+      "queue-cleared",
+      t("toast.queueCleared"),
+      () => player.restoreQueue(cleared),
+      () => player.queue.length > 0,
+    );
+  }
+
+  clearRecent() {
+    const cleared = player.clearRecent();
+    if (cleared.length) {
+      this.offerUndo("recent-cleared", t("toast.recentCleared"), () => player.restoreRecent(cleared));
+    }
+  }
+
+  /** The toast goes when it is too late for its Undo, or the account is another one. */
+  private offerUndo(key: string, message: string, undo: () => void, tooLate = () => false) {
+    const account = player.accountId;
+    const stale = () => player.accountId !== account || tooLate();
+    toasts.info(message, {
+      key,
+      action: {
+        label: t("toast.undo"),
+        run: () => {
+          if (!stale()) undo();
+        },
+      },
+    });
+    const off = player.subscribe(() => {
+      const shown = toasts.isShown(key);
+      if (shown && !stale()) return;
+      off();
+      if (shown) toasts.dismissKey(key);
+    });
+  }
+
   playQueueIndex(index: number) {
     player.playQueueIndex(index);
   }

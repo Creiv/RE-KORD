@@ -8,15 +8,18 @@
      dock). Phones: bottom, just above the mobile nav and the dock. -->
 <div class="toasts">
   {#each toasts.items as toast (toast.id)}
-    <!-- Hovering any toast freezes every countdown: the stack reads as one block. -->
+    <!-- Hovering any toast (or the focus on its buttons) freezes every
+         countdown: the stack reads as one block. -->
     <div
       class="toast toast--{toast.tone}"
       class:is-busy={toast.busy}
       role={toast.tone === "error" ? "alert" : "status"}
       aria-live={toast.tone === "error" ? "assertive" : "polite"}
       aria-atomic="true"
-      onpointerenter={() => toasts.pause()}
-      onpointerleave={() => toasts.resume()}
+      onpointerenter={() => toasts.pause(toast.id, "pointer")}
+      onpointerleave={() => toasts.resume(toast.id, "pointer")}
+      onfocusin={() => toasts.pause(toast.id, "focus")}
+      onfocusout={() => toasts.resume(toast.id, "focus")}
     >
       {#if toast.busy}
         <span class="toast__spinner" aria-hidden="true"></span>
@@ -37,6 +40,11 @@
           <span class="toast__count">×{toast.count}</span>
         {/if}
       </span>
+      {#if toast.action}
+        <button type="button" class="toast__action" onclick={() => toasts.act(toast.id)}>
+          {toast.action.label}
+        </button>
+      {/if}
       {#if !toast.busy}
         <button
           type="button"
@@ -101,7 +109,9 @@
   .toast {
     pointer-events: auto;
     display: grid;
-    grid-template-columns: auto minmax(0, 1fr) auto;
+    grid-template-columns: auto minmax(0, 1fr);
+    grid-auto-columns: auto;
+    grid-auto-flow: column;
     align-items: center;
     gap: 0.55rem;
     max-width: 100%;
@@ -173,6 +183,23 @@
     border: 2px solid color-mix(in srgb, var(--rk-accent) 28%, transparent);
     border-top-color: var(--rk-accent);
     animation: toast-spin 0.75s linear infinite;
+  }
+
+  .toast__action {
+    min-height: 2.25rem;
+    padding: 0 0.7rem;
+    border: 1px solid color-mix(in srgb, var(--rk-accent) 45%, var(--rk-line));
+    border-radius: var(--rk-radius);
+    background: transparent;
+    color: var(--rk-ink);
+    font: inherit;
+    font-weight: 700;
+    white-space: nowrap;
+    cursor: pointer;
+  }
+
+  .toast__action:hover {
+    background: color-mix(in srgb, var(--rk-accent) 14%, transparent);
   }
 
   .toast__close {

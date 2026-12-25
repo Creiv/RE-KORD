@@ -5,11 +5,15 @@
  * sticky "busy" toasts for something still running (library sync), which the
  * caller closes with a result. Sticky ones never expire on their own, so a slow
  * hub cannot leave the user thinking the work finished.
+ *
+ * A toast may carry one action ("Undo"): it stays longer, and goes once used.
  */
 
 import { t } from "./i18n.svelte";
 
 export type ToastTone = "ok" | "error" | "info";
+
+export type ToastAction = { label: string; run: () => void };
 
 export type Toast = {
   id: number;
@@ -19,6 +23,8 @@ export type Toast = {
   busy: boolean;
   /** How many times the same message arrived while still on screen. */
   count: number;
+  /** Button beside the message. */
+  action?: ToastAction;
 };
 
 export type ToastOptions = {
@@ -27,6 +33,7 @@ export type ToastOptions = {
   duration?: number | null;
   /** Replaces the toast with the same key instead of stacking a copy. */
   key?: string;
+  action?: ToastAction;
 };
 
 /** A running operation the user should keep seeing until it resolves. */
@@ -41,6 +48,8 @@ const MAX_VISIBLE = 4;
 const DEFAULT_MS = 3800;
 /** Failures get longer: they carry text worth reading. */
 const ERROR_MS = 6500;
+/** Time to read it, decide and reach the button. */
+const ACTION_MS = 9000;
 
 export function describeError(e: unknown): string {
   if (e instanceof Error) return e.message || t("core.error.unexpected");
@@ -63,7 +72,8 @@ class ToastStore {
   private timers = new Map<number, Countdown>();
   private byKey = new Map<string, number>();
   private keyOf = new Map<number, string>();
-  private paused = false;
+  /** Toasts under the pointer or holding the focus; any of them freezes the stack. */
+  private held = new Set<string>();
 
   show(message: string, options: ToastOptions = {}): number {
     const text = message.trim();
@@ -73,14 +83,17 @@ class ToastStore {
       options.duration === undefined
         ? tone === "error"
           ? ERROR_MS
-          : DEFAULT_MS
+          : options.action
+            ? ACTION_MS
+            : DEFAULT_MS
         : options.duration;
+    const action = options.action;
 
     const existingId = options.key ? this.byKey.get(options.key) : undefined;
     if (existingId != null) {
       this.items = this.items.map((t) =>
         t.id === existingId
-          ? { ...t, message: text, tone, busy: false, count: 1 }
+          ? { ...t, message: text, tone, busy: false, count: 1, action }
           : t,
       );
       this.arm(existingId, duration);
@@ -94,14 +107,14 @@ class ToastStore {
     );
     if (twin) {
       this.items = this.items.map((t) =>
-        t.id === twin.id ? { ...t, count: t.count + 1 } : t,
+        t.id === twin.id ? { ...t, count: t.count + 1, action } : t,
       );
       this.arm(twin.id, duration);
       return twin.id;
     }
 
     const id = this.nextId++;
-    this.items = [...this.items, { id, message: text, tone, busy: false, count: 1 }];
+    this.items = [...this.items, { id, message: text, tone, busy: false, count: 1, action }];
     if (options.key) {
       this.byKey.set(options.key, id);
       this.keyOf.set(id, options.key);
@@ -167,7 +180,17 @@ class ToastStore {
     };
   }
 
+  /** The toast's button: the toast has done its job, whatever the action says next. */
+  act(id: number) {
+    const action = this.items.find((t) => t.id === id)?.action;
+    this.dismiss(id);
+    action?.run();
+  }
+
   dismiss(id: number) {
+    // Its element goes without a "leave" event: it must not freeze the others.
+    this.resume(id, "pointer");
+    this.resume(id, "focus");
     this.clearTimer(id);
     const key = this.keyOf.get(id);
     if (key) {
@@ -175,6 +198,11 @@ class ToastStore {
       this.keyOf.delete(id);
     }
     this.items = this.items.filter((t) => t.id !== id);
+  }
+
+  /** Is the toast shown with `key` still on screen? (Not reactive.) */
+  isShown(key: string): boolean {
+    return this.byKey.has(key);
   }
 
   /** Dismiss the toast shown with `key`, if it is still on screen. */
@@ -185,15 +213,17 @@ class ToastStore {
 
   clear() {
     for (const id of [...this.timers.keys()]) this.clearTimer(id);
+    this.held.clear();
     this.byKey.clear();
     this.keyOf.clear();
     this.items = [];
   }
 
-  /** Reading a toast must not race its timeout. */
-  pause() {
-    if (this.paused) return;
-    this.paused = true;
+  /** Reading a toast, or reaching its button, must not race its timeout. */
+  pause(id: number, by: "pointer" | "focus") {
+    const already = this.held.size > 0;
+    this.held.add(`${by}:${id}`);
+    if (already) return;
     for (const [id, timer] of [...this.timers]) {
       if (timer.handle != null) clearTimeout(timer.handle);
       const left = timer.remaining - (Date.now() - timer.startedAt);
@@ -205,9 +235,8 @@ class ToastStore {
     }
   }
 
-  resume() {
-    if (!this.paused) return;
-    this.paused = false;
+  resume(id: number, by: "pointer" | "focus") {
+    if (!this.held.delete(`${by}:${id}`) || this.held.size > 0) return;
     for (const [id, timer] of [...this.timers]) {
       this.timers.set(id, {
         handle: setTimeout(() => this.dismiss(id), timer.remaining),
@@ -220,9 +249,9 @@ class ToastStore {
   private arm(id: number, duration: number | null) {
     this.clearTimer(id);
     if (duration == null) return;
-    // Frozen while the pointer is over the stack; `resume` starts the countdown.
+    // Frozen while the stack is held; `resume` starts the countdown.
     this.timers.set(id, {
-      handle: this.paused ? null : setTimeout(() => this.dismiss(id), duration),
+      handle: this.held.size > 0 ? null : setTimeout(() => this.dismiss(id), duration),
       remaining: duration,
       startedAt: Date.now(),
     });

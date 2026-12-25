@@ -796,3 +796,138 @@ test("removing the only track while it plays ends it for the phone too", async (
   assert.equal(player.playing, false);
   assert.equal(updates.at(-1), null, "the shell drops the notification, the locks and the kept queue");
 });
+
+// ---- Clear and its Undo --------------------------------------------------------
+/** The stall check's timer (see syncNativeIntent). */
+const watching = () => player.watchTimer !== 0;
+
+test("a cleared queue ends it for the phone, Undo gives everything back", async () => {
+  const a = await start();
+  await advance(a, 12);
+  await tick(600);
+  updates.length = 0;
+  queues.length = 0;
+  const cleared = player.clearQueue();
+  await tick(600);
+  assert.equal(updates.at(-1), null, "the shell drops the notification and the kept queue");
+  assert.deepEqual(audible(), []);
+  assert.equal(watching(), false, "no stall check left running for an empty queue");
+
+  assert.equal(player.restoreQueue(cleared), true);
+  await tick(600);
+  const u = lastUpdate();
+  assert.equal(u.title, "Song 1");
+  assert.equal(u.playing, true);
+  assert.equal(u.positionMs, 12_000);
+  assert.equal(queues.length, 1, "the queue for the standby player goes again");
+  assert.deepEqual(queues[0].tracks.map((x) => x.title), ["Song 1", "Song 2", "Song 3", "Song 4"]);
+  assert.equal(queues[0].index, 0);
+});
+
+test("cleared during a crossfade: Undo goes back to the outgoing track, which fades again", async () => {
+  const a = await start({ crossfade: 3 });
+  await advance(a, TRACK_SEC - 2.8);
+  assert.equal(audible().length, 2, "fading");
+  const cleared = player.clearQueue();
+  await tick(1000);
+  assert.deepEqual(audible(), []);
+  player.restoreQueue(cleared);
+  await tick(200);
+  assert.equal(player.current?.title, "Song 1");
+  assert.equal(audible().length, 1);
+  const back = deckWith(1);
+  assert.equal(back.currentTime, TRACK_SEC - 2.8);
+  await advance(back, TRACK_SEC - 2.6);
+  assert.ok(!deckWith(2).paused, "the next one comes in");
+  await tick(3500);
+  assert.equal(player.current?.title, "Song 2");
+  assert.deepEqual(audible(), [deckWith(2)]);
+  player.applyCrossfadeSec(0);
+});
+
+test("Undo while the hub is away: it waits, then plays from the same second", async () => {
+  const a = await start();
+  await advance(a, 15);
+  const cleared = player.clearQueue();
+  await tick(600);
+  hubUp = false;
+  hung.add("Song 1.mp3");
+  player.restoreQueue(cleared);
+  await flush();
+  const loading = FakeAudio.all.filter((d) => d.path().includes("Song 1.mp3") && d.readyState === 0).at(-1);
+  loading.error = { code: 4 };
+  loading.fire("error");
+  await tick(500);
+  assert.equal(player.waitingForHub, true);
+  assert.equal(player.currentTime, 15, "the timeline keeps the place");
+  hubUp = true;
+  hung.clear();
+  player.resumeAfterOutage();
+  await tick(500);
+  assert.equal(player.playing, true);
+  assert.equal(deckWith(1).currentTime, 15);
+  // The place is used once: the same track tapped again starts from the top.
+  player.playQueueIndex(0);
+  await tick(500);
+  assert.equal(deckWith(1).currentTime, 0);
+});
+
+test("Undo on a very slow link still lands on the same second", async () => {
+  const a = await start();
+  await advance(a, 15);
+  const cleared = player.clearQueue();
+  await tick(600);
+  hung.add("Song 1.mp3");
+  player.restoreQueue(cleared);
+  // No answer in 8 s: the active deck is tried directly.
+  await tick(9000);
+  assert.equal(player.currentTime, 15);
+  hung.clear();
+  const late = deckWith(1);
+  late.load();
+  await tick(500);
+  assert.equal(late.currentTime, 15);
+});
+
+test("cleared while waiting for the hub: nothing is left waiting", async () => {
+  const a = await start();
+  await advance(a, 22);
+  hubUp = false;
+  a.error = { code: 2 };
+  a.fire("error");
+  await tick(500);
+  assert.equal(player.waitingForHub, true);
+  const cleared = player.clearQueue();
+  assert.equal(player.waitingForHub, false);
+  hubUp = true;
+  player.restoreQueue(cleared);
+  await tick(500);
+  assert.equal(player.playing, true, "it meant to play");
+  assert.equal(deckWith(1).currentTime, 22);
+});
+
+test("cleared while casting: the receiver stops, Undo loads it there again", async () => {
+  const a = await start();
+  await advance(a, 5);
+  const calls = [];
+  player.setRemoteOutput({
+    loadTrack: (tr, at, autoplay) => calls.push([tr.title, at, autoplay]),
+    play: () => calls.push("play"),
+    pause: () => calls.push("pause"),
+    seek: (at) => calls.push(["seek", at]),
+  });
+  player.reportRemoteState({ playing: true, currentTime: 18, duration: TRACK_SEC });
+  calls.length = 0;
+  const cleared = player.clearQueue();
+  await tick(600);
+  assert.deepEqual(calls, ["pause"]);
+  player.restoreQueue(cleared);
+  await tick(600);
+  assert.deepEqual(calls, ["pause", ["Song 1", 18, true]]);
+  assert.equal(player.currentTime, 18);
+  assert.equal(player.playing, true);
+  assert.deepEqual(audible(), [], "not on this device");
+  player.reportRemoteState({ playing: false, currentTime: 18 });
+  player.setRemoteOutput(null);
+  await tick(200);
+});

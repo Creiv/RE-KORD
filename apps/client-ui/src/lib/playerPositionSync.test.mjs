@@ -7,7 +7,8 @@
  *   must not reach the saved / synced cursor of the album track;
  * - a restored position past the track's end starts it from the top;
  * - an episode's resume point survives a library track playing and a failed
- *   (502) reload of the episode.
+ *   (502) reload of the episode;
+ * - a queue cleared by mistake comes back (Undo) at its own position.
  */
 import assert from "node:assert/strict";
 import { existsSync, readFileSync } from "node:fs";
@@ -172,6 +173,7 @@ const { makeExternalTrack } = await import("./externalItems.ts");
 const { podcasts } = await import("./podcasts/store.svelte.ts");
 const { entryId, cardAction, recordProgress, emptyState } = await import("./podcastModel.ts");
 const { session } = await import("./session.svelte.ts");
+const { toasts } = await import("./toasts.svelte.ts");
 
 // ---- Helpers -----------------------------------------------------------------
 const flush = async () => {
@@ -418,4 +420,188 @@ test("positionOf only answers for the item really playing", async () => {
   assert.equal(player.positionOf(episode.rel_path), null, "still buffering");
   hung.clear();
   await reset();
+});
+
+const undoToast = () => toasts.items.find((item) => item.action);
+
+test("a cleared queue comes back with one tap: list, track, position, still playing", async () => {
+  await reset();
+  player.playSequence(album, 1);
+  await tick(500);
+  player.addToQueue(song(9, "Added by hand", 60));
+  await advance(deckWith("Twenty-One"), 95);
+  const before = { paths: player.queue.map((t) => t.rel_path), plays: player.playCount(album[1]) };
+  await tick(500);
+  syncs.length = 0;
+
+  session.clearQueue();
+  await tick(500);
+  assert.equal(player.queue.length, 0);
+  assert.equal(player.playing, false);
+  assert.deepEqual(syncs.at(-1).relPaths, [], "the account's copy is emptied too");
+
+  assert.ok(undoToast(), "the toast offers the way back");
+  toasts.act(undoToast().id);
+  assert.equal(player.currentTime, 95, "the timeline does not flash 0:00");
+  await tick(500);
+  assert.deepEqual(player.queue.map((t) => t.rel_path), before.paths);
+  assert.equal(player.current?.title, "Twenty-One");
+  const deck = deckWith("Twenty-One");
+  assert.equal(deck.currentTime, 95);
+  assert.ok(!deck.paused && player.playing, "it was playing");
+  await advance(deck, 96);
+  assert.equal(player.playCount(album[1]), before.plays, "the same listen is not counted twice");
+  assert.equal(undoToast(), undefined);
+  assert.deepEqual(syncs.at(-1).relPaths, before.paths, "and so is the account's copy");
+  assert.equal(syncs.at(-1).index, 1);
+  assert.equal(syncs.at(-1).time, 95);
+  // The hand-added track still goes before what is added next.
+  player.addToQueue(song(10, "Next one", 60));
+  assert.deepEqual(player.queue.slice(2, 4).map((t) => t.title), ["Added by hand", "Next one"]);
+});
+
+test("undo of a queue cleared while paused stays paused", async () => {
+  await reset();
+  player.playSequence(album, 0);
+  await tick(500);
+  await advance(deckWith("Doolin-Dalton"), 40);
+  player.pause();
+  await tick(500);
+  session.clearQueue();
+  await tick(500);
+  toasts.act(undoToast().id);
+  await tick(500);
+  assert.equal(player.current?.title, "Doolin-Dalton");
+  assert.equal(player.playing, false);
+  assert.ok(FakeAudio.all.every((a) => a.paused));
+  assert.equal(player.currentTime, 40);
+  assert.equal(savedPosition().time, 40);
+});
+
+test("an episode cleared by mistake: same second, and its resume point is never 0", async () => {
+  await reset();
+  podcasts.sources = [SOURCE];
+  const id = entryId(SOURCE.id, EP.key);
+  podcasts.play(SOURCE, EP);
+  await tick(500);
+  player.addToQueue(album);
+  await advance(deckWith("/podcasts/play/3/ep311"), 700);
+  // Past the once-a-minute save: the next position heard is written at once.
+  await tick(61_000);
+  session.clearQueue();
+  await tick(500);
+  assert.equal(podcasts.state.e[id].p, 700);
+  const heard = [];
+  const off = player.subscribeProgress(() => heard.push(player.positionOf(episode.rel_path)));
+  toasts.act(undoToast().id);
+  await tick(500);
+  off();
+  assert.deepEqual(heard.filter((at) => at != null && at !== 700), []);
+  assert.equal(player.current?.rel_path, episode.rel_path);
+  assert.equal(deckWith("/podcasts/play/3/ep311").currentTime, 700);
+  assert.equal(podcasts.state.e[id].p, 700);
+  assert.deepEqual(player.queue.slice(1).map((t) => t.title), album.map((t) => t.title));
+});
+
+test("a live station comes back on air, with no position to look for", async () => {
+  await reset();
+  const station = makeExternalTrack({ sourceId: 4, sourceName: "Radio", key: "live", title: "Radio", live: true });
+  player.playExternal(station);
+  await tick(500);
+  const path = decodeURIComponent(station.rel_path.split("/").at(-1));
+  const onAir = () => FakeAudio.all.find((a) => !a.paused && a.path().includes("/podcasts/play/4/"));
+  assert.ok(onAir(), path);
+  await advance(onAir(), 500);
+  session.clearQueue();
+  await tick(500);
+  assert.equal(onAir(), undefined);
+  toasts.act(undoToast().id);
+  await tick(500);
+  assert.ok(player.currentIsLive && player.playing);
+  assert.equal(onAir().currentTime, 0, "the stream is joined, not searched");
+});
+
+test("a Smart Radio comes back as it was, not drawn again", async () => {
+  await reset();
+  const library = [
+    ...album,
+    ...Array.from({ length: 20 }, (_, i) => song(20 + i, `Library ${i}`, 60)),
+  ];
+  player.playRadioFromSeed(album[0], library);
+  await tick(500);
+  const order = player.queue.map((t) => t.rel_path);
+  assert.ok(order.length > 3);
+  player.playQueueIndex(2);
+  await tick(500);
+  session.clearQueue();
+  await tick(500);
+  toasts.act(undoToast().id);
+  await tick(500);
+  assert.deepEqual(player.queue.map((t) => t.rel_path), order);
+  assert.equal(player.index, 2);
+  assert.equal(player.shuffle, true);
+  player.setShuffle(false);
+  assert.deepEqual(player.queue.map((t) => t.rel_path), order, "its own order, shuffle off too");
+});
+
+test("nothing to undo once something else plays, or for another account", async () => {
+  await reset();
+  player.playSequence(album, 0);
+  await tick(500);
+  session.clearQueue();
+  await tick(100);
+  const stale = undoToast().action;
+  player.playSequence([song(9, "Another", 60)], 0);
+  await tick(500);
+  assert.equal(undoToast(), undefined);
+  stale.run();
+  assert.deepEqual(player.queue.map((t) => t.title), ["Another"], "the new queue is left alone");
+
+  session.clearQueue();
+  await tick(500);
+  const theirs = undoToast().action;
+  player.releaseAccount({ sync: false });
+  player.bindAccount("someone-else");
+  theirs.run();
+  assert.equal(player.queue.length, 0);
+  player.applyCrossfadeSec(player.crossfadeSec); // first news of the new account
+  assert.equal(undoToast(), undefined, "the offer goes with the account");
+  player.releaseAccount({ sync: false });
+  player.bindAccount(null);
+  toasts.clear();
+
+  await reset();
+  session.clearQueue();
+  assert.equal(undoToast(), undefined, "an empty queue has nothing to say");
+});
+
+test("a cleared history comes back, under what was played since", async () => {
+  await reset();
+  player.clearRecent();
+  for (const i of [0, 1]) {
+    player.playSequence(album, i);
+    await tick(300);
+  }
+  assert.deepEqual(player.recentRelPaths(), [album[1].rel_path, album[0].rel_path]);
+  session.clearRecent();
+  assert.deepEqual(player.recentRelPaths(), []);
+  player.playSequence(album, 2);
+  await tick(300);
+  toasts.act(undoToast().id);
+  assert.deepEqual(
+    player.recentRelPaths(),
+    [album[2], album[1], album[0]].map((t) => t.rel_path),
+  );
+});
+
+test("toasts: one closed under the pointer does not freeze the others", async () => {
+  toasts.clear();
+  const first = toasts.info("first", { action: { label: "Undo", run() {} } });
+  toasts.info("second");
+  toasts.pause(first, "pointer");
+  await tick(20_000);
+  assert.equal(toasts.items.length, 2, "frozen while the pointer is there");
+  toasts.act(first);
+  await tick(5000);
+  assert.deepEqual(toasts.items, []);
 });
