@@ -123,6 +123,17 @@ pub fn forbidden(code: &'static str) -> Response {
         .into_response()
 }
 
+/// Machine operations belong to the Default account, which on a hub for a household
+/// is who looks after it. In RE-KORD LITE there is one person: after the restore of a
+/// backup with several accounts the app may be used from any of them.
+fn runs_the_machine(state: &AppState, headers: &HeaderMap, query: Option<&str>) -> Option<String> {
+    let data_dir = state.config.lock_or_recover().data_dir.clone();
+    if state.edition.is_lite() {
+        return accounts::account_from_request(&data_dir, headers, query).ok();
+    }
+    accounts::require_default_account(&data_dir, headers, query).ok()
+}
+
 /// Authorise a machine operation, or produce the 403 response to return.
 #[allow(clippy::result_large_err)]
 pub fn require_machine_op(
@@ -131,16 +142,13 @@ pub fn require_machine_op(
     query_account_id: Option<&str>,
     peer: Option<SocketAddr>,
 ) -> Result<MachineOp, Response> {
-    let (data_dir, allow_remote) = {
-        let cfg = state.config.lock_or_recover();
-        (cfg.data_dir.clone(), cfg.allow_remote_admin)
-    };
+    let allow_remote = state.config.lock_or_recover().allow_remote_admin;
     let local = is_local_request(headers, peer);
     if !local && !allow_remote {
         return Err(forbidden(FORBIDDEN_REMOTE));
     }
-    let account_id = accounts::require_default_account(&data_dir, headers, query_account_id)
-        .map_err(|_| forbidden(FORBIDDEN_DEFAULT_ACCOUNT))?;
+    let account_id = runs_the_machine(state, headers, query_account_id)
+        .ok_or_else(|| forbidden(FORBIDDEN_DEFAULT_ACCOUNT))?;
     Ok(MachineOp { account_id, local })
 }
 
@@ -180,12 +188,8 @@ pub fn machine_op_status(
     query_account_id: Option<&str>,
     peer: Option<SocketAddr>,
 ) -> serde_json::Value {
-    let (data_dir, allow_remote) = {
-        let cfg = state.config.lock_or_recover();
-        (cfg.data_dir.clone(), cfg.allow_remote_admin)
-    };
-    let is_default =
-        accounts::require_default_account(&data_dir, headers, query_account_id).is_ok();
+    let allow_remote = state.config.lock_or_recover().allow_remote_admin;
+    let is_default = runs_the_machine(state, headers, query_account_id).is_some();
     let local = is_local_request(headers, peer);
     let reachable = local || allow_remote;
     let machine_reason = if !reachable {

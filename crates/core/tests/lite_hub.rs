@@ -193,6 +193,35 @@ async fn its_key_is_not_for_the_panel_to_change() {
     assert_eq!(hub.state.access_key.source(), Some(KeySource::Session));
 }
 
+/// One person, one phone: whichever account of a restored backup is theirs, the app
+/// chooses the folder, restores, adds podcasts. On a full hub only the default one may.
+#[tokio::test]
+async fn whoever_holds_the_phone_looks_after_it() {
+    let (lite, key) = Hub::lite("lite-people");
+    let full = Hub::new("full-people");
+    for (hub, key, allowed) in [(&lite, key.as_str(), true), (&full, "", false)] {
+        let made = req(Method::POST, "/api/v1/accounts")
+            .header(HEADER, key)
+            .json(json!({ "name": "Anna" }));
+        let made = hub.send(made.build()).await.json();
+        let anna = made["data"]["createdAccountId"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let ask = |method: Method, path: &str| {
+            req(method, path)
+                .header(HEADER, key)
+                .header("x-kord-account-id", &anna)
+        };
+        let rights = hub.send(ask(Method::GET, "/api/v1/system/machine-access").build());
+        assert_eq!(rights.await.json()["data"]["canManageMachine"], allowed);
+        let folder = json!({ "music_root": hub.root.to_string_lossy() });
+        let set = ask(Method::PUT, "/api/v1/library/path").json(folder);
+        let status = hub.send(set.build()).await.status;
+        assert_eq!(status == StatusCode::OK, allowed, "{status}");
+    }
+}
+
 /// The backup of a protected hub, restored on the phone: the page must go on, and
 /// the backup made here later must not bring that key to a third machine.
 #[tokio::test]
