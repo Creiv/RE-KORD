@@ -220,5 +220,10 @@
   "accessKey.forget": "Dimentica chiave",
   "accessKey.forgetTitle": "Dimenticare la chiave di accesso?",
   "accessKey.forgetBody": "Verrà cancellata da questo dispositivo. Se l’hub la richiede, dovrai inserirla di nuovo per continuare.",
+  "connect.embeddedHubError": "L’hub integrato non è partito: {{detail}}",
+  "connect.embeddedHubConfigError": "L’hub integrato non è partito: il suo file di impostazioni non si può leggere ({{detail}}). Correggilo, oppure cancellalo per tornare ai valori iniziali, e riavvia l’app. Nei percorsi di Windows ogni barra \\ va scritta due volte.",
+  "connect.embeddedHubAddressError": "L’hub integrato non è partito: non può ascoltare su questo indirizzo ({{detail}}). In hub.json o in REKORD_BIND scrivi 127.0.0.1:7420 (solo questo computer) o 0.0.0.0:7420 (tutta la rete) e riavvia l’app.",
+  "connect.embeddedHubPortError": "L’hub integrato non è partito: la porta {{detail}} è usata da un altro programma. Chiudilo, o cambia la porta in hub.json, e riavvia l’app.",
+  "connect.embeddedHubDataError": "L’hub integrato non è partito: la cartella dei suoi dati non si può usare. {{detail}}",
   "connect.embeddedHubKeyError": "L’hub integrato non è partito: REKORD_ACCESS_KEY è impostata ma non è valida (vuota, più corta di 32 caratteri o con caratteri diversi da A–Z a–z 0–9 . _ ~ -). Correggila o rimuovila e riavvia l’app."
 }

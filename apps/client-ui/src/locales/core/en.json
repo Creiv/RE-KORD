@@ -220,5 +220,10 @@
   "accessKey.forget": "Forget key",
   "accessKey.forgetTitle": "Forget the access key?",
   "accessKey.forgetBody": "It will be deleted from this device. If the hub requires it, you will have to enter it again to continue.",
+  "connect.embeddedHubError": "The built-in hub did not start: {{detail}}",
+  "connect.embeddedHubConfigError": "The built-in hub did not start: its settings file cannot be read ({{detail}}). Correct it, or delete it to go back to the defaults, and restart the app. In Windows paths every \\ is written twice.",
+  "connect.embeddedHubAddressError": "The built-in hub did not start: it cannot listen on this address ({{detail}}). In hub.json or REKORD_BIND write 127.0.0.1:7420 (this computer only) or 0.0.0.0:7420 (the whole network) and restart the app.",
+  "connect.embeddedHubPortError": "The built-in hub did not start: another program is using port {{detail}}. Close it, or change the port in hub.json, and restart the app.",
+  "connect.embeddedHubDataError": "The built-in hub did not start: its data folder cannot be used. {{detail}}",
   "connect.embeddedHubKeyError": "The built-in hub did not start: REKORD_ACCESS_KEY is set but not valid (empty, shorter than 32 characters, or with characters other than A–Z a–z 0–9 . _ ~ -). Fix or remove it and restart the app."
 }

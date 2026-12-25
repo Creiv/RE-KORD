@@ -1007,6 +1007,7 @@ In Docker it is not available.
 | Problem | What to try |
 |---|---|
 | The connect screen says "Nothing answered at this address" | Check that the hub is running, that both devices are on the same network, and that port 7420 is open in the hub's firewall. |
+| "The built-in hub did not start" (RE-KORD Server) | The message says what to correct; the details are in `hub.log`, next to `hub.json` (see [Where data lives](install.md#where-data-lives)). Then restart the app. |
 | "Something answers at this address, but it is not a RE-KORD hub" | Another service uses that address or port, or a captive portal intercepts it. |
 | The hub stops answering until someone wakes the computer | The computer goes to sleep: turn on **Network › Power › "Prevent sleep"** in the admin panel ("Only when in use" or "Always"). |
 | The library is empty | Set the music folder in the admin panel (**Library › Music folder**), then **Update**. If other accounts see music, check your selection in Studio › Discover › Local. |

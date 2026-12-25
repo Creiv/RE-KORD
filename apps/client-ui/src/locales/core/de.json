@@ -220,5 +220,10 @@
   "accessKey.forget": "Schlüssel vergessen",
   "accessKey.forgetTitle": "Zugangsschlüssel vergessen?",
   "accessKey.forgetBody": "Er wird von diesem Gerät gelöscht. Wenn der Hub ihn verlangt, musst du ihn erneut eingeben, um fortzufahren.",
+  "connect.embeddedHubError": "Der integrierte Hub ist nicht gestartet: {{detail}}",
+  "connect.embeddedHubConfigError": "Der integrierte Hub ist nicht gestartet: Seine Einstellungsdatei ist nicht lesbar ({{detail}}). Korrigiere sie oder lösche sie, um zu den Anfangswerten zurückzukehren, und starte die App neu. In Windows-Pfaden wird jeder \\ doppelt geschrieben.",
+  "connect.embeddedHubAddressError": "Der integrierte Hub ist nicht gestartet: Er kann auf dieser Adresse nicht lauschen ({{detail}}). Schreibe in hub.json oder REKORD_BIND 127.0.0.1:7420 (nur dieser Rechner) oder 0.0.0.0:7420 (das ganze Netz) und starte die App neu.",
+  "connect.embeddedHubPortError": "Der integrierte Hub ist nicht gestartet: Ein anderes Programm belegt den Port {{detail}}. Schließe es oder ändere den Port in hub.json und starte die App neu.",
+  "connect.embeddedHubDataError": "Der integrierte Hub ist nicht gestartet: Sein Datenordner ist nicht verwendbar. {{detail}}",
   "connect.embeddedHubKeyError": "Der integrierte Hub ist nicht gestartet: REKORD_ACCESS_KEY ist gesetzt, aber ungültig (leer, kürzer als 32 Zeichen oder mit anderen Zeichen als A–Z a–z 0–9 . _ ~ -). Korrigiere oder entferne die Variable und starte die App neu."
 }

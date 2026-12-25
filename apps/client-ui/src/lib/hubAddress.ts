@@ -49,6 +49,12 @@ export function parseHubAddress(raw: string): HubAddress | null {
   };
 }
 
+/** Whether an address is the hub on this very computer. */
+export function isThisComputer(base: string): boolean {
+  const host = parseHubAddress(base)?.host ?? "";
+  return host === "localhost" || host === "[::1]" || /^127\./.test(host);
+}
+
 /** Valid port to put in a URL: 1–65535, digits and nothing else. */
 export function isValidPort(raw: string): boolean {
   const s = String(raw ?? "").trim();

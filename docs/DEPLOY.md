@@ -14,7 +14,7 @@ with its environment variable.
 
 | Flag | Environment | Default | Meaning |
 |---|---|---|---|
-| `--bind` | `REKORD_BIND` | `0.0.0.0:7420` | Listen address. `127.0.0.1:7420` keeps the hub on this machine. |
+| `--bind` | `REKORD_BIND` | `0.0.0.0:7420` | Listen address. `127.0.0.1:7420` keeps the hub on this machine. An address alone means port 7420, `localhost` means `127.0.0.1`; with anything else the hub does not start. |
 | `--data-dir` | `REKORD_DATA_DIR` | see below | Database, settings, accounts, caches |
 | `--music-root` | `REKORD_MUSIC_ROOT` | admin panel setting (unset) | Library root. Locks the setting in the admin panel. See [Music folder](#music-folder). |
 | `--client-ui` | `REKORD_CLIENT_UI` | next to the binary | Built client, served at `/` |
@@ -214,19 +214,27 @@ pnpm dev:client:server-flavor
 
 - Separate identifier (`app.rekord.server`) and product name: it installs next to the
   plain client.
-- At start-up it runs `rekord_core::run_hub` on its own thread and runtime. On exit it
+- At start-up it runs `rekord_core::desktop_hub::run` on its own thread and runtime. On exit it
   asks the hub to shut down gracefully (up to 8 s).
 - Configuration: `hub.json` in the app's data folder (`~/.local/share/app.rekord.server/`
   on Linux, `%APPDATA%\app.rekord.server\` on Windows), written on first start:
   `{ "enabled": true, "bind": "0.0.0.0:7420", "dataDir": null }`. Hub data defaults to
   the `hub/` folder next to it. Environment variables win over the file:
-  `REKORD_EMBEDDED_HUB=0` (disable the hub), `REKORD_BIND`, `REKORD_DATA_DIR`.
+  `REKORD_EMBEDDED_HUB=0` (disable the hub), `REKORD_BIND`, `REKORD_DATA_DIR`. A file or an
+  address that cannot be read never turns into the defaults (another data folder, a hub open
+  to the network): the hub does not start. In JSON a Windows path is written with double
+  backslashes: `"dataDir": "D:\\RE-KORD\\hub"`.
+- When the hub does not start, the window says why (settings file, address, port, data
+  folder, access key).
+- Log: `hub.log` next to `hub.json`, with the previous one in `hub.log.old` (1 MB each at
+  most). Its warnings and errors are also in the admin panel, *Diagnostics*. `RUST_LOG`
+  works here too.
 - The admin panel and the web client are bundled as resources and served on `/admin` and
   `/`, so phones and browsers on the LAN can use the hub without installing anything.
 - The bundled `bin/` tools are picked up automatically unless `YTDLP_PATH`,
   `REKORD_YTDLP_JS_BIN`, `REKORD_CLOUDFLARED_BIN` or `REKORD_FFMPEG` are already set.
-- If port 7420 is taken (a standalone hub is already running), the embedded hub logs the
-  error and the window connects to the existing hub.
+- If another hub already has port 7420 (a standalone `rekord-server`), the embedded one does
+  not start and the window connects to that hub. Any other program on the port is reported.
 - Sleep prevention is set in the admin panel; `REKORD_PREVENT_SLEEP` works here too.
 - Desktop only: the feature and its dependencies do not exist on Android.
 
