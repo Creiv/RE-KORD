@@ -3,7 +3,9 @@ use crate::db::{Db, MoveScene, TrackMove, TrackRow};
 use crate::embedded::tags::{EmbeddedPicture, EmbeddedTags, ReadRequest};
 use crate::embedded::EmbeddedOptions;
 use crate::layout::{self, is_audio_name, is_excluded_dir, LibraryLayout, LOOSE_ALBUM_FOLDER};
-use crate::moves::{match_same_file, match_same_song, FileId};
+use crate::moves::{
+    match_same_file, match_same_length, match_same_song, FileId, SongId, SONG_SLACK_MS,
+};
 use anyhow::{bail, Context, Result};
 use std::collections::{HashMap, HashSet};
 use std::fs;
@@ -179,10 +181,10 @@ pub fn scan_library_opts(db: &Db, music_root: &Path, opts: ScanOptions) -> Resul
     // undone, and the old one would lose what hangs on it.
     let mut moves = Moves::find(db, &root, &collected, &known_files, None)?;
     begin_writing(db)?;
-    let same_files = moves.same_files(db);
+    let mut same_files = moves.same_files(db);
+    moves.add_pushed_out(db, &mut same_files, opts.embedded.enabled)?;
     moves.follow(db, same_files, &mut known_files)?;
     moves.follow_copies(db, &mut known_files)?;
-    moves.settle_new_files(db)?;
 
     for group in &collected.groups {
         if let Err(err) = index_group(
@@ -200,6 +202,7 @@ pub fn scan_library_opts(db: &Db, music_root: &Path, opts: ScanOptions) -> Resul
         }
     }
     moves.follow_same_songs(db, &legacy_art, &opts.embedded, &mut stats)?;
+    moves.settle_new_files(db)?;
     let moved_tracks = moves.moved;
 
     // Whatever lives under a folder we could not list is "seen": we simply
@@ -413,7 +416,6 @@ pub fn scan_folders(
         let was_finished = begin_writing(db)?;
         moves.follow(db, same_files, &mut known_files)?;
         moves.follow_copies(db, &mut known_files)?;
-        moves.settle_new_files(db)?;
         for group in &collected.groups {
             if let Err(err) = index_group(
                 db,
@@ -430,6 +432,7 @@ pub fn scan_folders(
             }
         }
         moves.follow_same_songs(db, &legacy_art, embedded, &mut stats)?;
+        moves.settle_new_files(db)?;
         moved_tracks = moves.moved;
         for rel in &indexed {
             if !seen.contains(rel)
@@ -768,6 +771,57 @@ impl<'a> Moves<'a> {
             .collect()
     }
 
+    /// A row whose path is taken by one of these goes away. Its file may be
+    /// among those nobody knows, with other tags: it is looked for before that.
+    fn add_pushed_out(
+        &self,
+        db: &Db,
+        found: &mut Vec<(String, NewFile<'a>)>,
+        read_tags: bool,
+    ) -> Result<()> {
+        let changed: HashSet<&str> = self.changed.iter().map(|(f, ..)| f.rel).collect();
+        let mut asked: HashSet<&str> = HashSet::new();
+        loop {
+            let left: HashSet<&str> = found.iter().map(|(old, _)| old.as_str()).collect();
+            let taken: HashSet<&str> = found.iter().map(|(_, f)| f.rel).collect();
+            let pushed: Vec<&str> = taken
+                .iter()
+                .copied()
+                .filter(|rel| changed.contains(rel) && !left.contains(rel) && !asked.contains(rel))
+                .collect();
+            if pushed.is_empty() {
+                return Ok(());
+            }
+            let artists: HashSet<&str> = pushed.iter().map(|rel| artist_of(rel)).collect();
+            let unknown: Vec<NewFile<'a>> = self
+                .arrivals()
+                .filter(|f| !taken.contains(f.rel) && artists.contains(artist_of(f.rel)))
+                .collect();
+            let news: Vec<SongId> = unknown
+                .iter()
+                .map(|f| {
+                    let stem = f.path.file_stem().and_then(|s| s.to_str());
+                    let artist = artist_of(f.rel);
+                    let meta = read_audio_meta(
+                        f.path,
+                        stem.unwrap_or("Unknown"),
+                        artist,
+                        read_tags,
+                        false,
+                    );
+                    meta.song_id(f.rel, artist, f.folder_key)
+                })
+                .collect();
+            asked.extend(&pushed);
+            let olds = db.song_ids(pushed)?;
+            let more = match_songs(db, &olds, &news)?;
+            found.extend(
+                more.into_iter()
+                    .map(|(o, n)| (olds[o].rel.clone(), unknown[n])),
+            );
+        }
+    }
+
     /// Files moved, and not all of it is to be seen from the folders that were
     /// listed: one came from outside, or one that was here is missing. Rows and
     /// albums can only follow all at once.
@@ -834,7 +888,9 @@ impl<'a> Moves<'a> {
         embedded: &EmbeddedOptions,
         stats: &mut Stats,
     ) -> Result<()> {
-        if self.gone.is_empty() {
+        // Files that are not the recording that was at their path, and those.
+        let replaced = std::mem::take(&mut stats.replaced);
+        if self.gone.is_empty() && replaced.is_empty() {
             return Ok(());
         }
         let collected = self.collected;
@@ -844,10 +900,29 @@ impl<'a> Moves<'a> {
             None => HashSet::new(),
         };
         let fresh: HashSet<&str> = self.new.iter().map(|f| f.rel).collect();
-        let news: HashMap<&str, NewFile<'a>> = collected
+        let mut gone = db.song_ids(self.gone.iter().map(|g| g.0.as_str()))?;
+        let mut new = db.song_ids(
+            collected
+                .files()
+                .map(|(_, rel, _)| rel)
+                .filter(|rel| fresh.contains(rel) || earlier.contains(*rel)),
+        )?;
+        for (was, is) in replaced {
+            gone.push(was);
+            new.push(is);
+        }
+        let pairs = match_songs(db, &gone, &new)?;
+        if pairs.is_empty() {
+            return Ok(());
+        }
+        let to: HashMap<&str, &str> = pairs
+            .iter()
+            .map(|&(g, n)| (new[n].rel.as_str(), gone[g].rel.as_str()))
+            .collect();
+        let found: Vec<(String, NewFile<'a>)> = collected
             .files()
-            .filter(|(_, rel, _)| fresh.contains(rel) || earlier.contains(*rel))
-            .map(|(path, rel, folder_key)| {
+            .filter_map(|(path, rel, folder_key)| {
+                let old = to.get(rel)?;
                 let (size, mtime) = collected.states.get(rel).copied().unwrap_or((0, -1));
                 let file = NewFile {
                     path,
@@ -856,19 +931,14 @@ impl<'a> Moves<'a> {
                     size,
                     mtime,
                 };
-                (rel, file)
+                Some((old.to_string(), file))
             })
             .collect();
-        let gone = db.song_ids(self.gone.iter().map(|g| g.0.as_str()))?;
-        let new = db.song_ids(news.keys().copied())?;
-        let found: Vec<(String, NewFile<'a>)> = match_same_song(&gone, &new)
-            .into_iter()
-            .map(|(g, n)| (gone[g].rel.clone(), news[new[n].rel.as_str()]))
+        // Those the files were in too: another may have taken the name.
+        let folders: HashSet<&str> = pairs
+            .iter()
+            .flat_map(|&(g, n)| [gone[g].folder.as_str(), new[n].folder.as_str()])
             .collect();
-        if found.is_empty() {
-            return Ok(());
-        }
-        let folders: HashSet<&str> = found.iter().map(|(_, f)| f.folder_key).collect();
         self.follow(db, found, &mut HashMap::new())?;
         let known = db.file_states()?;
         let mut again = Stats::default();
@@ -892,6 +962,21 @@ impl<'a> Moves<'a> {
     }
 }
 
+/// `(old, new)` indexes of the same songs.
+fn match_songs(db: &Db, olds: &[SongId], news: &[SongId]) -> Result<Vec<(usize, usize)>> {
+    let mut pairs = match_same_song(olds, news);
+    for (o, n) in match_same_length(olds, news, &pairs) {
+        if !db.has_another_as_long(&olds[o], &news[n])? {
+            pairs.push((o, n));
+        }
+    }
+    Ok(pairs)
+}
+
+fn artist_of(rel: &str) -> &str {
+    rel.split('/').next().unwrap_or(rel)
+}
+
 /// What the catalog knew of files: path, size and date.
 fn old_ids(files: &[(String, i64, i64)]) -> impl Iterator<Item = FileId<'_>> {
     files.iter().map(|(rel, size, mtime)| FileId {
@@ -912,6 +997,10 @@ fn file_ids<'f>(files: &[NewFile<'f>]) -> Vec<FileId<'f>> {
         .collect()
 }
 
+fn is_another_length(before: i64, now: i64) -> bool {
+    now > 0 && before > 0 && (now - before).abs() > SONG_SLACK_MS
+}
+
 /// Is what is at the path of a track now of another length?
 fn is_another_song(db: &Db, file: &NewFile<'_>) -> bool {
     let Ok(Some(track)) = db.library_track_by_rel(file.rel) else {
@@ -919,7 +1008,7 @@ fn is_another_song(db: &Db, file: &NewFile<'_>) -> bool {
     };
     let now = read_audio_meta(file.path, "", "", false, false).duration_ms;
     let before = track.track.duration_ms;
-    now > 0 && before > 0 && (now - before).abs() > crate::moves::SONG_SLACK_MS
+    is_another_length(before, now)
 }
 
 /// Not there any more, as opposed to on a disk that is not mounted: a link
@@ -1027,6 +1116,8 @@ struct Stats {
     unchanged: u64,
     skipped: u64,
     errors: u64,
+    /// Tracks whose file is of another length now, and what it is.
+    replaced: Vec<(SongId, SongId)>,
 }
 
 /// One album worth of files, already resolved to display names.
@@ -1330,6 +1421,8 @@ enum FileWork {
         meta: Box<AudioMeta>,
         size: u64,
         mtime: i64,
+        /// Not the file the catalog knows at this path.
+        changed: bool,
     },
 }
 
@@ -1420,6 +1513,7 @@ fn index_group(
         };
         let (size, mtime) = size_and_mtime(&meta);
 
+        let mut changed = false;
         match known_files.get(rel) {
             Some((known_size, known_mtime)) if *known_size == size && *known_mtime == mtime => {
                 if !force_reread {
@@ -1429,7 +1523,10 @@ fn index_group(
             }
             // `-1`: marked stale by a schema upgrade, not changed on disk.
             Some((_, -1)) => {}
-            _ => changed_files += 1,
+            known => {
+                changed = known.is_some();
+                changed_files += 1;
+            }
         }
         read_files += 1;
         let file_stem = path
@@ -1451,6 +1548,7 @@ fn index_group(
                 meta: Box::new(meta),
                 size: size as u64,
                 mtime,
+                changed,
             },
         ));
     }
@@ -1472,7 +1570,7 @@ fn index_group(
         crate::db::text::album_display_title(&group.album)
     };
     let policy = embedded.merge_policy();
-    let (indexed, unchanged) = db.write_batch(|batch| {
+    let (indexed, unchanged, replaced) = db.write_batch(|batch| {
         let artist_id = batch.upsert_artist(&group.artist)?;
         let album_id = batch.upsert_album(
             &folder_title,
@@ -1490,6 +1588,7 @@ fn index_group(
         let album_name = batch.album_name(album_id)?;
         let mut indexed = 0u64;
         let mut unchanged = 0u64;
+        let mut replaced = Vec::new();
         for (path, rel, item) in &work {
             match item {
                 // Unchanged on disk: keep DB row (and any Studio edits) untouched,
@@ -1505,7 +1604,18 @@ fn index_group(
                     )?;
                     unchanged += 1;
                 }
-                FileWork::Index { meta, size, mtime } => {
+                FileWork::Index {
+                    meta,
+                    size,
+                    mtime,
+                    changed,
+                } => {
+                    if let Some(was) = changed.then(|| batch.song_id(rel)).transpose()?.flatten() {
+                        if is_another_length(was.duration_ms, meta.duration_ms) {
+                            let is = meta.song_id(rel, &group.artist, &group.folder_key);
+                            replaced.push((was, is));
+                        }
+                    }
                     batch.upsert_track(&meta.track_row(RowPlace {
                         rel_path: rel,
                         file_path: path,
@@ -1538,10 +1648,11 @@ fn index_group(
         if changed_files > 0 {
             batch.touch_album(album_id)?;
         }
-        Ok((indexed, unchanged))
+        Ok((indexed, unchanged, replaced))
     })?;
     stats.indexed += indexed;
     stats.unchanged += unchanged;
+    stats.replaced.extend(replaced);
     Ok(())
 }
 
@@ -1659,6 +1770,20 @@ pub(crate) struct AudioMeta {
 }
 
 impl AudioMeta {
+    /// The song by what the file says, not the catalog.
+    fn song_id(&self, rel: &str, artist: &str, folder_key: &str) -> SongId {
+        SongId {
+            rel: rel.to_string(),
+            title: self.title.clone(),
+            duration_ms: self.duration_ms,
+            artist: artist.to_string(),
+            tag_artist: self.tags.artist.clone(),
+            mb_recording_id: self.tags.mb_recording_id.clone(),
+            tag_album: self.tags.album.clone(),
+            folder: folder_key.to_string(),
+        }
+    }
+
     pub(crate) fn track_row<'a>(&'a self, at: RowPlace<'a>) -> TrackRow<'a> {
         let t = &self.tags;
         TrackRow {

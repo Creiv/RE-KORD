@@ -519,30 +519,41 @@ impl Db {
     /// What [`crate::moves::match_same_song`] compares, for the given paths.
     pub fn song_ids<'a>(&self, rels: impl IntoIterator<Item = &'a str>) -> Result<Vec<SongId>> {
         let conn = self.read();
-        let mut stmt = conn.prepare(
-            "SELECT t.rel_path, t.title, t.duration_ms, t.artist_name, t.tag_artist,
-                    t.mb_recording_id, t.tag_album, a.folder_key
-             FROM tracks t LEFT JOIN albums a ON a.id = t.album_id
-             WHERE t.rel_path = ?1",
-        )?;
-        let mut out = Vec::new();
-        for rel in rels {
-            let row = stmt
-                .query_row(params![rel], |r| {
-                    Ok(SongId {
-                        rel: r.get(0)?,
-                        title: r.get(1)?,
-                        duration_ms: r.get(2)?,
-                        artist: r.get(3)?,
-                        tag_artist: r.get(4)?,
-                        mb_recording_id: r.get(5)?,
-                        tag_album: r.get(6)?,
-                        folder: r.get::<_, Option<String>>(7)?.unwrap_or_default(),
-                    })
-                })
-                .optional()?;
-            out.extend(row);
-        }
-        Ok(out)
+        let ids = rels.into_iter().map(|rel| song_id(&conn, rel).transpose());
+        ids.flatten().collect()
     }
+
+    /// Does the album of one of these two have another track as long as they are?
+    pub fn has_another_as_long(&self, a: &SongId, b: &SongId) -> Result<bool> {
+        Ok(self.read().query_row(
+            "SELECT EXISTS (
+               SELECT 1 FROM tracks t JOIN albums a ON a.id = t.album_id
+               WHERE a.folder_key IN (?1, ?2) AND t.duration_ms = ?3
+                 AND t.rel_path NOT IN (?4, ?5))",
+            params![a.folder, b.folder, a.duration_ms, a.rel, b.rel],
+            |r| r.get(0),
+        )?)
+    }
+}
+
+pub(super) fn song_id(conn: &Connection, rel: &str) -> Result<Option<SongId>> {
+    let mut stmt = conn.prepare_cached(
+        "SELECT t.rel_path, t.title, t.duration_ms, t.artist_name, t.tag_artist,
+                t.mb_recording_id, t.tag_album, a.folder_key
+         FROM tracks t LEFT JOIN albums a ON a.id = t.album_id
+         WHERE t.rel_path = ?1",
+    )?;
+    let row = stmt.query_row(params![rel], |r| {
+        Ok(SongId {
+            rel: r.get(0)?,
+            title: r.get(1)?,
+            duration_ms: r.get(2)?,
+            artist: r.get(3)?,
+            tag_artist: r.get(4)?,
+            mb_recording_id: r.get(5)?,
+            tag_album: r.get(6)?,
+            folder: r.get::<_, Option<String>>(7)?.unwrap_or_default(),
+        })
+    });
+    Ok(row.optional()?)
 }

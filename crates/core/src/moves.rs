@@ -9,14 +9,16 @@
 //! ([`sidecars`]), whose rows go by file name.
 //!
 //! - same size, date and extension: the same file ([`match_same_file`]);
-//! - same title and length, when the tags were rewritten on the way
-//!   ([`match_same_song`]).
+//! - same title and length, or no other as long in the album, when the tags
+//!   were rewritten on the way ([`match_same_song`], [`match_same_length`]).
 //!
 //! An ambiguous match is no match: the track is then new, as it always was.
 //!
 //! A path is a track until its file is seen moving. A file that comes back to
 //! the path of a deleted one, or takes its place there, is that track again; one
-//! that was seen coming from another path is not, and finds nothing of it.
+//! that was seen coming from another path is not, and finds nothing of it. A
+//! file with other tags and another length is not the one that was at its path:
+//! that one is looked for among the others.
 
 use crate::db::Db;
 use crate::selection::LibrarySelection;
@@ -154,11 +156,34 @@ pub fn match_same_file(vanished: &[FileId<'_>], appeared: &[FileId<'_>]) -> Vec<
     pairs
 }
 
+fn fold(text: &str) -> String {
+    crate::db::text::fold_search(text).trim().to_string()
+}
+
+impl SongId {
+    fn same_artist(&self, other: &Self) -> bool {
+        let names = |s: &Self| {
+            [Some(s.artist.as_str()), s.tag_artist.as_deref()]
+                .into_iter()
+                .flatten()
+                .map(fold)
+                .filter(|n| !n.is_empty())
+                .collect::<HashSet<_>>()
+        };
+        !names(self).is_disjoint(&names(other))
+    }
+
+    fn same_album(&self, other: &Self) -> bool {
+        let folder = |s: &Self| s.folder.split_once('/').map(|(_, album)| fold(album));
+        let tag = |s: &Self| s.tag_album.as_deref().map(fold).filter(|t| !t.is_empty());
+        folder(self) == folder(other) || (tag(self).is_some() && tag(self) == tag(other))
+    }
+}
+
 /// `(vanished, appeared)` indexes of rows that are the same song: same title,
 /// artist and length, or the same MusicBrainz recording. A length that is only
 /// close needs the same album too: "Track 01" of another one is another song.
 pub fn match_same_song(vanished: &[SongId], appeared: &[SongId]) -> Vec<(usize, usize)> {
-    let fold = |s: &str| crate::db::text::fold_search(s).trim().to_string();
     let key = |s: &SongId| fold(&s.title);
     let mut groups: HashMap<String, (Vec<usize>, Vec<usize>)> = HashMap::new();
     for (i, s) in vanished
@@ -174,22 +199,6 @@ pub fn match_same_song(vanished: &[SongId], appeared: &[SongId]) -> Vec<(usize, 
             group.1.push(i);
         }
     }
-    let same_artist = |a: &SongId, b: &SongId| {
-        let names = |s: &SongId| {
-            [Some(s.artist.as_str()), s.tag_artist.as_deref()]
-                .into_iter()
-                .flatten()
-                .map(fold)
-                .filter(|n| !n.is_empty())
-                .collect::<HashSet<_>>()
-        };
-        !names(a).is_disjoint(&names(b))
-    };
-    let same_album = |a: &SongId, b: &SongId| {
-        let folder = |s: &SongId| s.folder.split_once('/').map(|(_, album)| fold(album));
-        let tag = |s: &SongId| s.tag_album.as_deref().map(fold).filter(|t| !t.is_empty());
-        folder(a) == folder(b) || (tag(a).is_some() && tag(a) == tag(b))
-    };
     let mut pairs: Vec<_> = groups
         .values()
         .flat_map(|(olds, news)| {
@@ -199,8 +208,42 @@ pub fn match_same_song(vanished: &[SongId], appeared: &[SongId]) -> Vec<(usize, 
                 let same_recording = a.mb_recording_id.is_some()
                     && a.mb_recording_id.as_deref() == b.mb_recording_id.as_deref();
                 (off <= SONG_SLACK_MS
-                    && (same_recording || (same_artist(a, b) && (off == 0 || same_album(a, b)))))
+                    && (same_recording || (a.same_artist(b) && (off == 0 || a.same_album(b)))))
                 .then(|| (same_recording, off == 0, path_affinity(&a.rel, &b.rel)))
+            })
+        })
+        .collect();
+    pairs.sort_unstable();
+    pairs
+}
+
+/// The same among those that have no pair in `known`, whatever their titles (one
+/// was typed, the other corrected or made of the file name): the only two in the
+/// album with the very same length. That no track besides them has it is for the
+/// caller to see.
+pub fn match_same_length(
+    vanished: &[SongId],
+    appeared: &[SongId],
+    known: &[(usize, usize)],
+) -> Vec<(usize, usize)> {
+    let (olds, news): (HashSet<usize>, HashSet<usize>) = known.iter().copied().unzip();
+    let mut groups: HashMap<i64, (Vec<usize>, Vec<usize>)> = HashMap::new();
+    for (i, s) in vanished.iter().enumerate() {
+        if s.duration_ms > 0 && !olds.contains(&i) {
+            groups.entry(s.duration_ms).or_default().0.push(i);
+        }
+    }
+    for (i, s) in appeared.iter().enumerate() {
+        if let Some(group) = groups.get_mut(&s.duration_ms) {
+            group.1.extend((!news.contains(&i)).then_some(i));
+        }
+    }
+    let mut pairs: Vec<_> = groups
+        .values()
+        .flat_map(|(olds, news)| {
+            mutual_best(olds, news, |o, n| {
+                let (a, b) = (&vanished[o], &appeared[n]);
+                (a.same_artist(b) && a.same_album(b)).then_some(())
             })
         })
         .collect();

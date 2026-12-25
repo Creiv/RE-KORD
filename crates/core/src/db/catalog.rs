@@ -68,6 +68,11 @@ impl CatalogBatch<'_> {
         self.conn
     }
 
+    /// What tells a song from another, see [`crate::moves::SongId`].
+    pub(crate) fn song_id(&self, rel_path: &str) -> Result<Option<crate::moves::SongId>> {
+        super::moves::song_id(self.conn, rel_path)
+    }
+
     /// Store (or, with `None`, drop) the synthetic Xing frame `/media`
     /// splices into an MP3 at `insert_at`; valid while size and mtime match.
     pub fn set_mp3_seek_header(

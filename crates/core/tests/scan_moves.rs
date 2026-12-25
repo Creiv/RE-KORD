@@ -237,6 +237,102 @@ fn a_file_retagged_and_renamed_is_recognised_by_its_music() {
     assert_eq!(scan_library(&lib.db, &lib.root).unwrap().unchanged, 2);
 }
 
+/// `path = genre`, where the genre is the path every track had at first.
+fn owners(lib: &Lib) -> Vec<String> {
+    lib.sql("SELECT rel_path || ' = ' || COALESCE(genre, '-') FROM tracks ORDER BY 1")
+}
+
+fn own_everything(lib: &Lib) {
+    lib.sql("UPDATE tracks SET genre = rel_path, edited_fields = 4, user_fields = 4");
+}
+
+/// A tag editor that writes the new number in the tags and in the name: every
+/// path has a file it knew, and none has the date or the size of before.
+#[test]
+fn renumbered_and_retagged_files_take_their_own_along() {
+    let lib = Lib::new("retag-renumber");
+    for n in 1..=4 {
+        put(&lib.root, &format!("A/B/0{n}.wav"), 1000 + 1500 * n);
+    }
+    scan_library(&lib.db, &lib.root).unwrap();
+    own_everything(&lib);
+    lib.love("A/B/02.wav");
+    // The first goes last, the others one up; the third keeps its tags.
+    lib.rename("A/B/01.wav", "A/B/x.wav");
+    for n in 2..=4 {
+        lib.rename(&format!("A/B/0{n}.wav"), &format!("A/B/0{}.wav", n - 1));
+    }
+    lib.rename("A/B/x.wav", "A/B/04.wav");
+    for n in [1, 3, 4] {
+        retag(&lib.root.join(format!("A/B/0{n}.wav")));
+    }
+    let report = scan_library(&lib.db, &lib.root).unwrap();
+    assert_eq!((report.moved_tracks, report.removed_tracks), (4, 0));
+    let now = ["01.wav = A/B/02", "02.wav = A/B/03", "03.wav = A/B/04"];
+    let mut now: Vec<String> = now.iter().map(|n| format!("A/B/{n}.wav")).collect();
+    now.push("A/B/04.wav = A/B/01.wav".into());
+    assert_eq!(owners(&lib), now);
+    assert_eq!(lib.favorites(), ["A/B/01.wav"]);
+    assert_eq!(scan_library(&lib.db, &lib.root).unwrap().unchanged, 4);
+}
+
+/// Another file takes the name, as it is, of one that was tagged and renamed.
+#[test]
+fn a_retagged_file_whose_name_was_taken_is_still_found() {
+    let lib = Lib::new("retag-pushed");
+    put(&lib.root, "A/B/01.wav", 1000);
+    put(&lib.root, "A/B/02.wav", 2500);
+    put(&lib.root, "A/B/03.wav", 4000);
+    scan_library(&lib.db, &lib.root).unwrap();
+    own_everything(&lib);
+    lib.rename("A/B/03.wav", "A/B/04 - Last.wav");
+    lib.rename("A/B/02.wav", "A/B/03.wav");
+    lib.rename("A/B/01.wav", "A/B/02.wav");
+    retag(&lib.root.join("A/B/04 - Last.wav"));
+    let report = scan_library(&lib.db, &lib.root).unwrap();
+    assert_eq!((report.moved_tracks, report.removed_tracks), (3, 0));
+    assert_eq!(
+        owners(&lib),
+        [
+            "A/B/02.wav = A/B/01.wav",
+            "A/B/03.wav = A/B/02.wav",
+            "A/B/04 - Last.wav = A/B/03.wav"
+        ]
+    );
+}
+
+/// A longer version in the place of a track is that track again.
+#[test]
+fn another_version_takes_the_place_of_a_track() {
+    let lib = Lib::new("version");
+    put(&lib.root, "A/B/01.wav", 1000);
+    put(&lib.root, "A/B/02.wav", 2500);
+    scan_library(&lib.db, &lib.root).unwrap();
+    own_everything(&lib);
+    put(&lib.root, "A/B/01.wav", 7000);
+    let report = scan_library(&lib.db, &lib.root).unwrap();
+    assert_eq!((report.moved_tracks, report.removed_tracks), (0, 0));
+    let same = ["A/B/01.wav = A/B/01.wav", "A/B/02.wav = A/B/02.wav"];
+    assert_eq!(owners(&lib), same);
+}
+
+/// Parts of a recording cut every so many minutes: the length says nothing.
+#[test]
+fn files_all_of_a_length_are_not_told_apart_by_it() {
+    let lib = Lib::new("parts");
+    for n in 1..=3 {
+        put(&lib.root, &format!("A/B/0{n}.wav"), 3000);
+    }
+    scan_library(&lib.db, &lib.root).unwrap();
+    own_everything(&lib);
+    fs::remove_file(lib.root.join("A/B/02.wav")).unwrap();
+    put(&lib.root, "A/B/09.wav", 3000);
+    retag(&lib.root.join("A/B/09.wav"));
+    let report = scan_library(&lib.db, &lib.root).unwrap();
+    assert_eq!((report.moved_tracks, report.removed_tracks), (0, 1));
+    assert_eq!(owners(&lib)[2], "A/B/09.wav = -");
+}
+
 /// Moving to another disk: the copy is indexed before the original goes.
 #[test]
 fn a_copy_indexed_before_the_original_goes_takes_over() {
