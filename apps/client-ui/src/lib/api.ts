@@ -599,6 +599,8 @@ export type UserStatePatch = Partial<
 > & {
   /** Optimistic lock: the hub answers 409 when its revision moved on. */
   expectedRevision?: number;
+  /** Instead of all `playCounts`, for hubs that accept it (see `changedCounts`). */
+  playCountsChanged?: Record<string, number | null>;
 };
 
 export type HubHealth = {
@@ -1262,15 +1264,16 @@ export const api = {
     requestAsAccount<Playlist[]>(accountId, "/api/v1/playlists"),
 
   /**
-   * Resolves with the hub's new state (hubs before 5.2 may only return
-   * `{ revision }`). With `expectedRevision` a stale write fails with an
+   * Resolves with the new `revision` (hubs before 6.0 send the whole state
+   * too). `accepts` names the newer fields the hub knows; without it they were
+   * ignored. With `expectedRevision` a stale write fails with an
    * `ApiError` of status 409; see `userStateConflict`.
    */
   patchUserState: (
     body: UserStatePatch | Record<string, unknown>,
     opts?: CallOptions & { keepalive?: boolean },
   ) =>
-    request<Partial<UserStatePayload> & { revision: number }>("/api/v1/user-state", {
+    request<{ revision: number; accepts?: string[] }>("/api/v1/user-state?return=revision", {
       method: "PATCH",
       body: JSON.stringify(body),
       ...opts,

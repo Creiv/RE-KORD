@@ -320,7 +320,8 @@ fn write_state_file(path: &Path, state: &UserStateV1) -> anyhow::Result<()> {
         .ok_or_else(|| anyhow::anyhow!("user-state path has no parent"))?;
     fs::create_dir_all(parent)?;
     let tmp = parent.join(format!(".user-state.{}.tmp", uuid::Uuid::new_v4().simple()));
-    let body = serde_json::to_vec_pretty(state)?;
+    // Compact: written at every play, and grows with the tracks ever played.
+    let body = serde_json::to_vec(state)?;
     let res = (|| -> anyhow::Result<()> {
         let mut f = fs::File::create(&tmp)?;
         f.write_all(&body)?;
@@ -695,6 +696,10 @@ struct PatchBody {
     expected_revision: Option<u64>,
     #[serde(default)]
     play_counts: Option<serde_json::Map<String, Value>>,
+    /// Only the counts that changed since `expectedRevision` (new number, not
+    /// how many more; null: gone).
+    #[serde(default)]
+    play_counts_changed: Option<serde_json::Map<String, Value>>,
     #[serde(default)]
     recent_rel_paths: Option<Vec<String>>,
     #[serde(default)]
@@ -707,12 +712,20 @@ struct PatchBody {
     settings: Option<serde_json::Map<String, Value>>,
 }
 
+#[derive(Deserialize)]
+struct ReplyQuery {
+    /// `revision`: not the whole state back, which clients do not read.
+    #[serde(rename = "return")]
+    reply: Option<String>,
+}
+
 /// Partial update. `expectedRevision` is optional (older clients omit it);
 /// when present a stale revision yields 409 `revision_conflict` + `current`.
 async fn patch_user_state(
     State(state): State<AppState>,
     headers: HeaderMap,
     Query(q): Query<AccountQuery>,
+    Query(reply): Query<ReplyQuery>,
     Json(body): Json<PatchBody>,
 ) -> Response {
     let data_dir = data_dir_of(&state);
@@ -720,6 +733,9 @@ async fn patch_user_state(
         Ok(a) => a,
         Err(r) => return r,
     };
+    if body.play_counts_changed.is_some() && body.expected_revision.is_none() {
+        return err(StatusCode::BAD_REQUEST, "expected_revision_required");
+    }
     // Queue/cursor and browse/sort prefs change on every listen: not worth an
     // activity-log line each time.
     const QUIET_SETTINGS: &[&str] = &[
@@ -742,6 +758,12 @@ async fn patch_user_state(
         move |current| {
             if let Some(v) = body.play_counts {
                 current.play_counts = v;
+            }
+            for (path, count) in body.play_counts_changed.into_iter().flatten() {
+                match count {
+                    Value::Null => current.play_counts.remove(&path),
+                    count => current.play_counts.insert(path, count),
+                };
             }
             if let Some(v) = body.recent_rel_paths {
                 current.recent_rel_paths = v;
@@ -776,6 +798,11 @@ async fn patch_user_state(
                     )
                     .account(Some(&account)),
                 );
+            }
+            if reply.reply.as_deref() == Some("revision") {
+                // A hub that does not name a field ignored it.
+                let accepts = ["playCountsChanged"];
+                return ok(serde_json::json!({ "revision": next.revision, "accepts": accepts }));
             }
             ok(next)
         }
