@@ -195,7 +195,7 @@ impl AppState {
     }
 
     /// Autoscan when music_root is set and the library was never indexed, or
-    /// was indexed from another folder.
+    /// was indexed from another folder, or a scan was not followed to the end.
     pub fn needs_initial_scan(&self) -> bool {
         let root = {
             let cfg = self.config.lock_or_recover();
@@ -220,7 +220,7 @@ impl AppState {
                 )?)
             })
             .unwrap_or(false);
-        if stale || self.music_root_changed() {
+        if stale || self.music_root_changed() || crate::moves::sidecars_are_behind(&self.db) {
             return true;
         }
         match self.db.stats(None) {
@@ -410,7 +410,7 @@ impl AppState {
     pub fn spawn_library_scan(&self) {
         let state = self.clone();
         tokio::spawn(async move {
-            info!("music folder never indexed — starting background scan");
+            info!("music folder not indexed, or not to the end — starting background scan");
             if let Err(e) = state.rescan_after_change().await {
                 error!(error = %e, "background library scan failed");
             }

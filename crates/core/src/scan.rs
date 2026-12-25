@@ -132,7 +132,8 @@ pub struct ScanReport {
     /// Library index epoch after this scan.
     pub index_epoch: u64,
     /// A scan of some folders that did not do it all: files moved in or out of
-    /// them, and only a scan of the whole library sees both sides.
+    /// them, or the moves of an earlier scan are still to be followed, and only
+    /// a scan of the whole library sees both sides.
     #[serde(skip)]
     pub left_to_library: bool,
 }
@@ -400,6 +401,10 @@ pub fn scan_folders(
     let index_epoch = 'epoch: {
         if collected.groups.is_empty() && indexed.is_empty() {
             // A file no scan cares about, a folder without music.
+            break 'epoch db.index_epoch()?;
+        }
+        left_to_library = crate::moves::sidecars_are_behind(db);
+        if left_to_library {
             break 'epoch db.index_epoch()?;
         }
         let mut known_files = db.file_states()?;

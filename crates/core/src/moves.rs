@@ -471,9 +471,14 @@ const ACCOUNTS: &str = "/accounts";
 /// with the moves the scans recorded. False: the sidecars still have names of
 /// before, and are not to be read by name. They stay recorded until all have followed,
 /// so a hub stopped in between finishes when it starts again. Each follows a round
-/// once: with names that went round, twice would be wrong.
+/// once: with names that went round, twice would be wrong. `music_root`: only
+/// after a scan of the library, when the disk is as the catalog says
+/// ([`sidecars_are_behind`]).
 pub fn follow_moves(db: &Db, data_dir: &Path, music_root: Option<&Path>) -> bool {
-    let sidecars = music_root.is_none_or(|root| follow_in_sidecars(db, root));
+    let sidecars = match music_root {
+        Some(root) => follow_in_sidecars(db, root),
+        None => !sidecars_are_behind(db),
+    };
     follow_in_accounts(db, data_dir, sidecars);
     sidecars
 }
@@ -491,6 +496,14 @@ fn rounds_on_record(db: &Db) -> Option<(Vec<MovedFiles>, HashMap<String, usize>)
 /// again.
 fn scan_cut_short(db: &Db) -> bool {
     !matches!(db.get_meta(crate::scan::UNFINISHED_KEY), Ok(None))
+}
+
+/// Moves of an earlier scan are still to be followed in the sidecars. The files
+/// may have changed again since then, and a folder with the same names in it be
+/// another: only a scan of the whole library can tell.
+pub(crate) fn sidecars_are_behind(db: &Db) -> bool {
+    rounds_on_record(db)
+        .is_some_and(|(rounds, seen)| seen.get(SIDECARS).copied().unwrap_or(0) < rounds.len())
 }
 
 fn note_followed(db: &Db, followed: &HashMap<String, usize>) {

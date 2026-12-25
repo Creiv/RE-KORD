@@ -555,6 +555,50 @@ async fn an_album_that_is_gone_and_whose_name_another_one_took() {
     assert_eq!(labels(&hub), ["ArtA/One = Label of Two"]);
 }
 
+/// The hub was stopped after a scan, and two folders swapped names while it was
+/// off: the sidecars are of the disk of now, and wait for a scan of all of it.
+#[tokio::test]
+async fn files_that_changed_again_while_the_hub_was_off() {
+    for start in [false, true] {
+        let hub = Hub::new(&format!("off-{start}"));
+        for i in 1..=2 {
+            put(&hub.root, &format!("ArtA/One/0{i}.wav"), 1500 * i);
+            put(&hub.root, &format!("ArtA/Two/0{i}.wav"), 1500 * i + 6000);
+        }
+        put(&hub.root, "ArtB/Three/01.wav", 12_000);
+        typed(
+            &hub.root,
+            "ArtA/One",
+            &[("01.wav", "First"), ("02.wav", "Second")],
+        );
+        typed(&hub.root, "ArtA/Two", &[("01.wav", "Other")]);
+        scan(&hub).await;
+        mv(&hub.root, "ArtA/One/02.wav", "ArtA/One/03.wav");
+        mv(&hub.root, "ArtA/One/01.wav", "ArtA/One/02.wav");
+        scan_library(&hub.state.db, &hub.root).unwrap();
+        swap(&hub.root, "ArtA/One", "ArtA/Two");
+        if start {
+            let opts = rekord_core::HubOptions {
+                bind: "127.0.0.1:0".parse().unwrap(),
+                data_dir: hub.data.clone(),
+                client_ui_dir: None,
+                admin_ui_dir: None,
+            };
+            let hub = rekord_core::prepare_hub_state(&opts, None, None).unwrap();
+            assert!(hub.needs_initial_scan());
+            hub.run_scan_blocking().await.unwrap();
+            assert!(!hub.needs_initial_scan());
+        } else {
+            hub.state.rescan_path("ArtB/Three").await.unwrap();
+            hub.state.rescan_after_change().await.unwrap();
+        }
+        let one = json!({ "02.wav": "First", "03.wav": "Second" });
+        assert_eq!(titles(&hub.root, "ArtA/Two"), one, "{start}");
+        let two = json!({ "01.wav": "Other" });
+        assert_eq!(titles(&hub.root, "ArtA/One"), two, "{start}");
+    }
+}
+
 /// The hub was stopped after a scan, and the files changed again: a sidecar that
 /// was put over another says nothing to the files that come later.
 #[tokio::test]

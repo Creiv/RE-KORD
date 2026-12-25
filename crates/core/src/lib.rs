@@ -410,9 +410,9 @@ pub fn prepare_hub_state(
             Err(e) => warn!(error = %e, "ignoring the saved access key"),
         }
     }
-    // Stopped between a scan and this: no other scan may come to finish it.
-    let root = state.config.lock_or_recover().music_root.clone();
-    moves::follow_moves(&state.db, &opts.data_dir, root.as_deref());
+    // Stopped between a scan and this: the accounts go by the catalog, and the
+    // sidecars wait for the scan that comes first now.
+    moves::follow_moves(&state.db, &opts.data_dir, None);
     Ok(state)
 }
 
