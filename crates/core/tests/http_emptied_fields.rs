@@ -478,6 +478,23 @@ async fn an_empty_text_in_an_old_sidecar_removes_nothing() {
     assert_eq!(t["lyrics"], "words in the file");
 }
 
+/// The form of the clients up to 5.4 sends every box with each save, and its
+/// tracks may come from the queue of the last session, kept without the words.
+#[tokio::test]
+async fn blank_words_in_the_whole_form_of_an_old_client_remove_nothing() {
+    let hub = hub("emptied-old-form").await;
+    let form = json!({
+        "title": "Typed", "genre": "Zydeco", "releaseDate": "1994", "lyrics": "",
+    });
+    save(&hub, SONG, form).await;
+    let t = track(&hub, SONG).await;
+    assert_eq!(t["title"], "Typed");
+    assert_eq!(t["lyrics"], "words in the file");
+    // Their words are emptied in a dialog of their own.
+    save(&hub, SONG, json!({ "lyrics": "" })).await;
+    assert!(track(&hub, SONG).await["lyrics"].is_null());
+}
+
 /// Legacy sidecars and the legacy database still have the old values.
 #[tokio::test]
 async fn a_legacy_library_does_not_bring_it_back() {
