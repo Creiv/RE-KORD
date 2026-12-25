@@ -200,6 +200,15 @@ pub fn from_reqwest(source: &str, e: &reqwest::Error) -> MetaError {
     }
 }
 
+/// The system does not let this hub write there: permissions, a disk mounted
+/// read-only, a phone that only gave access to listen.
+pub fn is_read_only(e: &std::io::Error) -> bool {
+    matches!(
+        e.kind(),
+        std::io::ErrorKind::PermissionDenied | std::io::ErrorKind::ReadOnlyFilesystem
+    )
+}
+
 /// `(status, code, message)` for any error returned by the metadata,
 /// artwork and entity-info functions.
 pub fn classify(e: &anyhow::Error) -> (u16, &'static str, String) {

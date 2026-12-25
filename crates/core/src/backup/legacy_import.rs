@@ -395,7 +395,7 @@ pub fn import_sidecar_metadata(db: &Db, music_root: &Path) -> Result<(u32, u32)>
 
 /// Same, reading only the sidecars inside `folders` of the library, or these files.
 pub fn import_sidecars_in(db: &Db, music_root: &Path, folders: &[PathBuf]) -> Result<(u32, u32)> {
-    fill_from_sidecars(db, &read_sidecars(db, music_root, folders))
+    fill_from_sidecars(db, &read_sidecars(db, music_root, folders)?)
 }
 
 fn fill_from_sidecars(db: &Db, found: &SidecarMeta) -> Result<(u32, u32)> {
@@ -416,9 +416,11 @@ struct SidecarMeta {
     tracks: Vec<(String, CuratedTrackMeta)>,
 }
 
-fn read_sidecars(db: &Db, music_root: &Path, folders: &[PathBuf]) -> SidecarMeta {
+fn read_sidecars(db: &Db, music_root: &Path, folders: &[PathBuf]) -> Result<SidecarMeta> {
     let mut albums: Vec<(String, CuratedAlbumMeta)> = Vec::new();
     let mut tracks: Vec<(String, CuratedTrackMeta)> = Vec::new();
+    // Their rows go by the names of before.
+    let behind = db.sidecars_behind()?;
     let wanted = |e: &walkdir::DirEntry| {
         !matches!(
             e.file_name().to_str(),
@@ -454,6 +456,9 @@ fn read_sidecars(db: &Db, music_root: &Path, folders: &[PathBuf]) -> SidecarMeta
             continue;
         };
         let folder_key = folder_rel.to_string_lossy().replace('\\', "/");
+        if behind.contains(&folder_key) {
+            continue;
+        }
         let Ok(raw) = fs::read_to_string(abs) else {
             continue;
         };
@@ -477,7 +482,7 @@ fn read_sidecars(db: &Db, music_root: &Path, folders: &[PathBuf]) -> SidecarMeta
             }
         }
     }
-    SidecarMeta { albums, tracks }
+    Ok(SidecarMeta { albums, tracks })
 }
 
 fn table_has_column(conn: &Connection, table: &str, col: &str) -> bool {
@@ -709,7 +714,7 @@ fn import_legacy_db_except(
 /// over legacy too). Used by restore and the manual sync.
 pub fn sync_restored_library_metadata(db: &Db, music_root: &Path) -> Result<(u32, u32)> {
     let legacy_db = music_root.join(".kord").join("rekord.db");
-    let sidecars = read_sidecars(db, music_root, &[music_root.to_path_buf()]);
+    let sidecars = read_sidecars(db, music_root, &[music_root.to_path_buf()])?;
     let (mut albums, mut tracks) = import_legacy_db_except(db, &legacy_db, &sidecars)?;
     let (a2, t2) = fill_from_sidecars(db, &sidecars)?;
     albums += a2;

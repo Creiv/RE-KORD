@@ -595,6 +595,15 @@ impl Db {
         put_meta(&self.lock(), FOLLOWED_KEY, followed)
     }
 
+    /// Folders with a sidecar of before that cannot be written.
+    pub(crate) fn sidecars_behind(&self) -> Result<BTreeSet<String>> {
+        read_meta(&self.read(), BEHIND_KEY)
+    }
+
+    pub(crate) fn set_sidecars_behind(&self, folders: &BTreeSet<String>) -> Result<()> {
+        put_meta(&self.lock(), BEHIND_KEY, folders)
+    }
+
     pub fn clear_pending_moves(&self) -> Result<()> {
         self.lock().execute(
             "DELETE FROM library_meta WHERE key IN (?1, ?2)",

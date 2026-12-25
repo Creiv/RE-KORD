@@ -577,29 +577,43 @@ fn note_followed(db: &Db, followed: &HashMap<String, usize>) {
 /// Only the sidecars, for who is about to read them ([`follow_moves`] is still
 /// to come). False: they could not, the disk is away.
 pub fn follow_in_sidecars(db: &Db, music_root: &Path) -> bool {
-    let Some((rounds, mut followed)) = rounds_on_record(db) else {
-        return true;
-    };
+    let (rounds, mut followed) = rounds_on_record(db).unwrap_or_default();
     let seen = followed.get(SIDECARS).copied().unwrap_or(0);
-    let Some(news) = rounds.get(seen..).filter(|r| !r.is_empty()) else {
+    let news = rounds.get(seen..).unwrap_or_default();
+    let behind = db.sidecars_behind().unwrap_or_default();
+    if news.is_empty() && behind.is_empty() {
         return true;
-    };
-    if scan_cut_short(db) {
-        return false;
     }
-    match sidecars::follow(db, music_root, &Moved::new(news)) {
-        Ok(true) => {}
-        Ok(false) => return false,
+    if scan_cut_short(db) {
+        return news.is_empty();
+    }
+    let done = match sidecars::follow(db, music_root, &Moved::new(news), &behind) {
+        Ok(Some(went)) => {
+            if went.behind != behind {
+                if let Err(e) = db.set_sidecars_behind(&went.behind) {
+                    warn!(error = %e, "could not note which sidecars cannot be written");
+                    return false;
+                }
+            }
+            went.done
+        }
+        Ok(None) => false,
         Err(e) => {
             warn!(error = %e, "sidecars could not follow the moved files; will retry");
-            return false;
+            false
         }
+    };
+    // Those that are behind are known, and not read.
+    if news.is_empty() {
+        return true;
     }
-    // After, not before: they are made to say what the catalog says, and the
-    // second time finds nothing to change.
-    followed.insert(SIDECARS.into(), rounds.len());
-    note_followed(db, &followed);
-    true
+    if done {
+        // After, not before: they are made to say what the catalog says, and the
+        // second time finds nothing to change.
+        followed.insert(SIDECARS.into(), rounds.len());
+        note_followed(db, &followed);
+    }
+    done
 }
 
 /// What the account has still to follow, for lists of paths that are not among
@@ -680,13 +694,21 @@ fn follow_in_accounts(db: &Db, data_dir: &Path, mut complete: bool) {
     }
 }
 
+/// `seen`: how many of the rounds are noted as followed. A hub stopped before it
+/// could note them finds in each file the last one it followed.
 fn follow(
     data_dir: &Path,
     account: &str,
     rounds: &[MovedFiles],
+    seen: usize,
     catalog: &Catalog<'_>,
 ) -> Result<()> {
     let paths: Vec<Paths<'_>> = rounds.iter().map(Paths::new).collect();
+    let last = rounds.last().map(|round| round.scan.clone());
+    let from = |noted: &Option<String>| {
+        let at = |scan: &String| rounds.iter().rposition(|round| round.scan == *scan);
+        seen.max(noted.as_ref().and_then(at).map_or(0, |i| i + 1))
+    };
     // The selection first: it can be refused (an unreadable file) before
     // anything is changed.
     let mut sel = crate::selection::read_library_selection(data_dir, account)?;
@@ -697,8 +719,6 @@ fn follow(
         crate::selection::write_library_selection(data_dir, account, &sel)?;
     }
     // `fold`, not `any`: every round has its part.
-/// `seen`: how many of the rounds are noted as followed. A hub stopped before it
-/// could note them finds in each file the last one it followed.
     let step = |state: &mut UserStateV1| {
         let hit = paths[from(&state.moves_followed)..]
             .iter()
@@ -707,15 +727,9 @@ fn follow(
             state.moves_followed.clone_from(&last);
         }
         hit
-    seen: usize,
     };
     let mut state = crate::user_state::load_user_state(data_dir, account);
     if step(&mut state) {
-    let last = rounds.last().map(|round| round.scan.clone());
-    let from = |noted: &Option<String>| {
-        let at = |scan: &String| rounds.iter().rposition(|round| round.scan == *scan);
-        seen.max(noted.as_ref().and_then(at).map_or(0, |i| i + 1))
-    };
         // Again under the file's lock: a play may have been saved since.
         crate::user_state::update_user_state(data_dir, account, None, |s| {
             step(s);
