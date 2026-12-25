@@ -203,6 +203,7 @@
     font-weight: 650;
     letter-spacing: 0.08em;
     text-transform: uppercase;
+    white-space: nowrap;
     color: color-mix(in srgb, var(--rk-accent-2) 65%, var(--rk-muted) 35%);
     line-height: var(--rk-lh-tight);
   }
@@ -292,6 +293,13 @@
       overflow: hidden;
       clip: rect(0 0 0 0);
       white-space: nowrap;
+    }
+  }
+
+  /* Phones: the one thing to read is that nobody answers. */
+  @media (max-width: 559.98px) {
+    .status--offline ~ .ver {
+      display: none;
     }
   }
 

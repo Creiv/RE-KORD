@@ -15,7 +15,9 @@
     readKordAccountState,
     type KordAccountCandidate,
   } from "../../lib/legacyImport";
+  import { placeOf } from "../../lib/lite/phoneStorage";
   import { phoneStorage } from "../../lib/lite/storage.svelte";
+  import { folderName } from "../../lib/lite/words";
   import { nativeRecentLog } from "../../lib/nativeMedia";
   import { session } from "../../lib/session.svelte";
   import { jsRuntimeLabel, jsRuntimeMissing, pickJsRuntime } from "../../lib/studio/jsRuntime";
@@ -335,8 +337,13 @@
         favorites: tp("stats.favoriteCount", data.favorites ?? 0),
         playlists: tp("core.count.playlists", data.playlists ?? 0),
       });
-      if (data.music_root_kept)
-        j.restoreOk += ` ${t("settings.restoreOkFolder", { folder: data.music_root ?? "" })}`;
+      if (data.music_root_kept) {
+        const root = data.music_root ?? "";
+        const folder = edition.musicFolder
+          ? folderName(placeOf(root, phoneStorage.now.roots))
+          : root;
+        j.restoreOk += ` ${t("settings.restoreOkFolder", { folder })}`;
+      }
       if (data.skipped_files) j.restoreOk += ` ${t("settings.restoreOkSkipped")}`;
       if (data.access_key === "restored" && edition.remoteHub) {
         // The hub was open, the backup's was not: from now on it wants that key.

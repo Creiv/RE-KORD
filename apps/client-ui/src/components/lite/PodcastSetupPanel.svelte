@@ -70,7 +70,7 @@
   }
 </script>
 
-<Panel title={t("lite.podcasts.title")}>
+<Panel title={t("nav.podcasts")}>
   <p class="hint">{t("lite.podcasts.hint")}</p>
   <label class="settings-glass-toggle">
     <input
