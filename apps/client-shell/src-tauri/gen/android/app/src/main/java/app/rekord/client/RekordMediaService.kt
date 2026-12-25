@@ -95,6 +95,8 @@ class RekordMediaService : MediaBrowserServiceCompat() {
     private var thumb: Bitmap? = null
     private var inForeground = false
     private var sessionOpensToResume = false
+    /** What the session and the notification show now. */
+    private val drawn = DrawnMedia()
     /** Started (not only bound by a media browser): may show the notification. */
     private var started = false
     private var startRefused = false
@@ -853,40 +855,38 @@ class RekordMediaService : MediaBrowserServiceCompat() {
         )
     }
 
-    /** Rewrites the session and notification with the state just received from the page. */
+    /**
+     * Brings the session, the notification, the foreground and the locks in line with
+     * the state. What is seen is rewritten only when it changed ([DrawnMedia]); the
+     * rest is checked every time.
+     */
     private fun render(state: NowPlaying) {
         if (!session.isActive) session.isActive = true
         requestArt(state.artworkUrl)
-        session.setMetadata(
-            MediaMetadataCompat.Builder()
-                .putString(MediaMetadataCompat.METADATA_KEY_TITLE, state.title)
-                .putString(MediaMetadataCompat.METADATA_KEY_ARTIST, state.artist)
-                .putString(MediaMetadataCompat.METADATA_KEY_ALBUM, state.album)
-                .putLong(MediaMetadataCompat.METADATA_KEY_DURATION, state.durationMs)
-                .apply { art?.let { putBitmap(MediaMetadataCompat.METADATA_KEY_ALBUM_ART, it) } }
-                .build(),
+        val redraw = drawn.show(
+            MediaLook(
+                title = state.title,
+                artist = state.artist,
+                album = state.album,
+                durationMs = state.durationMs,
+                playing = state.playing,
+                art = art,
+                castTarget = castTarget,
+                opensToResume = opensToResume(),
+            ),
         )
-        session.setPlaybackState(
-            PlaybackStateCompat.Builder()
-                .setState(
-                    if (state.playing) PlaybackStateCompat.STATE_PLAYING
-                    else PlaybackStateCompat.STATE_PAUSED,
-                    state.positionMs,
-                    if (state.playing) 1f else 0f,
-                )
-                .setActions(
-                    PlaybackStateCompat.ACTION_PLAY or
-                        PlaybackStateCompat.ACTION_PLAY_FROM_MEDIA_ID or
-                        PlaybackStateCompat.ACTION_PLAY_FROM_SEARCH or
-                        PlaybackStateCompat.ACTION_PAUSE or
-                        PlaybackStateCompat.ACTION_PLAY_PAUSE or
-                        PlaybackStateCompat.ACTION_SKIP_TO_NEXT or
-                        PlaybackStateCompat.ACTION_SKIP_TO_PREVIOUS or
-                        PlaybackStateCompat.ACTION_SEEK_TO or
-                        PlaybackStateCompat.ACTION_STOP,
-                )
-                .build(),
-        )
+        if (redraw) {
+            session.setMetadata(
+                MediaMetadataCompat.Builder()
+                    .putString(MediaMetadataCompat.METADATA_KEY_TITLE, state.title)
+                    .putString(MediaMetadataCompat.METADATA_KEY_ARTIST, state.artist)
+                    .putString(MediaMetadataCompat.METADATA_KEY_ALBUM, state.album)
+                    .putLong(MediaMetadataCompat.METADATA_KEY_DURATION, state.durationMs)
+                    .apply { art?.let { putBitmap(MediaMetadataCompat.METADATA_KEY_ALBUM_ART, it) } }
+                    .build(),
+            )
+        }
+        if (drawn.move(state.positionMs, state.playing, SystemClock.elapsedRealtime()) || redraw) showPosition(state)
         val now = SystemClock.elapsedRealtime()
         val graceLeft = ForegroundPolicy.graceLeft(now, lastActiveAt, PAUSE_GRACE_MS)
         val hold = ForegroundPolicy.holdForeground(
@@ -908,13 +908,12 @@ class RekordMediaService : MediaBrowserServiceCompat() {
             unregisterNoisy()
         }
         applyLocks(state)
-        val notification = buildNotification(state)
         main.removeCallbacks(graceCheck)
         if (hold) {
-            if (inForeground) {
-                NotificationManagerCompat.from(this).notify(NOTIFICATION_ID, notification)
-            } else {
-                enterForeground(notification)
+            if (!inForeground) {
+                enterForeground(buildNotification(state))
+            } else if (redraw) {
+                NotificationManagerCompat.from(this).notify(NOTIFICATION_ID, buildNotification(state))
             }
             if (!state.playing && !state.wantsPlay && !policy.armed && !remotePlay.pending && graceLeft > 0) {
                 main.postDelayed(graceCheck, graceLeft + 1_000L)
@@ -926,7 +925,8 @@ class RekordMediaService : MediaBrowserServiceCompat() {
             // foreground: a pause from a call or from another app ends with a play
             // that comes from the background, and from the background Android 12+
             // no longer lets a service back into the foreground.
-            if (inForeground) {
+            val leaving = inForeground
+            if (leaving) {
                 ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_DETACH)
                 inForeground = false
                 RekordLog.i(
@@ -938,9 +938,39 @@ class RekordMediaService : MediaBrowserServiceCompat() {
                 // from the notification wakes it first.
                 RekordMediaBridge.sleepIfHidden()
             }
-            NotificationManagerCompat.from(this).notify(NOTIFICATION_ID, notification)
+            if (leaving || redraw) {
+                NotificationManagerCompat.from(this).notify(NOTIFICATION_ID, buildNotification(state))
+            }
         }
     }
+
+    private fun showPosition(state: NowPlaying) {
+        session.setPlaybackState(
+            PlaybackStateCompat.Builder()
+                .setState(
+                    if (state.playing) PlaybackStateCompat.STATE_PLAYING
+                    else PlaybackStateCompat.STATE_PAUSED,
+                    state.positionMs,
+                    if (state.playing) 1f else 0f,
+                )
+                .setActions(
+                    PlaybackStateCompat.ACTION_PLAY or
+                        PlaybackStateCompat.ACTION_PLAY_FROM_MEDIA_ID or
+                        PlaybackStateCompat.ACTION_PLAY_FROM_SEARCH or
+                        PlaybackStateCompat.ACTION_PAUSE or
+                        PlaybackStateCompat.ACTION_PLAY_PAUSE or
+                        PlaybackStateCompat.ACTION_SKIP_TO_NEXT or
+                        PlaybackStateCompat.ACTION_SKIP_TO_PREVIOUS or
+                        PlaybackStateCompat.ACTION_SEEK_TO or
+                        PlaybackStateCompat.ACTION_STOP,
+                )
+                .build(),
+        )
+    }
+
+    /** No page to play in: tapping the notification opens the app and resumes. */
+    private fun opensToResume(): Boolean = latest != null && !standbyServes() &&
+        (RekordMediaBridge.webView == null || RekordMediaBridge.unresponsive)
 
     /**
      * CPU and Wi-Fi stay awake while the page plays or means to play. A page that
@@ -1070,8 +1100,7 @@ class RekordMediaService : MediaBrowserServiceCompat() {
     )
 
     private fun buildNotification(state: NowPlaying): Notification {
-        val noPage = latest != null && !standbyServes() &&
-            (RekordMediaBridge.webView == null || RekordMediaBridge.unresponsive)
+        val noPage = opensToResume()
         val open = openAppIntent(resume = noPage)
         // Android 13+ draws the media player from the session, not from the
         // notification text: tapping it opens the session activity, so that one
@@ -1448,6 +1477,7 @@ class RekordMediaService : MediaBrowserServiceCompat() {
                 // Bound to the activity the service outlives this stop: without a fresh
                 // start the pause that follows would bring the notification back.
                 service.lastActiveAt = 0L
+                service.drawn.forget()
                 // A media browser may keep the service bound: leave its session
                 // paused, not "playing" a track that is gone.
                 service.session.setPlaybackState(
