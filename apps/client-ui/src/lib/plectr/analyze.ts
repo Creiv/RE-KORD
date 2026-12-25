@@ -224,7 +224,9 @@ export async function analyzeLibraryTrack(
     signal?.addEventListener("abort", abortHandler);
     try {
       const response = await fetch(mediaFetchUrl(relPath), {
-        cache: "force-cache",
+        // Kept by the browser under its address, which may be another file's by now:
+        // the hub is asked, and sends it again only then.
+        cache: "no-cache",
         signal: controller.signal,
       });
       if (!response.ok) throw new RhythmAnalyzeError("fetch");

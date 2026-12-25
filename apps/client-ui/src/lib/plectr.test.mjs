@@ -403,6 +403,23 @@ describe("chart cache", () => {
     assert.equal(peekCachedChart(second), null);
     assert.equal(getCachedBpm(second), undefined);
   });
+
+  test("the audio the browser kept is not analysed without asking the hub if it is still that file", async () => {
+    const { analyzeLibraryTrack } = await import("./plectr/analyze.ts");
+    const { window, fetch } = globalThis;
+    const asked = [];
+    globalThis.window = globalThis;
+    globalThis.fetch = async (url, init) => {
+      asked.push(init.cache);
+      throw new TypeError("away");
+    };
+    try {
+      await assert.rejects(analyzeLibraryTrack({ rel_path: "A/02.mp3", duration_ms: 1000 }), { code: "fetch" });
+    } finally {
+      Object.assign(globalThis, { window, fetch });
+    }
+    assert.deepEqual(asked, ["no-cache"]);
+  });
 });
 
 describe("ChartLoader", () => {
