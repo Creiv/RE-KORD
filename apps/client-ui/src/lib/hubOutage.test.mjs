@@ -1,0 +1,58 @@
+/**
+ * The hub away, on the real session store: a tunnel that answers for it counts
+ * as "unreachable", an app used before opens anyway, and everything comes back
+ * by itself with the hub.
+ */
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { FakeHub, song, tick } from "../../test-client-harness.mjs";
+
+const hub = new FakeHub(location.origin, { accounts: { default: [song(1), song(2)] } });
+const { session } = await import("./session.svelte.ts");
+const { api } = await import("./api.ts");
+const { setSelectedAccountId } = await import("./account.ts");
+const { connectGate } = await import("./connect.svelte.ts");
+session.bindPlayer();
+session.bindWindow();
+
+test("the page of a hub that is off asks for an address only to who never used it", async () => {
+  const opened = async () => {
+    void connectGate.decideOnStart();
+    await tick(4000);
+    return connectGate.phase;
+  };
+  hub.gateway = 530;
+  assert.equal(await opened(), "connect");
+  setSelectedAccountId("default");
+  assert.equal(await opened(), "app");
+  hub.gateway = 0;
+  hub.down = true;
+  assert.equal(await opened(), "app");
+  hub.down = false;
+  // Answering, but not a hub: the address is worth asking about.
+  hub.gateway = 404;
+  assert.equal(await opened(), "connect");
+  hub.gateway = 0;
+});
+
+let booted = false;
+for (const status of [530, 522, 502]) {
+  const how = booted ? "while in use" : "at start";
+  test(`a tunnel answering ${status} for a hub that is off (${how}): waiting, then back by itself`, async () => {
+    hub.gateway = status;
+    if (how === "at start") void session.bootstrap();
+    else {
+      const message = await api.stats().catch((e) => e.message);
+      // (No tables here: a text is its key.) Never the proxy's own page.
+      assert.equal(message, "core.api.unreachableStatus");
+    }
+    await tick(500);
+    assert.equal(session.hubOffline, true);
+    assert.equal(session.status, "offline");
+    hub.gateway = 0;
+    await tick(60_000);
+    assert.equal(session.hubOffline, false);
+    assert.equal(session.catalogTracks.length, 2);
+  });
+  booted = true;
+}

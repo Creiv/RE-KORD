@@ -15,6 +15,7 @@
   import UiIcon from "../../icons/UiIcon.svelte";
   import { coverUrlFor, type Album, type Track } from "../../../lib/api";
   import { formatTotalDuration } from "../../../lib/collectionInfo";
+  import { localAccountId } from "../../../lib/hubScope";
   import { t, tp } from "../../../lib/i18n.svelte";
   import {
     computeMixFacets,
@@ -50,9 +51,9 @@
     }
   }
 
-  // ── Remembered selection (per account, on this device) ───────────────────
-  const storeKey = $derived(STORE_PREFIX + (session.activeAccountId || "default"));
-  let loadedKey = STORE_PREFIX + (session.activeAccountId || "default");
+  // ── Remembered selection (per hub and account, on this device) ───────────
+  const storeKey = $derived(STORE_PREFIX + (session.boundKey ?? localAccountId()));
+  let loadedKey = STORE_PREFIX + (session.boundKey ?? localAccountId());
   const initial = readSaved(loadedKey);
 
   /** Selected genre chip keys (`genreLabelKey`) or NO_GENRE_KEY. */

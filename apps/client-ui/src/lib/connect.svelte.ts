@@ -19,7 +19,9 @@ import {
   type AccessKeyReason,
 } from "./accessKey";
 import { hubModules } from "./hubModules.svelte";
+import { cleanHubId } from "./hubScope";
 import { getSelectedAccountId, type Account, type AccountsResponse } from "./account";
+import { isProxyStatus } from "./api/http";
 import { getServerBaseUrl, setServerBaseUrl } from "./config";
 import { i18n } from "./i18n.svelte";
 import { checkHubCompat, compat } from "./platform/compatState.svelte";
@@ -50,6 +52,8 @@ export type HubProbe =
       version: string;
       /** `/api/v1` API version declared by the hub (absent on hubs < 5.1). */
       apiVersion: number | null;
+      /** Which hub it is, whatever its address (null on hubs < 6.0). */
+      hubId: string | null;
       /** Oldest client the hub accepts (see `platform/compat.ts`). */
       minClientVersion: string;
     }
@@ -115,6 +119,7 @@ export async function probeHub(
     apiVersion?: unknown;
     minClientVersion?: unknown;
     accessKey?: unknown;
+    hubId?: unknown;
   };
   // A wifi portal or another server on the same port answers 200 to everything:
   // without this check the flow would close on an address that is not
@@ -154,6 +159,7 @@ export async function probeHub(
     defaultAccountId: envelope.data?.defaultAccountId || list[0].id,
     version: info.version || "",
     apiVersion: typeof info.apiVersion === "number" ? info.apiVersion : null,
+    hubId: cleanHubId(info.hubId),
     minClientVersion: typeof info.minClientVersion === "string" ? info.minClientVersion : "",
   };
 }
@@ -197,6 +203,9 @@ function mayProbeLocalHub(): boolean {
   if (typeof location === "undefined") return false;
   return !/^https?:$/.test(location.protocol);
 }
+
+/** What the startup probe leaves to the session. */
+export type StartupProbe = AccountsResponse & { hubId: string | null };
 
 class ConnectGate {
   phase = $state<ConnectPhase>("probing");
@@ -257,14 +266,18 @@ class ConnectGate {
   }
 
   /** Last successful startup probe: the session reuses it instead of redoing it. */
-  private lastProbe: { base: string; at: number; data: AccountsResponse } | null = null;
+  private lastProbe: { base: string; at: number; data: StartupProbe } | null = null;
 
   private rememberProbe(base: string, probe: HubProbe) {
     if (!probe.ok) return;
     this.lastProbe = {
       base,
       at: Date.now(),
-      data: { accounts: probe.accounts, defaultAccountId: probe.defaultAccountId },
+      data: {
+        accounts: probe.accounts,
+        defaultAccountId: probe.defaultAccountId,
+        hubId: probe.hubId,
+      },
     };
   }
 
@@ -272,7 +285,7 @@ class ConnectGate {
    * «accounts» answer of the startup probe, if it is recent and concerns the hub in
    * use: the session startup does not redo the same two requests. Only once.
    */
-  takeRecentProbe(maxAgeMs: number): AccountsResponse | null {
+  takeRecentProbe(maxAgeMs: number): StartupProbe | null {
     const p = this.lastProbe;
     this.lastProbe = null;
     if (!p || Date.now() - p.at > maxAgeMs) return null;
@@ -332,6 +345,13 @@ class ConnectGate {
         this.askKeyAtStart("", probe.detail);
         return true;
       }
+      // Used from this address before (an installed web app opens from its cache):
+      // the hub is only away, so go in as with a saved address.
+      const away =
+        probe.reason === "unreachable" ||
+        probe.reason === "timeout" ||
+        (probe.reason === "http" && isProxyStatus(probe.status));
+      if (away && !mayProbeLocalHub() && getSelectedAccountId()) return true;
     }
     if (!mayProbeLocalHub()) return false;
     const local = await probeHub(LOCAL_HUB, LOCAL_PROBE_TIMEOUT_MS);

@@ -1,6 +1,7 @@
 import { isAccessKeyRefused } from "./accessKey";
-import { getSelectedAccountId } from "./account";
 import { getServerBaseUrl, markNeedsTranscode, mediaUrl } from "./config";
+import { hubScope, localAccountId } from "./hubScope";
+import { trackMoves, type TrackMoves } from "./trackMoves";
 import { ApiError, api, coverUrlFor, type Track } from "./api";
 import {
   constantLevel,
@@ -94,6 +95,14 @@ const SLEEP_FADE_MS = 30_000;
  */
 const LEVEL_TICK_MS = platformCaps.webkitGtk ? 250 : 50;
 const VOLUME_STEP = platformCaps.webkitGtk ? 0.05 : 0.02;
+/** Longest a track may take to load before it is asked for again. */
+const LOAD_TIMEOUT_MS = 8000;
+/**
+ * An episode comes from its own host, or needs a yt-dlp run on the hub first:
+ * a second request would only start over. Shorter than the stall watch's
+ * patience with a busy player (`busyCapMs`).
+ */
+const EXTERNAL_LOAD_TIMEOUT_MS = 20_000;
 /** Longest a context resume may hold a play (WebKitGTK can leave it pending). */
 const GRAPH_RESUME_TIMEOUT_MS = 1500;
 /** Grace beyond the fade before the watchdog settles a stuck crossfade. */
@@ -132,6 +141,10 @@ const WATCH_TICK_MS = 5000;
 /** Reconnects of the same track after network errors, in a short span. */
 const MAX_NETWORK_RELOADS = 3;
 const NETWORK_RELOAD_WINDOW_MS = 60_000;
+/** Waits before those of a live stream: a station that restarts needs a moment. */
+const LIVE_RECONNECT_WAITS_MS = [0, 2000, 5000];
+/** A live stream paused for longer restarts from what is on air now. */
+const LIVE_PAUSE_MAX_MS = 5000;
 /** A heartbeat saying "other audio" holds the watch this long (beats are 10 s apart). */
 const OTHER_AUDIO_HOLD_MS = 15_000;
 /** The OS extrapolates position between updates; this only corrects drift. */
@@ -318,10 +331,11 @@ function loadPersistedSessionQueue(accountId: string): PersistedSessionQueue | n
   try {
     const own = localStorage.getItem(`${SESSION_QUEUE_KEY}.${accountId}`);
     if (own) return parsePersistedSessionQueue(own);
-    const legacy = localStorage.getItem(SESSION_QUEUE_KEY);
+    // From before there were accounts, so of the first hub.
+    const legacy = hubScope() ? null : localStorage.getItem(SESSION_QUEUE_KEY);
     if (!legacy) return null;
     localStorage.removeItem(SESSION_QUEUE_KEY);
-    if (accountId !== accountSuffix(getSelectedAccountId())) return null;
+    if (accountId !== localAccountId()) return null;
     localStorage.setItem(`${SESSION_QUEUE_KEY}.${accountId}`, legacy);
     const pos = localStorage.getItem(SESSION_POSITION_KEY);
     if (pos) {
@@ -473,6 +487,12 @@ class PlayerController {
   private prefetchedRelPath: string | null = null;
   /** Cancels in-flight dual-deck loads when the user skips again. */
   private loadGen = 0;
+  /**
+   * The active deck while load `gen` prepares the other one: what it plays is on
+   * its way out, also when it is the very track asked for (played again, or
+   * twice in the queue).
+   */
+  private outgoing: { deck: HTMLAudioElement; gen: number } | null = null;
   private listeners = new Set<Listener>();
   /** Progress-only listeners (timeupdate) — must not drive full app re-renders. */
   private progressListeners = new Set<Listener>();
@@ -517,11 +537,19 @@ class PlayerController {
   private lastCursorSyncAt = 0;
   private queueSync: ((change: QueueSyncChange) => void) | null = null;
   /** Account the saved queue / position belong to. */
-  private boundAccount = accountSuffix(getSelectedAccountId());
+  private boundAccount = localAccountId();
   /** While true nothing is persisted (account switch in progress). */
   private persistSuspended = false;
   private restoringSession = false;
   private sessionRestored = false;
+  /**
+   * The queue on show is what this device kept, put back before the hub was
+   * heard: nothing of it is saved or sent as new, and a newer one on the hub
+   * still takes its place. Ends at the first thing done with it.
+   */
+  private provisional = false;
+  /** It ended that way: the hub has yet to be told that this queue counts. */
+  private keptUnsent = false;
   /** Tracks in a row that failed to load (missing / unreadable files). */
   private consecutiveErrors = 0;
   /** Set while the hub is unreachable: what to resume once it is back. */
@@ -554,6 +582,8 @@ class PlayerController {
   private otherAudioUntil = 0;
   /** Network-error reconnects of the current track (see onTrackFailed). */
   private networkReloads = { relPath: "", count: 0, at: 0 };
+  /** Since when the deck of a live stream has been standing still. */
+  private stoppedAt = 0;
   /** Hold / seek lock / crossfade override laid over the player (Plectr). */
   private guards = new PlaybackGuards();
   /** Set when a held track reached its end (cleared by the next load / play). */
@@ -685,8 +715,7 @@ class PlayerController {
       // the new one buffers on the other deck. Its position is not the new
       // track's (a podcast's 5:11 would be saved and synced for a 3:27 song,
       // or recorded as an episode's resume point).
-      const cur = this.current;
-      if (!cur || audio.getAttribute("src") !== mediaUrl(cur.rel_path)) return;
+      if (!this.holdsCurrent(audio)) return;
       // A reload waiting for its metadata reports 0 until the restore seek: the
       // timeline (and the notification) keep the position it will resume at.
       if (this.restorePosition && this.restorePosition.relPath === this.current?.rel_path) return;
@@ -718,7 +747,7 @@ class PlayerController {
         this.emitProgress();
         return;
       }
-      if (ix !== this.active) return;
+      if (ix !== this.active || !this.holdsCurrent(audio)) return;
       this.duration = this.deckDuration(audio);
       this.syncMediaPosition(true);
       this.emitProgress();
@@ -757,6 +786,7 @@ class PlayerController {
       this.expectedPause = null;
       this.pauseReason = reason;
       if (reason === "external") nativeLog("paused by the system (another app took the audio)");
+      this.stoppedAt = Date.now();
       this.playing = false;
       this.syncMediaPlaybackState();
       // Position saved now; the hub cursor sync (JSON of the whole synced
@@ -772,7 +802,9 @@ class PlayerController {
         if (ix === this.crossfadeOutIx) this.finalizeCrossfade();
         return;
       }
-      if (ix !== this.active) return;
+      // The previous track ending while the one asked for still loads is no
+      // reason to skip that one.
+      if (ix !== this.active || !this.holdsCurrent(audio)) return;
       void this.onEnded();
     });
     on("playing", () => {
@@ -803,10 +835,16 @@ class PlayerController {
       });
     }
     on("error", () => {
-      if (this.remote) return;
+      if (this.remote || this.isOutgoing(audio)) return;
       const src = audio.getAttribute("src");
       if (!src) return;
       const cur = this.current;
+      if (ix === this.active && cur && this.holdsCurrent(audio) && src !== mediaUrl(cur.rel_path)) {
+        // The address it was loaded from is no longer the track's (moved file,
+        // new access key, hub reached another way): go on from the new one.
+        void this.reloadCurrentAt(this.resumePoint(), this.wantsPlay());
+        return;
+      }
       if (ix !== this.active || !cur || src !== mediaUrl(cur.rel_path)) {
         // A warm-up of the next track failed: forget it, the real load retries.
         if (ix !== this.active && this.prefetchedRelPath && src === mediaUrl(this.prefetchedRelPath)) {
@@ -835,6 +873,7 @@ class PlayerController {
     const gen = this.loadGen;
     let skipTo: number | null = null;
     let reconnectAt: number | null = null;
+    let liveAgain = false;
     let transcode = false;
     try {
       // Asked first: a refused or dropped connection also surfaces as "format
@@ -880,14 +919,34 @@ class PlayerController {
         transcode = true;
         return;
       }
+      // A live stream broke off, or its station is still away since it did.
+      const r = this.networkReloads;
+      if (
+        isLiveTrack(track) &&
+        (errorCode === MediaError.MEDIA_ERR_NETWORK ||
+          (r.relPath === track.rel_path && Date.now() - r.at <= NETWORK_RELOAD_WINDOW_MS))
+      ) {
+        // Paused meanwhile: the next play connects again.
+        if (!wantPlay) return;
+        if (this.allowNetworkReload(track.rel_path)) {
+          liveAgain = true;
+          return;
+        }
+      }
       // The connection broke (network switch, a tunnel hiccup) but the hub
       // answers: the file is fine, reconnect where it stopped instead of skipping.
-      if (errorCode === MediaError.MEDIA_ERR_NETWORK && this.allowNetworkReload(track.rel_path)) {
+      if (
+        errorCode === MediaError.MEDIA_ERR_NETWORK &&
+        !isLiveTrack(track) &&
+        this.allowNetworkReload(track.rel_path)
+      ) {
         nativeLog(`network error at ${Math.round(at)}s, hub reachable: reconnecting`);
         // Started in `finally`, once this handler no longer counts as busy.
-        reconnectAt = isLiveTrack(track) ? 0 : Math.max(0, at);
+        reconnectAt = Math.max(0, at);
         return;
       }
+      // Nobody asked for it yet, and the hub may have another queue: play decides.
+      if (this.provisional && !wantPlay) return;
       this.consecutiveErrors += 1;
       if (this.consecutiveErrors >= MAX_CONSECUTIVE_TRACK_ERRORS) {
         this.consecutiveErrors = 0;
@@ -919,6 +978,7 @@ class PlayerController {
     } finally {
       this.mediaErrorBusy = false;
       if (reconnectAt != null) void this.reloadCurrentAt(reconnectAt, wantPlay);
+      if (liveAgain) void this.reconnectLive();
       if (transcode) {
         this.cancelPendingLoad();
         this.abortCrossfade();
@@ -945,6 +1005,29 @@ class PlayerController {
     r.count += 1;
     r.at = now;
     return true;
+  }
+
+  /**
+   * Connect the live stream again (counted by `allowNetworkReload`), a little
+   * later each time. A pause or another track in the meantime wins.
+   */
+  private async reconnectLive() {
+    const wait = LIVE_RECONNECT_WAITS_MS[this.networkReloads.count - 1] ?? 0;
+    nativeLog(`live stream over, hub reachable: connecting again${wait ? ` in ${wait / 1000}s` : ""}`);
+    if (wait) {
+      const gen = this.loadGen;
+      const pauseGen = this.pauseGen;
+      this.deckOpsInFlight += 1;
+      await new Promise((resolve) => window.setTimeout(resolve, wait));
+      this.deckOpsInFlight -= 1;
+      if (gen !== this.loadGen || this.remote || this.pausedSince(pauseGen)) return;
+    }
+    await this.reloadCurrentAt(0, true);
+  }
+
+  /** The current track starts over by itself at its end (a live stream has no start). */
+  private loopsCurrent(): boolean {
+    return this.repeat === "one" && !this.guards.held && !isLiveTrack(this.current);
   }
 
   /** The next `pause` event of the active deck comes from the player, for `reason`. */
@@ -1190,11 +1273,11 @@ class PlayerController {
       const a = this.activeAudio();
       this.prefetchedRelPath = null;
       if (!a.paused) this.expectedPause = "reload";
-      a.loop = this.repeat === "one";
+      a.loop = this.loopsCurrent();
       this.restorePosition = time >= 1 ? { relPath: cur.rel_path, time } : null;
       this.currentTime = time;
       this.emitProgress();
-      a.src = mediaUrl(cur.rel_path);
+      this.setSrc(a, cur.rel_path);
       a.load();
       if (!play) {
         this.emit();
@@ -1202,6 +1285,8 @@ class PlayerController {
       }
       await this.waitForAudioReady(a, 8000, this.knownDuration(cur) > 0);
       if (gen !== this.loadGen) return;
+      // Would not load: the deck's `error` event decides (see onTrackFailed).
+      if (a.error != null) return;
       // Paused (app, notification, car) while it loaded: stay paused.
       if (this.pausedSince(pauseGen)) {
         this.emit();
@@ -1240,11 +1325,12 @@ class PlayerController {
    * Route playback to a remote output (`null` → back to local audio).
    *
    * Installing it pauses the decks and hands over the current track at the
-   * current position (playing if it was playing). Removing it resumes the
-   * decks at the last position the remote reported, playing if the remote was.
-   * All other player APIs keep working unchanged.
+   * current position (playing if it was playing); `handOver: false` leaves the
+   * remote alone (see `adoptRemoteTrack`). Removing it resumes the decks at the
+   * last position the remote reported, playing if the remote was. All other
+   * player APIs keep working unchanged.
    */
-  setRemoteOutput(output: RemoteOutput | null): void {
+  setRemoteOutput(output: RemoteOutput | null, opts: { handOver?: boolean } = {}): void {
     if (output === this.remote) return;
     if (output) {
       const wasPlaying = this.playing;
@@ -1259,7 +1345,7 @@ class PlayerController {
       this.currentTime = pos;
       this.emit();
       const cur = this.current;
-      if (cur) output.loadTrack(cur, pos, wasPlaying);
+      if (cur && opts.handOver !== false) output.loadTrack(cur, pos, wasPlaying);
       return;
     }
     const pos = this.currentTime;
@@ -1268,6 +1354,29 @@ class PlayerController {
     this.playing = false;
     this.syncMediaPlaybackState();
     void this.resumeLocalAt(pos, resume);
+  }
+
+  /**
+   * The remote already plays a track of this queue (the app was reopened while
+   * casting): follow it from there. False when the queue does not have it.
+   */
+  adoptRemoteTrack(
+    relPath: string,
+    state: { playing: boolean; currentTime: number; duration?: number },
+  ): boolean {
+    if (!this.remote) return false;
+    const ahead = this.queue.findIndex((t, i) => i >= this.index && t.rel_path === relPath);
+    const at = ahead >= 0 ? ahead : this.queue.findIndex((t) => t.rel_path === relPath);
+    if (at < 0) return false;
+    this.keepSession();
+    const track = this.queue[at]!;
+    this.index = at;
+    this.duration = this.knownDuration(track);
+    this.resumeHalfListen(track, state.currentTime, state.duration || this.duration);
+    this.updateMediaSession(track);
+    this.reportRemoteState(state);
+    this.emit();
+    return true;
   }
 
   /** Back from remote: make sure the active deck holds the current track, seek, play. */
@@ -1289,11 +1398,10 @@ class PlayerController {
     }
     const gen = ++this.loadGen;
     const a = this.activeAudio();
-    const url = mediaUrl(cur.rel_path);
-    if (a.getAttribute("src") !== url) {
+    if (a.getAttribute("src") !== mediaUrl(cur.rel_path)) {
       this.prefetchedRelPath = null;
-      a.loop = this.repeat === "one";
-      a.src = url;
+      a.loop = this.loopsCurrent();
+      this.setSrc(a, cur.rel_path);
       a.load();
       await this.waitForAudioReady(a, 8000, this.knownDuration(cur) > 0);
       if (gen !== this.loadGen || this.remote) return;
@@ -1341,7 +1449,7 @@ class PlayerController {
       this.finishHeldTrack();
       return;
     }
-    if (this.repeat === "one") {
+    if (this.repeat === "one" && !isLiveTrack(this.current)) {
       void this.loadCurrent(true);
       return;
     }
@@ -1391,6 +1499,7 @@ class PlayerController {
    */
   private persistPosition(force = false, deferSync = false) {
     if (this.restoringSession || this.restorePosition || this.persistSuspended) return;
+    if (this.provisional) return;
     const track = this.current;
     if (!track) return;
     const now = Date.now();
@@ -1454,7 +1563,7 @@ class PlayerController {
     if (this.remote) return this.currentTime;
     if (this.outage || this.mediaErrorBusy || this.restorePosition || this.crossfadeBusy) return null;
     const a = this.activeAudio();
-    if (a.getAttribute("src") !== mediaUrl(relPath) || a.error != null) return null;
+    if (!this.holdsCurrent(a) || a.error != null) return null;
     if (a.readyState < 1) return null;
     return Number.isFinite(this.currentTime) ? Math.max(0, this.currentTime) : null;
   }
@@ -1462,7 +1571,7 @@ class PlayerController {
   /** Seek the restored track to where the last session stopped (once). */
   private applyRestorePosition(audio: HTMLAudioElement) {
     const pos = this.restorePosition;
-    if (!pos) return;
+    if (!pos || !this.holdsCurrent(audio)) return;
     this.restorePosition = null;
     if (this.current?.rel_path !== pos.relPath) return;
     const d = this.deckDuration(audio, this.current);
@@ -1524,6 +1633,7 @@ class PlayerController {
     this.lastPersistFirst = this.queue[0]?.rel_path ?? "";
     this.lastPersistCurrent = this.queue[this.index]?.rel_path ?? "";
     if (!listChanged && !cursorChanged) return;
+    this.keepSession();
     this.lastQueueListSig = listSig;
     this.queueUpdatedAt = Date.now();
     savePersistedSessionQueue(this.boundAccount, this.queue, this.index, this.queueUpdatedAt);
@@ -1559,9 +1669,14 @@ class PlayerController {
    */
   private takeOverFromShell(d: { path?: string; time?: number; playing?: boolean; played?: string[] }) {
     forgetNativeQueue();
-    for (const path of d.played ?? []) {
+    // The shell may still name files by the path they had before a move.
+    d = { ...d, path: d.path && (this.lastMoves.get(d.path) ?? d.path) };
+    const played = new Set((d.played ?? []).map((p) => this.lastMoves.get(p) ?? p));
+    // The track left here past its half was counted here: the shell went on with it.
+    const counted = this.halfListenCounted ? this.halfListenPath : null;
+    for (const path of played) {
       const track = this.queue.find((t) => t.rel_path === path);
-      if (track) this.bumpPlayCount(track);
+      if (track && path !== counted) this.bumpPlayCount(track);
     }
     // The same track may be queued twice: the nearest one from here on.
     const ahead = this.queue.findIndex((t, i) => i >= this.index && t.rel_path === d.path);
@@ -1574,10 +1689,14 @@ class PlayerController {
     nativeLog(`taking over from the shell at ${Math.round(d.time ?? 0)}s${d.playing ? ", playing" : ""}`);
     this.cancelPendingLoad();
     this.abortCrossfade();
+    this.keepSession();
     this.index = at;
     const time = d.time ?? 0;
     this.startAtNext = time >= 1 && d.path ? { relPath: d.path, time } : null;
     void this.loadCurrent(!!d.playing);
+    if (d.path && (played.has(d.path) || counted === d.path)) {
+      this.resumeHalfListen(this.current!, time, this.duration);
+    }
     this.syncNativeQueue();
   }
 
@@ -1652,6 +1771,21 @@ class PlayerController {
    * Pass `preferred` (the hub's copy, when newer) to restore that instead.
    */
   restorePersistedQueue(catalog: Track[] = [], preferred?: QueueSnapshot | null): boolean {
+    // Notices a queue changed a moment ago.
+    if (this.provisional) this.flushPersistQueue();
+    if (this.provisional) {
+      this.provisional = false;
+      const mine = this.localQueueSnapshot()?.updatedAt ?? 0;
+      if (!preferred?.relPaths.length || (preferred.updatedAt || 0) <= mine) {
+        this.adoptCatalog(catalog);
+        return true;
+      }
+      this.sessionRestored = false;
+      this.queue = [];
+      this.outage = null;
+      this.restorePosition = null;
+      this.queueUpdatedAt = 0;
+    }
     if (this.sessionRestored) return false;
     // User already started listening during bootstrap — keep that session.
     if (this.playing || this.queue.length > 0) {
@@ -1696,9 +1830,54 @@ class PlayerController {
     return ok;
   }
 
-  /** Whether the player has already restored (or started) a session. */
+  /** Whether the player has already restored (or started) a session, for good. */
   get sessionWasRestored(): boolean {
-    return this.sessionRestored;
+    return this.sessionRestored && !this.provisional;
+  }
+
+  /**
+   * At the start of the app: the bound account's saved queue, title and
+   * position at once, paused, before anything is asked to the hub.
+   * `restorePersistedQueue` then has the last word. With `load` false the
+   * file is not asked for yet (the hub's address may still be in question).
+   */
+  restoreAtOnce(load: boolean) {
+    if (!this.sessionRestored && !this.playing && !this.queue.length) {
+      const persisted = loadPersistedSessionQueue(this.boundAccount);
+      if (!persisted?.tracks.length) return;
+      this.sessionRestored = true;
+      this.provisional = true;
+      this.queueUpdatedAt = persisted.updatedAt ?? 0;
+      this.hydrateQueueSnapshot(persisted.tracks, persisted.currentIndex);
+    }
+    const a = this.activeAudio();
+    if (load && this.provisional && this.current && !this.remote && !a.getAttribute("src")) {
+      this.setSrc(a, this.current.rel_path);
+    }
+  }
+
+  /** The queue put back at the start is being used: from now on it is the account's. */
+  private keepSession() {
+    if (!this.provisional) return;
+    this.provisional = false;
+    this.keptUnsent = true;
+    this.queueUpdatedAt = Date.now();
+    savePersistedSessionQueue(this.boundAccount, this.queue, this.index, this.queueUpdatedAt);
+  }
+
+  /** The hub's state is in: what was kept over it goes there. */
+  sendKeptSession() {
+    if (!this.keptUnsent) return;
+    this.keptUnsent = false;
+    this.emitQueueSync(true, true, true);
+  }
+
+  /** The catalog is in: queued tracks take its rows (ids, titles, covers). */
+  adoptCatalog(catalog: Track[]) {
+    if (!this.queue.length) return;
+    const queued = new Set(this.queue.map((t) => t.rel_path));
+    const rows = new Map(catalog.filter((t) => queued.has(t.rel_path)).map((t) => [t.rel_path, t]));
+    this.patchTracks((t) => rows.get(t.rel_path));
   }
 
   private hydrateQueueSnapshot(
@@ -1711,7 +1890,10 @@ class PlayerController {
     // Never tear down a live listening session (refresh races, duplicate restore).
     if (this.playing || this.queue.length > 0) return false;
     const byPath = new Map(catalog.map((t) => [t.rel_path, t]));
-    const tracks = snapshot.map((t) => byPath.get(t.rel_path) ?? t);
+    // Saved before their files were moved on the hub.
+    const moves = trackMoves(snapshot, catalog, () => true);
+    const to = (path: string) => moves.get(path) ?? path;
+    const tracks = snapshot.map((t) => byPath.get(to(t.rel_path)) ?? t);
     const index = Math.max(0, Math.min(currentIndex, tracks.length - 1));
 
     this.restoringSession = true;
@@ -1729,8 +1911,9 @@ class PlayerController {
       const track = this.current;
       if (track) {
         const audio = this.activeAudio();
-        audio.loop = this.repeat === "one";
-        const pos = position ?? loadPersistedPosition(this.boundAccount);
+        audio.loop = this.loopsCurrent();
+        const saved = position ?? loadPersistedPosition(this.boundAccount);
+        const pos = saved && { relPath: to(saved.relPath), time: saved.time };
         // The hub's duration is the seek bar's length at once (no wait on the file).
         if (track.duration_ms > 0) this.duration = track.duration_ms / 1000;
         const at =
@@ -1742,7 +1925,8 @@ class PlayerController {
           // Show it at once; the element seeks when metadata arrives.
           this.currentTime = at;
         }
-        audio.src = mediaUrl(track.rel_path);
+        this.resumeHalfListen(track, at, this.knownDuration(track));
+        if (!this.provisional) this.setSrc(audio, track.rel_path);
         this.updateMediaSession(track);
       }
       this.lastQueueListSig = this.queueListSig();
@@ -1750,9 +1934,11 @@ class PlayerController {
       this.lastPersistLen = this.queue.length;
       this.lastPersistFirst = this.queue[0]?.rel_path ?? "";
       this.lastPersistCurrent = this.queue[this.index]?.rel_path ?? "";
-      if (!this.queueUpdatedAt) this.queueUpdatedAt = Date.now();
-      savePersistedSessionQueue(this.boundAccount, this.queue, this.index, this.queueUpdatedAt);
-      if (this.restorePosition) {
+      if (!this.provisional) {
+        if (!this.queueUpdatedAt) this.queueUpdatedAt = Date.now();
+        savePersistedSessionQueue(this.boundAccount, this.queue, this.index, this.queueUpdatedAt);
+      }
+      if (this.restorePosition && !this.provisional) {
         savePersistedPosition(this.boundAccount, {
           relPath: this.restorePosition.relPath,
           time: this.restorePosition.time,
@@ -1777,7 +1963,8 @@ class PlayerController {
     const had = this.queue.length > 0;
     // The binding may already point elsewhere (another tab, a dead account):
     // then the snapshot must not reach the hub sync, which speaks for it.
-    const sync = opts?.sync !== false;
+    // Nor must one put back from this device that nobody used: it is no news.
+    const sync = opts?.sync !== false && !this.provisional;
     const syncFn = this.queueSync;
     if (!sync) this.queueSync = null;
     if (this.remote) this.remote.pause();
@@ -1797,6 +1984,8 @@ class PlayerController {
       this.abortCrossfade();
       this.cancelPendingSeek();
       this.manualQueuedPaths.clear();
+      this.provisional = false;
+      this.keptUnsent = false;
       this.expectPause("user");
       this.playRetry = false;
       this.deck0.pause();
@@ -1862,7 +2051,7 @@ class PlayerController {
   setHold(reason: string | null) {
     if (!this.guards.setHold(reason)) return;
     const a = this.activeAudio();
-    a.loop = this.guards.held ? false : this.repeat === "one";
+    a.loop = this.loopsCurrent();
     if (this.guards.held) {
       // A fade already under way finishes on the next track: undo it.
       if (this.crossfadeBusy) this.abortCrossfade();
@@ -2449,7 +2638,7 @@ class PlayerController {
     const other = this.inactiveDeck();
     let match: HTMLAudioElement | null = null;
     for (const el of [active, other]) {
-      if (el.getAttribute("src") !== src) continue;
+      if (el.getAttribute("src") !== src && !this.holds(el, relPath)) continue;
       if (!match || (match.paused && !el.paused)) match = el;
     }
     return match;
@@ -2504,6 +2693,12 @@ class PlayerController {
   private resetHalfListen(track: Track | null) {
     this.halfListenPath = track?.rel_path ?? null;
     this.halfListenCounted = false;
+  }
+
+  /** Found again past its half: it was counted when it got there, never twice. */
+  private resumeHalfListen(track: Track, time: number, length: number) {
+    this.halfListenPath = track.rel_path;
+    this.halfListenCounted = length > 0 && time >= length * 0.5;
   }
 
   /** Legacy PlayerContext: increment at ≥50% duration; re-arm if seeked <10%. */
@@ -2822,10 +3017,12 @@ class PlayerController {
     let focusIdx = fullQueue.findIndex((t) => t.rel_path === currentPath);
     if (focusIdx < 0) focusIdx = Math.min(this.index, fullQueue.length - 1);
     this.manualQueuedPaths.clear();
-    this.privateQueue = [...fullQueue];
+    const incoming = this.fadingIn();
     this.queue = [...fullQueue];
     this.queueDirty = true;
     this.index = focusIdx;
+    this.refitFadingIn(incoming, true);
+    this.privateQueue = [...this.queue];
     this.emit();
   }
 
@@ -2848,6 +3045,8 @@ class PlayerController {
     });
     for (const t of add) this.manualQueuedPaths.add(t.rel_path);
     this.queue = insertTracksInQueue(this.queue, add, at);
+    // After the first track, that the last one is fading into (repeat all).
+    if (at <= this.index) this.index += add.length;
     this.queueDirty = true;
     const curPath = this.current?.rel_path;
     const privFocus = curPath
@@ -2884,8 +3083,10 @@ class PlayerController {
       this.abortCrossfade();
       this.index = Math.min(index, this.queue.length - 1);
       void this.loadCurrent(this.playing);
-    } else if (index < this.index) {
-      this.index -= 1;
+    } else {
+      if (index < this.index) this.index -= 1;
+      if (this.crossfadeNextIdx === index) this.dropFadingIn();
+      else if (this.crossfadeNextIdx != null && index < this.crossfadeNextIdx) this.crossfadeNextIdx -= 1;
     }
     this.emit();
   }
@@ -2926,6 +3127,68 @@ class PlayerController {
     return true;
   }
 
+  /**
+   * Files renamed or moved on the hub: their tracks go on under the new paths.
+   * What sounds is not touched, and the queue is not a new one (same date, no
+   * hub sync: the hub moves the copy it keeps by itself).
+   */
+  moveTracks(moves: TrackMoves) {
+    this.lastMoves = moves;
+    if (![...this.queue, ...this.privateQueue].some((t) => moves.has(t.rel_path))) return;
+    const to = (path: string) => moves.get(path) ?? path;
+    const moveAll = (list: Track[]) =>
+      list.map((t) => (moves.has(t.rel_path) ? { ...t, rel_path: to(t.rel_path) } : t));
+    const saved = this.queueListSig() === this.lastQueueListSig;
+    const cur = this.current;
+    const loading = !!cur && moves.has(cur.rel_path) && !this.remote && !this.holdsCurrent(this.activeAudio());
+
+    for (const el of [this.deck0, this.deck1]) {
+      const path = this.deckPaths.get(el);
+      if (!path || !moves.has(path)) continue;
+      this.deckPaths.set(el, to(path));
+      // Warmed up from an address that is gone: not good for a whole track.
+      if (el !== this.activeAudio() && !this.crossfadeBusy && el.getAttribute("src")) {
+        el.removeAttribute("src");
+        void el.load();
+      }
+    }
+
+    this.queue = moveAll(this.queue);
+    this.privateQueue = moveAll(this.privateQueue);
+    this.manualQueuedPaths = new Set([...this.manualQueuedPaths].map(to));
+    if (this.prefetchedRelPath) this.prefetchedRelPath = to(this.prefetchedRelPath);
+    if (this.halfListenPath) this.halfListenPath = to(this.halfListenPath);
+    for (const at of [this.restorePosition, this.startAtNext, this.outage, this.networkReloads]) {
+      if (at) at.relPath = to(at.relPath);
+    }
+    const refused = this.crossfadeRefused;
+    if (refused) this.crossfadeRefused = { from: to(refused.from), to: to(refused.to) };
+
+    if (saved) {
+      this.lastQueueListSig = this.queueListSig();
+      this.lastPersistFirst = this.queue[0]?.rel_path ?? "";
+      this.lastPersistCurrent = this.current?.rel_path ?? "";
+    }
+    if (!this.persistSuspended) {
+      savePersistedSessionQueue(this.boundAccount, this.queue, this.index, this.queueUpdatedAt);
+      const pos = loadPersistedPosition(this.boundAccount);
+      if (pos && moves.has(pos.relPath)) {
+        savePersistedPosition(this.boundAccount, { ...pos, relPath: to(pos.relPath) });
+      }
+    }
+    this.syncNativeQueue();
+    if (this.current !== cur) this.updateMediaSession(this.current);
+    this.emit();
+    if (loading) {
+      // Asked for a moment ago and still loading from the old address.
+      const at = this.resumePoint();
+      this.startAtNext = at > 0 ? { relPath: this.current!.rel_path, time: at } : null;
+      const counted = this.halfListenCounted;
+      void this.loadCurrent(this.wantsPlay());
+      this.halfListenCounted = counted;
+    }
+  }
+
   /** For files gone from disk: the same path can sit in the queue more than once. */
   removeFromQueueByRelPath(relPath: string) {
     for (;;) {
@@ -2942,14 +3205,17 @@ class PlayerController {
     const [item] = next.splice(from, 1);
     const clamped = Math.max(0, Math.min(to, next.length));
     next.splice(clamped, 0, item);
-    let idx = this.index;
-    if (idx === from) idx = clamped;
-    else if (from < idx && clamped >= idx) idx -= 1;
-    else if (from > idx && clamped <= idx) idx += 1;
+    const moved = (idx: number) => {
+      if (idx === from) return clamped;
+      if (from < idx && clamped >= idx) return idx - 1;
+      if (from > idx && clamped <= idx) return idx + 1;
+      return idx;
+    };
     this.queue = next;
     this.queueDirty = true;
     this.privateQueue = next.slice();
-    this.index = idx;
+    this.index = moved(this.index);
+    if (this.crossfadeNextIdx != null) this.crossfadeNextIdx = moved(this.crossfadeNextIdx);
     this.emit();
   }
 
@@ -2993,6 +3259,7 @@ class PlayerController {
 
   async toggle() {
     if (!this.current) return;
+    this.keepSession();
     if (this.remote) {
       if (this.playing) this.remote.pause();
       else this.remote.play();
@@ -3031,7 +3298,18 @@ class PlayerController {
     if (this.autoplayPending()) return;
     if (a.error != null && a.getAttribute("src")) {
       // The element broke earlier (hub hiccup): play() would just fail again.
-      await this.reloadCurrentAt(this.currentTime, true);
+      await this.reloadCurrentAt(this.resumePoint(), true);
+      return;
+    }
+    if (a.getAttribute("src") && !this.holdsCurrent(a)) {
+      // The deck still has the previous track: this one is loading, paused, or
+      // would not load.
+      await this.reloadCurrentAt(this.resumePoint(), true);
+      return;
+    }
+    if (isLiveTrack(this.current) && (a.ended || Date.now() - this.stoppedAt > LIVE_PAUSE_MAX_MS)) {
+      // Its buffer is minutes old and the hub has let go of it: back to what is on air.
+      await this.reloadCurrentAt(0, true);
       return;
     }
     this.ensureFadeControl();
@@ -3040,7 +3318,7 @@ class PlayerController {
       const resume = this.resumeGraphForPlay();
       if (resume) await resume;
       // Restored session with no source yet (e.g. the deck was reset).
-      if (!a.src && this.current) a.src = mediaUrl(this.current.rel_path);
+      if (!a.src && this.current) this.setSrc(a, this.current.rel_path);
       await a.play();
     } catch (e) {
       this.playing = false;
@@ -3113,20 +3391,23 @@ class PlayerController {
       this.finalizeCrossfade();
       return;
     }
+    const last = this.index >= this.queue.length - 1;
+    // Nowhere to go: the last track, maybe still loading, is left alone.
+    if (last && this.repeat !== "all") return;
     this.cancelPendingLoad();
     this.abortCrossfade();
-    if (this.index < this.queue.length - 1) this.index += 1;
-    else if (this.repeat === "all") this.index = 0;
-    else return;
+    this.index = last ? 0 : this.index + 1;
     await this.loadCurrent(true);
   }
 
   async prev() {
     if (!this.queue.length) return;
     const wasFading = this.crossfadeBusy;
+    const a = this.activeAudio();
+    // Still loading: it has not started, whatever the previous track plays.
+    const position = this.remote ? this.currentTime : this.holdsCurrent(a) ? a.currentTime : 0;
     this.cancelPendingLoad();
     this.abortCrossfade();
-    const position = this.remote ? this.currentTime : this.activeAudio().currentTime;
     if (!wasFading && position > 3) {
       this.seek(0);
       return;
@@ -3147,6 +3428,7 @@ class PlayerController {
     if (!this.guards.allowSeek(opts)) return;
     // A live stream has no timeline.
     if (isLiveTrack(this.current)) return;
+    this.keepSession();
     const target = Math.max(0, seconds);
     this.currentTime = target;
     if (this.remote) {
@@ -3172,6 +3454,13 @@ class PlayerController {
     const target = this.pendingSeek;
     this.pendingSeek = null;
     if (target == null) return;
+    this.currentTime = target;
+    const cur = this.current;
+    if (cur && !this.holdsCurrent(this.activeAudio())) {
+      // Still loading, with the previous track sounding: it starts from here.
+      this.restorePosition = { relPath: cur.rel_path, time: target };
+      return;
+    }
     // A user seek beats a queued restore of the previous session's position.
     this.restorePosition = null;
     try {
@@ -3179,7 +3468,6 @@ class PlayerController {
     } catch {
       /* not seekable yet */
     }
-    this.currentTime = target;
     this.syncMediaPosition(true);
     this.persistPosition();
   }
@@ -3194,6 +3482,7 @@ class PlayerController {
   toggleShuffle() {
     this.shuffle = !this.shuffle;
     const currentId = this.current?.id;
+    const incoming = this.fadingIn();
     if (this.shuffle) {
       const cur = this.current;
       const rest = this.filterShufflePool(
@@ -3210,6 +3499,7 @@ class PlayerController {
         this.index = i >= 0 ? i : 0;
       }
     }
+    this.refitFadingIn(incoming, this.shuffle);
     this.emit();
   }
 
@@ -3220,7 +3510,7 @@ class PlayerController {
   cycleRepeat() {
     this.repeat = this.repeat === "off" ? "all" : this.repeat === "all" ? "one" : "off";
     this.syncNativeQueue();
-    this.activeAudio().loop = this.repeat === "one" && !this.guards.held;
+    this.activeAudio().loop = this.loopsCurrent();
     this.emit();
   }
 
@@ -3313,13 +3603,41 @@ class PlayerController {
     return track && track.duration_ms > 0 ? track.duration_ms / 1000 : 0;
   }
 
+  /**
+   * The track each deck was loaded with. The address does not tell it: that of
+   * a track changes while it sounds (its file moved, a new access key, the hub
+   * reached another way), and what sounds is still that track.
+   */
+  private deckPaths = new WeakMap<HTMLAudioElement, string>();
+  private lastMoves: TrackMoves = new Map();
+
+  private setSrc(audio: HTMLAudioElement, relPath: string) {
+    this.deckPaths.set(audio, relPath);
+    audio.src = mediaUrl(relPath);
+  }
+
+  /** `audio` is loaded with this track, maybe from an address it no longer has. */
+  private holds(audio: HTMLAudioElement, relPath: string): boolean {
+    return !!audio.getAttribute("src") && this.deckPaths.get(audio) === relPath;
+  }
+
+  /** `audio` is loaded with the current track (not the previous one, not empty). */
+  private holdsCurrent(audio: HTMLAudioElement): boolean {
+    const cur = this.current;
+    return !!cur && !this.isOutgoing(audio) && this.holds(audio, cur.rel_path);
+  }
+
+  private isOutgoing(audio: HTMLAudioElement): boolean {
+    return this.outgoing?.deck === audio && this.outgoing.gen === this.loadGen;
+  }
+
   /** The queued track `audio` is loaded with, if any. */
   private trackOnDeck(audio: HTMLAudioElement): Track | null {
     const src = audio.getAttribute("src");
     if (!src) return null;
     const cur = this.current;
-    if (cur && mediaUrl(cur.rel_path) === src) return cur;
-    return this.queue.find((t) => mediaUrl(t.rel_path) === src) ?? null;
+    if (cur && this.holdsCurrent(audio)) return cur;
+    return this.queue.find((t) => this.holds(audio, t.rel_path)) ?? null;
   }
 
   /**
@@ -3375,7 +3693,7 @@ class PlayerController {
     if (this.deckReadyWith(inEl, path)) return;
     if (this.prefetchedRelPath !== path || inEl.getAttribute("src") !== mediaUrl(path)) {
       this.prefetchedRelPath = path;
-      inEl.src = mediaUrl(path);
+      this.setSrc(inEl, path);
       inEl.load();
     }
   }
@@ -3401,6 +3719,41 @@ class PlayerController {
     inactive.removeAttribute("src");
     void inactive.load();
     this.maybeDropGraph();
+  }
+
+  /** The next track, already sounding while the current one fades out. */
+  private fadingIn(): Track | null {
+    return this.crossfadeNextIdx == null ? null : (this.queue[this.crossfadeNextIdx] ?? null);
+  }
+
+  /**
+   * The queue was rebuilt during a fade: point it at `incoming` again, or the
+   * swap would show another track than the one heard. In a new order
+   * (`asNext`) it goes right after the current track, so none is skipped.
+   */
+  private refitFadingIn(incoming: Track | null, asNext: boolean) {
+    if (!incoming) return;
+    const same = (t: Track) => t.rel_path === incoming.rel_path;
+    // The same track can be queued twice: the nearest one ahead comes first.
+    let at = this.queue.findIndex((t, i) => i > this.index && same(t));
+    if (at < 0) at = this.queue.findIndex((t, i) => i !== this.index && same(t));
+    if (at < 0 || asNext) {
+      if (at >= 0) {
+        this.queue.splice(at, 1);
+        if (at < this.index) this.index -= 1;
+      }
+      at = this.index + 1;
+      this.queue.splice(at, 0, incoming);
+    }
+    this.crossfadeNextIdx = at;
+  }
+
+  /** The track fading in was taken off the queue: the current one plays on. */
+  private dropFadingIn() {
+    const over = this.activeAudio().ended;
+    this.abortCrossfade();
+    // Nothing would announce its end a second time.
+    if (over && this.playing) void this.onEnded();
   }
 
   /** The upcoming transition already refused a crossfade (see crossfadeRefused). */
@@ -3452,6 +3805,8 @@ class PlayerController {
     this.snapSolo(inIx);
     if (nextTr) {
       this.index = nextIdx;
+      // Repeat may have been set while it was coming in.
+      inEl.loop = this.loopsCurrent();
       this.duration = this.deckDuration(inEl, nextTr);
       this.currentTime = inEl.currentTime;
       this.playing = !inEl.paused;
@@ -3546,9 +3901,8 @@ class PlayerController {
     // Reuse warm inactive deck when possible; otherwise bind now.
     // Never await canplay here — that ate the fade window and broke seamless.
     const path = nextTr.rel_path;
-    const url = mediaUrl(path);
-    if (this.prefetchedRelPath !== path || inEl.getAttribute("src") !== url) {
-      inEl.src = url;
+    if (this.prefetchedRelPath !== path || inEl.getAttribute("src") !== mediaUrl(path)) {
+      this.setSrc(inEl, path);
       inEl.load();
       this.prefetchedRelPath = path;
     }
@@ -3619,6 +3973,7 @@ class PlayerController {
     // Holds deck references across awaits: no deck may be swapped meanwhile.
     this.deckOpsInFlight += 1;
     if (autoplay) {
+      this.keepSession();
       // Means to play from now on: with the screen locked right after a tap the
       // Android shell must not let the WebView sleep before the first sound.
       this.autoplayPauseGen = this.pauseGen;
@@ -3672,11 +4027,13 @@ class PlayerController {
     const inIx: DeckIx = outIx === 0 ? 1 : 0;
     const outEl = outIx === 0 ? this.deck0 : this.deck1;
     const inEl = inIx === 0 ? this.deck0 : this.deck1;
-    const url = mediaUrl(track.rel_path);
     const path = track.rel_path;
 
+    this.outgoing = { deck: outEl, gen };
     this.heldEndedFlag = false;
     this.playRetry = false;
+    this.stoppedAt = Date.now();
+    this.networkReloads = { relPath: "", count: 0, at: 0 };
     if (!autoplay) {
       // Prepared paused: nothing of the previous track may keep sounding
       // while the new one buffers.
@@ -3693,11 +4050,15 @@ class PlayerController {
     const alreadyBuffered = this.deckReadyWith(inEl, path);
     if (!alreadyBuffered) {
       this.prefetchedRelPath = path;
-      inEl.src = url;
+      this.setSrc(inEl, path);
       inEl.load();
     }
 
-    this.currentTime = 0;
+    // Kept until the deck really is there: whatever loads the track in the end
+    // (a reconnect, the last resort below) resumes an episode where it was left.
+    const startAt = this.takeStartAt(path);
+    this.restorePosition = startAt > 0 ? { relPath: path, time: startAt } : null;
+    this.currentTime = startAt;
     this.duration =
       track.duration_ms > 0 ? track.duration_ms / 1000 : this.duration;
     this.emit();
@@ -3709,18 +4070,34 @@ class PlayerController {
 
     if (!alreadyBuffered) {
       // Known duration: the seek bar is already right, metadata is enough.
-      const ready = await this.waitForAudioReady(inEl, 8000, this.knownDuration(track) > 0);
+      const metadataEnough = this.knownDuration(track) > 0;
+      let ready = await this.waitForAudioReady(inEl, LOAD_TIMEOUT_MS, metadataEnough);
       if (gen !== this.loadGen) return;
+      if (!ready && inEl.error == null && isExternalTrack(track)) {
+        // Go on waiting, but not with the previous track still playing.
+        outEl.removeAttribute("src");
+        void outEl.load();
+        ready = await this.waitForAudioReady(
+          inEl,
+          EXTERNAL_LOAD_TIMEOUT_MS - LOAD_TIMEOUT_MS,
+          metadataEnough,
+        );
+        if (gen !== this.loadGen) return;
+      }
       if (!ready && inEl.error != null) {
         // The file would not load (missing, unreadable, hub gone).
         this.prefetchedRelPath = null;
-        await this.onTrackFailed(track, autoplay, 0, inEl.error.code);
+        await this.onTrackFailed(track, autoplay, this.resumePoint(), inEl.error.code);
         return;
       }
       if (!ready) {
         // Last resort: load on the active deck (may gap) so playback isn't stuck.
-        outEl.loop = this.repeat === "one";
-        outEl.src = url;
+        this.prefetchedRelPath = null;
+        inEl.removeAttribute("src");
+        void inEl.load();
+        this.outgoing = null;
+        outEl.loop = this.loopsCurrent();
+        this.setSrc(outEl, path);
         if (autoplayNow()) {
           try {
             const resume = this.resumeGraphForPlay();
@@ -3741,13 +4118,14 @@ class PlayerController {
 
     if (gen !== this.loadGen) return;
 
-    inEl.loop = this.repeat === "one" && !this.guards.held && !isLiveTrack(track);
-    // Resume point of an episode, else the top. Only seek a deck that is
-    // elsewhere: a needless seek restarts the request.
-    const startAt = this.takeStartAt(path);
-    if (inEl.currentTime !== startAt) {
+    inEl.loop = this.loopsCurrent();
+    // Resume point of an episode (or a seek meanwhile), else the top. Only seek
+    // a deck that is elsewhere: a needless seek restarts the request.
+    const from = this.restorePosition?.time ?? 0;
+    this.restorePosition = null;
+    if (inEl.currentTime !== from) {
       try {
-        inEl.currentTime = startAt;
+        inEl.currentTime = from;
       } catch {
         /* ignore */
       }
@@ -3759,6 +4137,7 @@ class PlayerController {
 
     this.snapSolo(inIx);
     this.active = inIx;
+    this.outgoing = null;
 
     const length = this.deckDuration(inEl, track);
     if (length > 0) this.duration = length;
@@ -3852,8 +4231,22 @@ class PlayerController {
       this.finishHeldTrack();
       return;
     }
-    if (this.repeat === "one") return;
-    if (this.index < this.queue.length - 1 || this.repeat === "all") {
+    const live = isLiveTrack(this.current);
+    if (live && this.current && this.allowNetworkReload(this.current.rel_path)) {
+      // Not the end of a track: the station or the hub closed the connection.
+      void (this.remote ? this.loadCurrent(true) : this.reconnectLive());
+      return;
+    }
+    if (this.repeat === "one" && !live) {
+      // The deck loops by itself, unless its end came before it was told to.
+      const a = this.activeAudio();
+      if (!this.remote && a.ended && this.playing) {
+        a.loop = this.loopsCurrent();
+        void a.play().catch((e: unknown) => this.onAutoplayFailed(e));
+      }
+      return;
+    }
+    if (this.index < this.queue.length - 1 || (this.repeat === "all" && !(live && this.queue.length === 1))) {
       await this.next();
     } else {
       this.pauseReason = "ended";

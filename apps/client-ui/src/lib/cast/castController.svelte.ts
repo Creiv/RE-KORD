@@ -10,6 +10,10 @@
  * (`player.notifyRemoteEnded`). Disconnecting removes the output and the player
  * resumes locally at the receiver's last position.
  *
+ * A session can also be joined by itself: the app was closed or the page
+ * reloaded while casting, and the SDK finds the session again. The receiver is
+ * then followed where it is, never reloaded.
+ *
  * ## Plugging another backend (e.g. native Android Cast)
  *
  *     import { registerCastBackend } from "./lib/cast/castController.svelte";
@@ -31,7 +35,12 @@ import { player } from "../player";
 import { toasts } from "../toasts.svelte";
 import { createAndroidCastBackend } from "./androidCast";
 import { CastLoadGate } from "./castLoadGate";
-import { buildCastLoadPlan, resolveCastMediaBaseUrl, withCastAccessKey } from "./castMedia";
+import {
+  buildCastLoadPlan,
+  relPathOfCastUrl,
+  resolveCastMediaBaseUrl,
+  withCastAccessKey,
+} from "./castMedia";
 import { GoogleCastWebBackend } from "./googleCast";
 import { INITIAL_CAST_STATUS, type CastBackend, type CastStatus } from "./types";
 
@@ -54,6 +63,15 @@ function hubTranscodeFlag(raw: unknown): boolean {
     return o.available === true || o.ok === true || o.enabled === true;
   }
   return false;
+}
+
+/** A receiver status as the player takes it. */
+function remoteState(s: CastStatus) {
+  return {
+    playing: s.player === "playing" || s.player === "buffering" || s.player === "loading",
+    currentTime: s.currentTime,
+    duration: s.duration,
+  };
 }
 
 class CastController {
@@ -131,6 +149,7 @@ class CastController {
       this.wasConnected = false;
       this.onDisconnected();
     } else if (connected) {
+      this.adopt(s);
       this.mirrorToPlayer(s);
       this.maybeAdvanceOnFinish(s);
     }
@@ -177,15 +196,41 @@ class CastController {
   private onConnected() {
     this.loadedRelPath = null;
     this.loadGate.reset();
-    // Hands over the current track at the current position (see player.setRemoteOutput).
-    player.setRemoteOutput({
-      loadTrack: (track, startTime, autoplay) => void this.loadTrack(track, startTime, autoplay),
-      play: () => void this.play(),
-      pause: () => void this.backend?.pause(),
-      seek: (seconds) => void this.backend?.seek(seconds),
-    });
+    const playingHere = player.playing;
+    // Hands over the current track at the current position (see
+    // player.setRemoteOutput) when asked for with the button or already playing.
+    // A session found again by itself is only followed, now or as soon as the
+    // receiver says what it plays.
+    player.setRemoteOutput(
+      {
+        loadTrack: (track, startTime, autoplay) => void this.loadTrack(track, startTime, autoplay),
+        play: () => void this.play(),
+        pause: () => {
+          if (this.loadedRelPath) void this.backend?.pause();
+        },
+        seek: (seconds) => {
+          if (this.loadedRelPath) void this.backend?.seek(seconds);
+        },
+      },
+      { handOver: playingHere || (this.busy && !this.playsOurQueue(this.status)) },
+    );
+    this.adopt(this.status);
     const name = this.status.deviceName;
     toasts.info(name ? t("cast.connectedTo", { name }) : t("cast.connected"));
+  }
+
+  /** The receiver holds a track of the queue: which one. */
+  private playsOurQueue(s: CastStatus): string | null {
+    if (s.player === "idle") return null;
+    const relPath = relPathOfCastUrl(s.mediaUrl);
+    return relPath && player.queue.some((t) => t.rel_path === relPath) ? relPath : null;
+  }
+
+  /** Nothing sent to the receiver yet and it plays our queue: follow it. */
+  private adopt(s: CastStatus) {
+    if (this.loadedRelPath) return;
+    const relPath = this.playsOurQueue(s);
+    if (relPath && player.adoptRemoteTrack(relPath, remoteState(s))) this.loadedRelPath = relPath;
   }
 
   private onDisconnected() {
@@ -201,11 +246,7 @@ class CastController {
     if (!this.loadedRelPath || (s.player === "idle" && s.idleReason == null)) return;
     // Still the previous media (old position / duration, or its "finished").
     if (!this.loadGate.settled) return;
-    player.reportRemoteState({
-      playing: s.player === "playing" || s.player === "buffering" || s.player === "loading",
-      currentTime: s.currentTime,
-      duration: s.duration,
-    });
+    player.reportRemoteState(remoteState(s));
   }
 
   private async hubMediaInfo(): Promise<{ base: string | null; transcode: boolean }> {
@@ -264,14 +305,15 @@ class CastController {
     player.notifyRemoteEnded();
   }
 
-  /** Play on the receiver; reload the current track if nothing is loaded (e.g. after it finished). */
+  /** Play on the receiver; load the current track if ours is not there (e.g. after it finished). */
   private async play(): Promise<void> {
     const backend = this.backend;
     if (!backend) return;
     const s = this.status;
-    if (s.player === "idle") {
+    if (s.player === "idle" || !this.loadedRelPath) {
       const cur = player.current;
-      if (cur) await this.loadTrack(cur, s.idleReason === "finished" ? 0 : player.currentTime, true);
+      const over = this.loadedRelPath && s.idleReason === "finished";
+      if (cur) await this.loadTrack(cur, over ? 0 : player.currentTime, true);
       return;
     }
     await backend.play();

@@ -419,3 +419,106 @@ test("positionOf only answers for the item really playing", async () => {
   hung.clear();
   await reset();
 });
+
+// ---- Episodes that take long to start -------------------------------------------
+const EP_PATH = "/podcasts/play/3/ep311";
+const episodeDecks = () => FakeAudio.all.filter((a) => a.path().includes(EP_PATH));
+/** The feed's first bytes reach the deck that was waiting for them. */
+const answers = async (el) => {
+  hung.clear();
+  const paused = el.paused;
+  el.load();
+  el.paused = paused;
+  await flush();
+};
+const resumePointOf = () => podcasts.state.e[entryId(SOURCE.id, EP.key)]?.p;
+/** Song 1 sounds, the episode was left at 1500 s and its host is slow. */
+globalThis.requestAnimationFrame ??= (fn) => setTimeout(fn, 16);
+globalThis.cancelAnimationFrame ??= (id) => clearTimeout(id);
+async function slowEpisode() {
+  await reset();
+  podcasts.sources = [SOURCE];
+  session.setSyncedSetting(
+    "podcasts",
+    recordProgress(emptyState(), { sourceId: SOURCE.id, key: EP.key, title: EP.title, sourceName: SOURCE.name }, 1500, 3600),
+  );
+  player.playSequence(album, 0);
+  await tick(200);
+  hung.add(EP_PATH);
+  podcasts.play(SOURCE, EP);
+  await tick(200);
+}
+
+test("an episode whose first bytes take 15 s starts where it was left, on one request", async () => {
+  await slowEpisode();
+  assert.equal(player.currentTime, 1500, "the timeline says where it will start");
+  const [el] = episodeDecks();
+  await tick(8000);
+  assert.equal(FakeAudio.all.some((a) => a.path().includes("Doolin-Dalton")), false, "the song is over");
+  // Browsers announce that an emptied deck has no length.
+  for (const a of FakeAudio.all) if (!a.path()) a.fire("durationchange");
+  assert.equal(player.playing, true, "it still means to play");
+  assert.equal(player.duration, 3600);
+  await tick(6000);
+  assert.deepEqual(episodeDecks(), [el], "no second request to a slow host");
+  await answers(el);
+  await tick(500);
+  assert.equal(el.currentTime, 1500);
+  assert.equal(el.paused, false);
+  await advance(el, 1503);
+  player.pause();
+  await tick(1000);
+  assert.equal(resumePointOf(), 1503);
+});
+
+test("an episode that needs the last-resort load keeps its resume point too", async () => {
+  await slowEpisode();
+  await tick(20_500);
+  assert.equal(episodeDecks().length, 1, "the request nobody waits for is gone");
+  const [el] = episodeDecks();
+  // Nothing recorded over the saved point before the seek.
+  await advance(el, 0);
+  dispatchEvent(new Event("pagehide"));
+  await flush();
+  assert.equal(resumePointOf(), 1500);
+  await answers(el);
+  await tick(500);
+  assert.equal(el.currentTime, 1500);
+  assert.equal(player.currentTime, 1500);
+  await player.play();
+  await tick(200);
+  await advance(el, 1510);
+  player.pause();
+  await tick(1000);
+  assert.equal(resumePointOf(), 1510);
+});
+
+test("the song that ends while an episode is still loading does not skip the episode", async () => {
+  await slowEpisode();
+  const song1 = deckWith("Doolin-Dalton");
+  const [el] = episodeDecks();
+  song1.ended = true;
+  song1.paused = true;
+  song1.fire("pause");
+  song1.fire("ended");
+  await tick(500);
+  assert.equal(player.current?.rel_path, episode.rel_path);
+  await answers(el);
+  await tick(500);
+  assert.equal(el.currentTime, 1500);
+  assert.equal(el.paused, false);
+});
+
+test("a seek asked while the episode is still loading is where it starts", async () => {
+  await slowEpisode();
+  const [el] = episodeDecks();
+  const song1 = deckWith("Doolin-Dalton");
+  await advance(song1, 60);
+  player.seek(1800);
+  await tick(200);
+  assert.equal(song1.currentTime, 60, "not a seek of the song still sounding");
+  await answers(el);
+  await tick(500);
+  assert.equal(el.currentTime, 1800);
+  await reset();
+});

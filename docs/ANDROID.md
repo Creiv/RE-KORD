@@ -567,7 +567,11 @@ hidden in the app. The shell carries a native sender instead, ported from the le
 - **Ending**: disconnecting from the button ends the session and stops the receiver. The
   player resumes locally at the last reported position. If the app is killed while
   casting, the receiver finishes the current track. The SDK resumes the saved session on
-  the next launch, and the page then reloads the current track on it.
+  the next launch and the page follows the receiver: if it holds a track of the restored
+  queue (recognised by the path in its media URL), that track becomes the current one, with
+  its position and play state, and nothing is loaded again. If the receiver is idle or plays
+  something else, it is left alone until play is pressed, which loads the current track. The
+  web sender does the same after a page reload.
 
 **Requirements**: Google Play Services on the phone (Cast framework), and the phone, the
 Chromecast or Google Home and the hub on the **same LAN**. The hub address must be the

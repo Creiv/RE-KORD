@@ -66,7 +66,10 @@ The connect screen has two steps.
 2. **"Choose an account"**: tap your profile. A hub with a single account skips this step.
 
 The language switcher at the top of the screen changes the interface language right away.
-To connect to a different hub later, use *Settings › Network › "Change hub"*.
+To connect to a different hub later, use *Settings › Network › "Change hub"*. Queue,
+recent tracks, records and unsent plays of each hub stay apart on this device and are
+there again when you come back to it; the same hub reached another way (home network,
+tunnel) goes on with the same ones, without stopping the music.
 
 ![RE-KORD on a phone](images/screenshots/mobile-dashboard.png)
 
@@ -353,7 +356,9 @@ and find everything else under **"More track actions"**.
 **"Queue"** lists what plays next. Drag rows (or use the up and down arrows) to reorder,
 remove tracks, **"Go to current track"**, **"Clear"**, or type a name and **"Save as
 playlist"**. The queue is saved per account on the hub, so it follows you to other
-devices.
+devices. The app opens with the queue, track and position it had on this device, at once
+and paused, even while the hub does not answer; a newer queue left by another device
+takes its place when the hub answers, unless you started playing in the meantime.
 
 ### Playlists
 
@@ -882,7 +887,9 @@ no router configuration, and HTTPS included.
 
 The address changes every time the tunnel starts. **Anyone who knows it can use your hub**
 (there are no passwords), so stop the tunnel when you do not need it. Over the tunnel the web
-client can be installed as an app, and Cast works in Chrome.
+client can be installed as an app, and Cast works in Chrome. Once installed (or used before in
+that browser) it also opens while the hub is off: it says so and reconnects by itself when the
+hub is back at the same address.
 
 If you already run your own HTTPS reverse proxy, set `REKORD_PUBLIC_URL` and RE-KORD shows
 that address instead (see [DEPLOY.md](DEPLOY.md#reverse-proxy-and-https)).

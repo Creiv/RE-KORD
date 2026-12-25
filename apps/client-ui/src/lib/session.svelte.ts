@@ -23,8 +23,9 @@ import {
   type UserStatePayload,
 } from "./api";
 import { getServerBaseUrl, hubIsOnThisDevice, setServerBaseUrl } from "./config";
-import { connectGate } from "./connect.svelte";
+import { connectGate, probeHub } from "./connect.svelte";
 import { hubModules } from "./hubModules.svelte";
+import { cleanHubId, hubScope, localAccountId, noteHub } from "./hubScope";
 import { isExternalTrack } from "./externalItems";
 import { i18n, t, tp } from "./i18n.svelte";
 import { player, type QueueSnapshot, type QueueSyncChange } from "./player";
@@ -54,6 +55,8 @@ import {
   type CrossfadeSec,
   type UserPrefs,
 } from "./userPrefs";
+import { SyncBaseStore } from "./syncBase";
+import { movedUserFields, movedValue, movesAhead, trackMoves, type TrackMoves } from "./trackMoves";
 import {
   agreedBase,
   changedUserFields,
@@ -111,6 +114,8 @@ const RECOVERY_MIN_GAP_MS = 15_000;
 const PUSH_DEBOUNCE_MS = 350;
 /** Rebase-and-retry rounds after a 409 before backing off. */
 const PUSH_CONFLICT_RETRIES = 2;
+/** Longest wait for the last edits to reach a hub that is being left for another. */
+const HUB_FAREWELL_MS = 3000;
 /** keepalive requests are capped (~64 KB) by browsers. */
 const KEEPALIVE_MAX_BYTES = 60_000;
 /** Hub outage: `/health` probe backoff (first try, ceiling). */
@@ -210,6 +215,9 @@ class ClientSession {
   status = $state("");
   /** Account this session is working with; kept to spot changes from other tabs. */
   activeAccountId = $state<string | null>(null);
+  /** Hub and account the lists, the queue and the preferences in use belong to (`hubScope.ts`). */
+  boundKey = $state<string | null>(null);
+  private boundScope: string | null = null;
   /**
    * Connection-level failure shown as a persistent banner. One-off operation
    * errors go to toasts instead: a banner that never clears itself would keep
@@ -344,6 +352,8 @@ class ClientSession {
   /** The push loop currently running (single flight). */
   private pushTask: Promise<void> | null = null;
   private pushAgain = false;
+  /** Newest account revision the hub announced while a push was out. */
+  private announcedRevision: number | null = null;
   /** Local edits since the last successful push (a hint: the diff decides). */
   private userStateDirty = false;
   /**
@@ -358,8 +368,8 @@ class ClientSession {
   private editSeq = 0;
   private pushFailures = 0;
   private pushRetryTimer: ReturnType<typeof setTimeout> | null = null;
-  /** Fallback when localStorage refuses the sync base (quota / private mode). */
-  private syncBaseMem: { account: string; base: SyncBase } | null = null;
+  /** Last account state agreed with the hub (see `syncBase.ts`). */
+  private syncBase = new SyncBaseStore();
   private suppressUserStatePush = false;
   private prefsListenerBound = false;
   /**
@@ -377,11 +387,13 @@ class ClientSession {
   }
   /** Single-flight refresh; a stronger request waits for it, then runs. */
   private refreshTask: Promise<void> | null = null;
+  /** Address `refreshTask` asks. */
+  private refreshBase = "";
   private refreshQueued: RefreshOptions | null = null;
   private lastRefreshAt = 0;
   private recoveryTimer: ReturnType<typeof setTimeout> | null = null;
-  /** Single-flight full catalog page-through. */
-  private catalogLoad: Promise<void> | null = null;
+  /** Single-flight full catalog page-through, and the account it is for. */
+  private catalogLoad: { account: string; task: Promise<void> } | null = null;
   /** Favourite toggles awaiting the hub, so a double tap cannot race itself. */
   private favoriteBusy = new Set<number>();
 
@@ -509,14 +521,18 @@ class ClientSession {
     queueMicrotask(() => void this.onHubBack());
   }
 
+  private leaveOutage() {
+    if (this.outageTimer != null) clearTimeout(this.outageTimer);
+    this.outageTimer = null;
+    this.outageDelay = OUTAGE_PROBE_MIN_MS;
+    this.hubDown = false;
+    this.hubDownSince = null;
+    this.hubPanelHidden = false;
+  }
+
   private async onHubBack() {
     try {
-      if (this.outageTimer != null) clearTimeout(this.outageTimer);
-      this.outageTimer = null;
-      this.outageDelay = OUTAGE_PROBE_MIN_MS;
-      this.hubDown = false;
-      this.hubDownSince = null;
-      this.hubPanelHidden = false;
+      this.leaveOutage();
       hubEvents.rebind();
       this.status = this.stats?.scanning ? "indexing" : "online";
       this.error = "";
@@ -579,7 +595,10 @@ class ClientSession {
    * of its own, and is then cleared on the hub so it never comes back.
    */
   private restoreListeningSession() {
-    if (player.sessionWasRestored) return;
+    if (player.sessionWasRestored) {
+      if (this.userStateHydrated) player.sendKeptSession();
+      return;
+    }
     const hubQueue = this.hubQueueSnapshot();
     const legacy = this.pendingLegacyQueue;
     const legacyPaths = (legacy?.relPaths ?? []).filter(
@@ -617,6 +636,7 @@ class ClientSession {
       clearSelectedAccountId();
       // No account bound until the hub picks one (pushes check this binding).
       this.activeAccountId = null;
+      this.boundKey = null;
       try {
         await api.ensureAccountSession();
       } catch {
@@ -650,6 +670,7 @@ class ClientSession {
     this.dirtySettingKeys.clear();
     this.settingEditSeq.clear();
     this.pushAgain = false;
+    this.announcedRevision = null;
     this.pushFailures = 0;
     if (this.pushTimer != null) {
       clearTimeout(this.pushTimer);
@@ -709,7 +730,7 @@ class ClientSession {
       return;
     }
     this.syncedSettings = { ...this.syncedSettings, [k]: value };
-    saveSyncedSettingsCache(accountKey(), this.syncedSettings);
+    saveSyncedSettingsCache(this.boundKey ?? accountKey(), this.syncedSettings);
     this.editSeq += 1;
     this.dirtySettingKeys.add(k);
     this.settingEditSeq.set(k, this.editSeq);
@@ -797,6 +818,7 @@ class ClientSession {
       this.clearPendingUserStatePush();
     }
     const account = accountKey();
+    const held = this.movedPaths;
     let remote: UserStatePayload;
     try {
       remote = await api.getUserState();
@@ -813,7 +835,57 @@ class ClientSession {
       rebase: !opts?.skipFlush,
       legacyQueue: true,
     });
+    if (held && held === this.movedPaths) this.settleMovedPrefs(held, syncedFieldsOf(remote));
     if (pending) this.pushUserStateDebounced();
+  }
+
+  /**
+   * Files renamed or moved on the hub (same track, new path): lists on screen,
+   * the queue and what sounds go on under the new paths. Counts, moods and the
+   * like were moved by the hub itself and come with its state: moving them here
+   * too, before that arrives, would count every play twice.
+   */
+  private followMoves(moves: TrackMoves, hubDone: boolean, catalog: Iterable<Track>) {
+    if (!moves.size) return;
+    const follow = (list: Track[]) =>
+      list.some((t) => moves.has(t.rel_path))
+        ? list.map((t) => ({ ...t, rel_path: moves.get(t.rel_path) ?? t.rel_path }))
+        : list;
+    this.favorites = follow(this.favorites);
+    this.tracks = follow(this.tracks);
+    this.playlistTracks = follow(this.playlistTracks);
+    player.moveTracks(moves);
+    // A queue still to be sent goes with the paths of now.
+    for (const key of ["queue", "queueCursor"]) {
+      const next = movedValue(this.syncedSettings[key], moves);
+      if (!this.dirtySettingKeys.has(key) || next === this.syncedSettings[key]) continue;
+      this.setSyncedSetting(key, next);
+    }
+    const left = new Map(moves);
+    for (const [from, to] of this.movedPaths?.moves ?? []) left.set(from, moves.get(to) ?? to);
+    // A path in use again belongs to another file: what is kept there is its own.
+    for (const track of catalog) left.delete(track.rel_path);
+    if (!left.size) return;
+    this.movedPaths = { moves: left, hubDone };
+    void this.pullUserState();
+  }
+
+  /** Moves the account's data may still have to follow; null: none. */
+  private movedPaths: { moves: TrackMoves; hubDone: boolean } | null = null;
+
+  /**
+   * The hub's state is in: what is still on an old path was counted or chosen
+   * here before this device knew of the move, and joins the rest now.
+   */
+  private settleMovedPrefs(held: { moves: TrackMoves; hubDone: boolean }, remote: SyncedUserFields) {
+    const ahead = held.hubDone ? null : movesAhead(remote, held.moves);
+    this.movedPaths = ahead?.size ? { moves: ahead, hubDone: false } : null;
+    const moves = new Map([...held.moves].filter(([from]) => !ahead?.has(from)));
+    const fields = fieldsFromPrefs(loadUserPrefs());
+    const next = movedUserFields(fields, moves);
+    if (next === fields) return;
+    patchUserPrefs(next);
+    player.reloadExclusionsFromPrefs();
   }
 
   /**
@@ -835,11 +907,11 @@ class ClientSession {
       const local = loadUserPrefs();
       const localFields = fieldsFromPrefs(local);
       const remoteFields = syncedFieldsOf(remote);
-      const stored = this.readSyncBase(account);
+      const stored = opts.rebase ? this.syncBase.read(account) : null;
+      // A push whose answer was lost may have landed: see `agreedBase`.
+      const base = stored && agreedBase(stored.fields, stored.inflight, remoteFields);
       let fields: SyncedUserFields;
-      if (opts.rebase && stored) {
-        // A push whose answer was lost may have landed: see `agreedBase`.
-        const base = agreedBase(stored.fields, stored.inflight, remoteFields);
+      if (base) {
         // Nothing new here: the hub's copy is the truth, including removals
         // (a union would resurrect counts another device cleared).
         fields =
@@ -847,11 +919,11 @@ class ClientSession {
             ? rebaseUserState(base, localFields, remoteFields)
             : remoteFields;
       } else {
-        // No agreed base for this account on this device (first pull here,
-        // or a hub restore): the hub's copy is the account's truth. Local
-        // values may come from anywhere (an old build copied the default
-        // account's prefs into new accounts) and must never be unioned in
-        // and pushed back.
+        // No agreed base for this account on this device (first pull here, a
+        // hub restore, a storage too full to keep it): the hub's copy is the
+        // account's truth. Local values may come from anywhere (an old build
+        // copied the default account's prefs into new accounts) and must
+        // never be unioned in and pushed back.
         fields = {
           playCounts: { ...remoteFields.playCounts },
           recentRelPaths: [...remoteFields.recentRelPaths],
@@ -913,7 +985,7 @@ class ClientSession {
       // (re)bound, not on later pulls — a device must not flip the library
       // under someone who is browsing it.
       if (firstPull) this.applyLibraryPrefs(nextSettings);
-      this.writeSyncBase(account, {
+      this.syncBase.write(account, {
         revision: typeof remote.revision === "number" ? remote.revision : null,
         fields: remoteFields,
       });
@@ -938,18 +1010,6 @@ class ClientSession {
     return false;
   }
 
-  private readSyncBase(account: string): SyncBase | null {
-    const stored = loadSyncBase(account);
-    if (stored) return stored;
-    const mem = this.syncBaseMem;
-    return mem && mem.account === account ? mem.base : null;
-  }
-
-  private writeSyncBase(account: string, base: SyncBase) {
-    this.syncBaseMem = { account, base };
-    saveSyncBase(account, base);
-  }
-
   private pendingLegacyQueue: {
     relPaths?: string[];
     currentIndex?: number;
@@ -965,7 +1025,7 @@ class ClientSession {
     const overview = settings.libOverviewSort;
     if (overview === "name" || overview === "plays") this.overviewSortState = overview;
     const albums = settings.artistAlbumSort;
-    if (albums === "date" || albums === "name" || albums === "plays") {
+    if (albums === "date" || albums === "added" || albums === "name" || albums === "plays") {
       this.artistAlbumSortState = albums;
     }
   }
@@ -1007,7 +1067,34 @@ class ClientSession {
       await task;
     } finally {
       if (this.pushTask === task) this.pushTask = null;
+      this.settleAnnouncedRevision();
     }
+  }
+
+  /**
+   * The hub says the account state changed, and to which revision. It says so
+   * before it answers whoever wrote it, so during a push it most likely is that
+   * very push coming back: wait for the answer before calling it news.
+   */
+  private onUserStateEvent(data: Record<string, unknown>) {
+    const account = getSelectedAccountId() || "default";
+    if (data.accountId !== account) return;
+    const revision = typeof data.revision === "number" ? data.revision : null;
+    if (revision != null && this.pushTask) {
+      this.announcedRevision = Math.max(this.announcedRevision ?? 0, revision);
+      return;
+    }
+    if (revision != null && revision === this.syncBase.read(accountKey())?.revision) return;
+    this.pullIfStale(0);
+  }
+
+  /** The push is over: anything newer than its answer came from another device. */
+  private settleAnnouncedRevision() {
+    const announced = this.announcedRevision;
+    if (announced == null || this.pushTask) return;
+    this.announcedRevision = null;
+    const agreed = this.syncBase.read(accountKey())?.revision;
+    if (agreed == null || announced > agreed) this.pullIfStale(0);
   }
 
   private async runPushLoop() {
@@ -1049,13 +1136,12 @@ class ClientSession {
     // Another tab rebound the client and this one has not followed yet: the
     // dirty state here belongs to the old account (`followAccountFromTab`
     // drops it), the stored binding to the new one.
-    const bound = (this.activeAccountId ?? "").trim();
-    if (bound && bound !== account) return;
+    if (this.boundKey && this.boundKey !== account) return;
     for (let round = 0; ; round++) {
       const seq = this.editSeq;
       const prefs = loadUserPrefs();
       const local = fieldsFromPrefs(prefs);
-      const stored = this.readSyncBase(account);
+      const stored = this.syncBase.read(account);
       const fields = changedUserFields(stored?.fields ?? null, local);
       const settingKeys = [...this.dirtySettingKeys];
       if (!fields.length && !settingKeys.length) {
@@ -1080,16 +1166,18 @@ class ClientSession {
       for (const field of fields) {
         (sent as Record<string, unknown>)[field] = local[field];
       }
-      if (stored && fields.length) this.writeSyncBase(account, { ...stored, inflight: sent });
+      if (stored && fields.length) this.syncBase.write(account, { ...stored, inflight: sent });
       try {
         const res = await api.patchUserState(
           body,
           useKeepalive ? { keepalive: true } : undefined,
         );
-        this.writeSyncBase(account, {
+        this.syncBase.write(account, {
           revision: typeof res?.revision === "number" ? res.revision : null,
           fields: sent,
         });
+        // Answered after a switch: what is unsent now is the new account's.
+        if (account !== accountKey()) return;
         for (const [key, keySeq] of settingSeqs) {
           if ((this.settingEditSeq.get(key) ?? 0) === keySeq) {
             this.dirtySettingKeys.delete(key);
@@ -1179,10 +1267,12 @@ class ClientSession {
    *
    * Single flight: never two at once. Calls made while one runs are folded
    * into a single follow-up run (their data must be at least as new as the
-   * call), with the strongest options any of them asked for.
+   * call), with the strongest options any of them asked for. One still asking
+   * an address that was left is not waited for: it ends by itself, unused.
    */
   refreshAll(opts?: RefreshOptions & { skipHealth?: boolean }): Promise<void> {
-    if (this.refreshTask) {
+    const base = getServerBaseUrl();
+    if (this.refreshTask && this.refreshBase === base) {
       this.refreshQueued = {
         rescan: Boolean(this.refreshQueued?.rescan || opts?.rescan),
         notify: Boolean(this.refreshQueued?.notify || opts?.notify),
@@ -1199,10 +1289,15 @@ class ClientSession {
       if (this.refreshTask === task) this.refreshTask = null;
     });
     this.refreshTask = task;
+    this.refreshBase = base;
     return task;
   }
 
   private async runRefresh(opts?: RefreshOptions & { skipHealth?: boolean }) {
+    // The client went to another address meanwhile: what comes back (who the
+    // hub is, that it is off) is not about the one in use.
+    const base = getServerBaseUrl();
+    const left = () => base !== getServerBaseUrl();
     // While the hub is known to be down the top bar keeps saying so.
     if (!this.hubDown) {
       this.status = "…";
@@ -1213,15 +1308,21 @@ class ClientSession {
     const goOffline = (e: unknown) => {
       // With a toast up, the banner would say the same thing twice.
       if (job) job.done(t("toast.syncFailed", { error: describeError(e) }), "error");
-      else this.error = describeError(e);
-      this.markHubUnreachable();
+      else if (!left()) this.error = describeError(e);
+      if (!left()) this.markHubUnreachable();
     };
     let scanned = false;
     let report: ScanReport | null = null;
     try {
       if (!opts?.skipHealth) {
         try {
-          hubModules.apply(await api.health());
+          const health = await api.health();
+          if (left()) {
+            job?.dismiss();
+            return;
+          }
+          this.meetHub(health);
+          hubModules.apply(health);
         } catch (e) {
           // A hub that answers, even with an error, is not "offline".
           if (isOfflineError(e) || !(e instanceof ApiError)) {
@@ -1259,6 +1360,10 @@ class ClientSession {
         ["userState", () => this.pullUserState()],
       ];
       const results = await Promise.allSettled(loaders.map(([, run]) => run()));
+      if (left()) {
+        job?.dismiss();
+        return;
+      }
       const failures = results.flatMap((r) => (r.status === "rejected" ? [r.reason] : []));
       if (failures.length === results.length && failures.some(isOfflineError)) {
         goOffline(failures.find(isOfflineError));
@@ -1270,6 +1375,8 @@ class ClientSession {
         player.reloadExclusionsFromPrefs();
       }
       this.status = this.stats?.scanning ? "indexing" : "online";
+      // Also when the hub was away at the start, for however long.
+      if (this.userStateHydrated && this.catalogLoaded) this.restoreListeningSession();
       if (failures.length) {
         const message = tp("core.refresh.partial", failures.length, {
           error: describeError(failures[0]),
@@ -1302,18 +1409,60 @@ class ClientSession {
       return this.switchTask.then(() => this.switchAccount(id));
     }
     if (id === getSelectedAccountId()) return Promise.resolve();
-    const task = this.runSwitchAccount(id).finally(() => {
+    return this.startSwitch(id);
+  }
+
+  /**
+   * Go to the hub at `base` (another one, or this one under another address)
+   * with `accountId`. Accounts of two hubs never mix, whatever their id: from
+   * one hub to another is a switch like between accounts, and what this device
+   * keeps for the old one is there again when coming back.
+   */
+  connectTo(base: string, accountId: string, hubId: string | null): Promise<void> {
+    if (this.switchTask) {
+      return this.switchTask.then(() => this.connectTo(base, accountId, hubId));
+    }
+    const before = hubScope();
+    const sameHub = noteHub(base, hubId) === before;
+    if (!sameHub) return this.startSwitch(accountId, base);
+    // Same hub: what plays goes on, the next requests take the new address.
+    this.useAddress(base);
+    if (accountId !== getSelectedAccountId()) return this.startSwitch(accountId);
+    // Music that was waiting for the old address: nobody probes that one any more.
+    player.resumeAfterOutage();
+    return this.refreshAll();
+  }
+
+  private useAddress(base: string) {
+    setServerBaseUrl(base);
+    this.serverUrl = getServerBaseUrl();
+    this.leaveOutage();
+    hubEvents.rebind();
+  }
+
+  private startSwitch(accountId: string, base?: string): Promise<void> {
+    const task = this.runSwitchAccount(accountId, base).finally(() => {
       if (this.switchTask === task) this.switchTask = null;
     });
     this.switchTask = task;
     return task;
   }
 
-  private async runSwitchAccount(accountId: string) {
+  private async runSwitchAccount(accountId: string, base?: string) {
     // 1 + 2: the player saves the old queue (its sync lands in this account's
     // synced settings) and stops; then the old account's edits go out.
     player.releaseAccount();
-    await this.releaseAccount();
+    if (base == null) {
+      await this.releaseAccount();
+    } else {
+      // Often left because it does not answer: what cannot be sent stays with
+      // its data here, and goes out when that hub is used again.
+      // Only the sending is raced: a late end must find nothing left to do here.
+      if (!this.hubDown) await Promise.race([this.sendLastEdits(), sleep(HUB_FAREWELL_MS)]);
+      this.hydrated = false;
+      this.clearPendingUserStatePush();
+      this.useAddress(base);
+    }
     // 3
     setSelectedAccountId(accountId);
     this.bindAccountState(accountId);
@@ -1322,13 +1471,18 @@ class ClientSession {
     this.restoreListeningSession();
   }
 
-  /** Persist the outgoing account before the binding changes. */
-  private async releaseAccount() {
+  /** The edits of this account the hub does not have yet. */
+  private async sendLastEdits() {
     // Settings-only edits (synced settings, a failed push waiting for its
     // retry) and a push already on the wire count too.
     if (this.userStateHydrated && (this.hasPendingPush() || this.pushTask != null)) {
       await this.flushUserStatePush();
     }
+  }
+
+  /** Persist the outgoing account before the binding changes. */
+  private async releaseAccount() {
+    await this.sendLastEdits();
     // Next account must pull before any push (empty local key ≠ server defaults).
     this.hydrated = false;
     this.clearPendingUserStatePush();
@@ -1340,8 +1494,16 @@ class ClientSession {
    * settings; then the new account's local prefs and theme are painted.
    */
   private bindAccountState(accountId: string) {
-    player.bindAccount(accountId);
+    if (this.boundScope != null && this.boundScope !== hubScope()) {
+      hubModules.reset();
+      this.stats = null;
+      // Accounts, paths and rights shown there are the other hub's.
+      this.settingsHomeTick += 1;
+    }
+    player.bindAccount(localAccountId(accountId));
     this.pendingLegacyQueue = null;
+    this.movedPaths = null;
+    this.catalogLoad = null;
     this.catalogTracks = [];
     this.catalogRevision = null;
     this.catalogLoaded = false;
@@ -1371,10 +1533,13 @@ class ClientSession {
 
   /** Repaint prefs, theme and library selection for the account now in charge. */
   private applyAccountLocally(accountId: string) {
+    const key = localAccountId(accountId);
     this.activeAccountId = accountId;
+    this.boundKey = key;
+    this.boundScope = hubScope();
     this.suppressUserStatePush = true;
     try {
-      const prefs = loadUserPrefs(accountId);
+      const prefs = loadUserPrefs(key);
       applyTheme(prefs.theme, prefs.customTheme, {
         glassSurfaces: prefs.glassSurfaces,
         glassOpacity: prefs.glassOpacity,
@@ -1384,7 +1549,7 @@ class ClientSession {
       // flush over the server on the subsequent pullUserState.
       player.applyCrossfadeSec(prefs.crossfadeSec);
       player.reloadExclusionsFromPrefs();
-      this.syncedSettings = loadSyncedSettingsCache(accountId);
+      this.syncedSettings = loadSyncedSettingsCache(key);
       this.applyLibraryPrefs(this.syncedSettings);
       this.activePlaylistId = null;
       this.playlistTracks = [];
@@ -1394,7 +1559,7 @@ class ClientSession {
       this.moodPrefsTick += 1;
       i18n.applySaved();
       // Lists keyed on play counts / moods re-derive for this account.
-      notifyUserPrefsReplaced(accountId);
+      notifyUserPrefsReplaced(key);
     } finally {
       this.suppressUserStatePush = false;
     }
@@ -1404,8 +1569,8 @@ class ClientSession {
    * Another tab bound the client to a different account: follow it without
    * writing the key back, otherwise the two tabs would ping-pong.
    */
-  private async followAccountFromTab(accountId: string) {
-    if (!accountId || accountId === this.activeAccountId) return;
+  private async followAccountFromTab(accountId = getSelectedAccountId()) {
+    if (!accountId || accountKey() === this.boundKey) return;
     // The binding already points at the new account, so a push now would mix
     // its prefs with this account's dirty settings and send the lot to it.
     // Unpushed plays stay in the old account's prefs and sync base and are
@@ -1421,12 +1586,27 @@ class ClientSession {
     toasts.info(t("toast.accountFromTab", { account }));
   }
 
+  /** Another tab changed the hub's address: requests of this one go there too. */
+  private followHubFromTab() {
+    this.serverUrl = getServerBaseUrl();
+    if (!this.boundKey) return;
+    this.leaveOutage();
+    hubEvents.rebind();
+    // The same hub reached another way: everything here is still good.
+    if (accountKey() === this.boundKey) {
+      player.resumeAfterOutage();
+      void this.refreshAll();
+    } else {
+      void this.followAccountFromTab();
+    }
+  }
+
   /** Re-read prefs a sibling tab just rewrote for the account we are on. */
-  private followPrefsFromTab(accountId: string) {
-    if (accountId !== (this.activeAccountId || "default")) return;
+  private followPrefsFromTab(key: string) {
+    if (key !== (this.boundKey ?? accountKey())) return;
     this.hydrateThemeFromLocal();
     // Lists keyed on counts / moods / recents re-derive from the new blob.
-    notifyUserPrefsReplaced(accountId);
+    notifyUserPrefsReplaced(key);
     player.reloadExclusionsFromPrefs();
     this.moodPrefsTick += 1;
     this.tick += 1;
@@ -1448,6 +1628,7 @@ class ClientSession {
   bindWindow() {
     const stopTabs = watchOtherTabs({
       onAccount: (id) => void this.followAccountFromTab(id),
+      onHub: () => this.followHubFromTab(),
       onPrefs: (id) => this.followPrefsFromTab(id),
     });
     const stopLibrary = watchLibraryChanges((change) =>
@@ -1502,11 +1683,7 @@ class ClientSession {
     let deltaTimer: ReturnType<typeof setTimeout> | null = null;
     const offEvents = hubEvents.on((kind, data) => {
       if (kind === "userState") {
-        const account = getSelectedAccountId() || "default";
-        if (data.accountId !== account) return;
-        const stored = this.readSyncBase(account);
-        if (stored?.revision != null && data.revision === stored.revision) return;
-        this.pullIfStale(0);
+        this.onUserStateEvent(data);
       } else if (kind === "library") {
         // A scan finished (or the stream lagged): apply the catalog delta once
         // things settle, not for every one of a burst.
@@ -1574,18 +1751,41 @@ class ClientSession {
   }
 
   /**
+   * The queue, title and position this device kept for its account, paused,
+   * without waiting for anything: the media controls and the Android shell have
+   * something to show and to play even with a slow or missing hub. Called as the
+   * page opens, before the hub's address is settled, and again by `bootstrap`.
+   */
+  restoreOnDevice(load = false) {
+    const account = getSelectedAccountId();
+    if (!account || (this.boundKey && this.boundKey !== accountKey())) return;
+    this.bindPlayerAccount(account);
+    player.restoreAtOnce(load);
+  }
+
+  /** What the player holds of another account goes, and stays that account's. */
+  private bindPlayerAccount(account: string | null) {
+    const key = localAccountId(account);
+    if (player.accountId !== key) player.releaseAccount({ sync: false });
+    player.bindAccount(key);
+  }
+
+  /**
    * Boot: wait for the hub (and optional background first-scan) so the UI
    * does not stick on an empty library / missing covers after a cold start.
-   * Session queue restore is always on (queue + currentIndex only).
+   * The listening session is there already (`restoreOnDevice`) and meets the
+   * hub's data as soon as it is in (`runRefresh`).
    */
   async bootstrap(maxWaitMs = 90_000) {
     this.ensurePrefsSync();
+    this.restoreOnDevice(true);
     // OS "like" button → favourites, which only this store can reach.
     player.setFavoriteToggle(() => void this.toggleFavoriteCurrent());
     // The connect gate just asked the hub "health + accounts": reuse that
     // answer instead of asking the same two questions again.
     const probe = connectGate.takeRecentProbe(BOOT_PROBE_REUSE_MS);
     if (probe) {
+      noteHub(getServerBaseUrl(), probe.hubId);
       rememberAvailableAccount(probe);
     } else {
       try {
@@ -1596,9 +1796,13 @@ class ClientSession {
     }
     // Account id may have been bound just now — re-paint from that key before pull.
     this.activeAccountId = getSelectedAccountId();
-    player.bindAccount(this.activeAccountId);
+    this.boundKey = accountKey();
+    this.boundScope = hubScope();
+    this.syncedSettings = loadSyncedSettingsCache(this.boundKey);
+    this.bindPlayerAccount(this.activeAccountId);
+    player.restoreAtOnce(true);
     this.hydrateThemeFromLocal();
-    notifyUserPrefsReplaced(this.activeAccountId);
+    notifyUserPrefsReplaced(this.boundKey);
     const started = Date.now();
     let delay = 400;
     let first = true;
@@ -1621,7 +1825,7 @@ class ClientSession {
       this.tryRestoreListeningSession();
       return;
     }
-    this.tryRestoreListeningSession();
+    if (this.status !== "offline") this.tryRestoreListeningSession();
   }
 
   /**
@@ -1687,10 +1891,11 @@ class ClientSession {
 
   /** Host-level rights for this client; failures leave the UI unlocked. */
   async loadMachineAccess() {
+    const account = accountKey();
     try {
-      this.machineAccess = await api.machineAccess();
+      await this.shared("machineAccess", () => api.machineAccess(), (v) => (this.machineAccess = v));
     } catch {
-      this.machineAccess = null;
+      if (account === accountKey()) this.machineAccess = null;
     }
   }
 
@@ -1741,29 +1946,41 @@ class ClientSession {
    * first page paints while the rest streams in.
    */
   loadCatalogTracks(): Promise<void> {
-    if (this.catalogLoad) return this.catalogLoad;
-    const task = this.pageCatalogTracks().finally(() => {
-      if (this.catalogLoad === task) this.catalogLoad = null;
+    const account = accountKey();
+    if (this.catalogLoad?.account === account) return this.catalogLoad.task;
+    const task = this.pageCatalogTracks(account).finally(() => {
+      if (this.catalogLoad?.task === task) this.catalogLoad = null;
     });
-    this.catalogLoad = task;
+    this.catalogLoad = { account, task };
     return task;
   }
 
-  private async pageCatalogTracks() {
+  /**
+   * Pages are asked for the account bound when each request leaves: once the
+   * binding changes the rest belongs to the new account, whose own load does it.
+   */
+  private async pageCatalogTracks(account: string) {
     const pageSize = 1000;
+    const before = this.catalogTracks;
     const first = await api.tracksPage(pageSize, 0);
+    if (account !== accountKey()) return;
     let items = first.items.slice();
     this.catalogTracks = items;
     this.catalogRevision = null;
     for (let offset = pageSize; offset < first.total; offset += pageSize) {
       const page = await api.tracksPage(pageSize, offset);
+      if (account !== accountKey()) return;
       if (!page.items.length) break;
       items = items.concat(page.items);
       this.catalogTracks = items;
     }
     this.catalogLoaded = true;
+    // Moved while this device was away: the queue it kept has the old paths.
+    this.followMoves(trackMoves([...before, ...player.queue], items, () => true), false, items);
+    player.adoptCatalog(items);
     try {
       const cursor = await api.libraryChanges(null);
+      if (account !== accountKey()) return;
       this.catalogRevision = cursor.revision ?? null;
     } catch {
       /* delta sync is an optimisation only */
@@ -1775,8 +1992,9 @@ class ClientSession {
    * page-through when the hub reports the delta is too large.
    */
   async syncCatalogDelta(): Promise<boolean> {
-    if (this.catalogLoad) {
-      await this.catalogLoad;
+    const account = accountKey();
+    if (this.catalogLoad?.account === account) {
+      await this.catalogLoad.task;
       return true;
     }
     if (!this.catalogTracks.length || !this.catalogRevision) {
@@ -1789,6 +2007,7 @@ class ClientSession {
     } catch {
       return false;
     }
+    if (account !== accountKey()) return false;
     if (changes.full) {
       await this.loadCatalogTracks();
       return true;
@@ -1800,8 +2019,12 @@ class ClientSession {
     const byPath = new Map(
       this.catalogTracks.map((track) => [track.rel_path, track]),
     );
+    const removed = new Set(changes.removed);
+    const known = [...byPath.values(), ...player.queue, ...this.playlistTracks, ...this.favorites];
+    const moves = trackMoves(known, changes.updated, (rel) => removed.has(rel));
     for (const rel of changes.removed) byPath.delete(rel);
     for (const track of changes.updated) byPath.set(track.rel_path, track);
+    this.followMoves(moves, !changes.scanning, byPath.values());
     // Edited tracks (here, in Studio or on another client) also reach the
     // lists on screen and the player queue / bar / OS media controls.
     if (changes.updated.length) {
@@ -1967,6 +2190,19 @@ class ClientSession {
     this.editTrack = null;
   }
 
+  /**
+   * The library page open now, as a check for later: an answer that arrives
+   * after the person moved on belongs to a page no longer shown and must fill
+   * neither the lists of the current one nor a toast.
+   */
+  private libraryPage(): () => boolean {
+    const { libraryLevel, selectedArtist, selectedAlbum } = this;
+    return () =>
+      this.libraryLevel === libraryLevel &&
+      this.selectedArtist?.id === selectedArtist?.id &&
+      this.selectedAlbum?.id === selectedAlbum?.id;
+  }
+
   async openArtist(artist: Artist) {
     this.view = "library";
     this.libraryLevel = "artist";
@@ -1974,12 +2210,15 @@ class ClientSession {
     this.selectedAlbum = null;
     this.tracks = [];
     this.albums = [];
+    const stillHere = this.libraryPage();
     try {
       const albums = await api.artistAlbums(artist.id);
+      if (!stillHere()) return;
       this.albums = albums.length
         ? albums.slice()
         : this.allAlbums.filter((a) => a.artist_id === artist.id);
     } catch (e) {
+      if (!stillHere()) return;
       this.albums = this.allAlbums.filter((a) => a.artist_id === artist.id);
       toasts.fail(e);
     }
@@ -1990,38 +2229,55 @@ class ClientSession {
     this.libraryLevel = "album";
     this.selectedAlbum = album;
     this.tracks = [];
+    const stillHere = this.libraryPage();
     try {
       const tracks = await api.albumTracks(album.id);
+      if (!stillHere()) return;
       this.tracks = Array.isArray(tracks) ? tracks.slice() : [];
       this.tick += 1;
     } catch (e) {
+      if (!stillHere()) return;
       this.tracks = [];
       toasts.fail(e);
     }
   }
 
+  /** `libraryPage`, also false once another section is open. */
+  private navigationPoint(): () => boolean {
+    const { view } = this;
+    const stillHere = this.libraryPage();
+    return () => this.view === view && stillHere();
+  }
+
   async openLibraryForTrack(track: Track) {
+    let stillHere = this.navigationPoint();
     try {
       if (track.artist_id != null) {
         const artist = await api.artist(track.artist_id);
-        await this.openArtist(artist);
+        if (!stillHere()) return;
+        const opened = this.openArtist(artist);
+        stillHere = this.navigationPoint();
+        await opened;
       }
       if (track.album_id != null) {
         const album = await api.album(track.album_id);
+        if (!stillHere()) return;
         await this.openAlbum(album);
       }
     } catch (e) {
-      toasts.fail(e);
+      if (stillHere()) toasts.fail(e);
     }
   }
 
   async openLibraryArtist(track: Track) {
     if (track.artist_id == null) return;
+    const stillHere = this.navigationPoint();
     try {
       const artist = await api.artist(track.artist_id);
+      if (!stillHere()) return;
       await this.openArtist(artist);
     } catch (e) {
-      toasts.fail(e);
+      if (stillHere()) toasts.fail(e);
     }
   }
 
@@ -2031,9 +2287,12 @@ class ClientSession {
       this.selectedAlbum = null;
       this.tracks = [];
       this.libraryLevel = "artist";
+      const stillHere = this.libraryPage();
       try {
-        this.albums = await api.artistAlbums(artist.id);
+        const albums = await api.artistAlbums(artist.id);
+        if (stillHere()) this.albums = albums;
       } catch (e) {
+        if (!stillHere()) return;
         this.albums = this.allAlbums.filter((a) => a.artist_id === artist.id);
         toasts.fail(e);
       }
@@ -2174,9 +2433,35 @@ class ClientSession {
     }
   }
 
-  saveServer() {
-    setServerBaseUrl(this.serverUrl);
-    void this.refreshAll();
+  /** Settings: the address typed there. Asked first which hub answers it. */
+  async saveServer() {
+    const base = this.serverUrl.trim().replace(/\/$/, "");
+    this.status = "…";
+    const probe = await probeHub(base || location.origin);
+    const account = getSelectedAccountId() ?? "default";
+    const there = !probe.ok || probe.accounts.some((a) => a.id === account);
+    await this.connectTo(
+      base,
+      probe.ok && !there ? probe.defaultAccountId : account,
+      probe.ok ? probe.hubId : null,
+    );
+  }
+
+  /**
+   * The hub said who it is. Usually who we thought; if not (another machine at
+   * this address, a known hub under a new one), what is on screen belongs to
+   * someone else and goes, before anything of this hub is loaded.
+   */
+  private meetHub(health: { hubId?: unknown }) {
+    const id = cleanHubId(health.hubId);
+    if (!id) return;
+    noteHub(getServerBaseUrl(), id);
+    if (!this.boundKey || accountKey() === this.boundKey) return;
+    player.releaseAccount({ sync: false });
+    this.hydrated = false;
+    this.clearPendingUserStatePush();
+    this.bindAccountState(getSelectedAccountId() ?? "default");
+    player.restoreAtOnce(true);
   }
 
   setCrossfade(sec: CrossfadeSec) {
@@ -2601,51 +2886,11 @@ function isPermanentRejection(e: unknown): boolean {
   );
 }
 
-/** Last state this client and the hub agreed on, per account (shared by tabs). */
-type SyncBase = {
-  revision: number | null;
-  fields: SyncedUserFields;
-  /** State a push sent whose answer has not come back (see `agreedBase`). */
-  inflight?: SyncedUserFields | null;
-};
-
-const SYNC_BASE_PREFIX = "rekord.next.userStateSync.";
 const SYNCED_SETTINGS_PREFIX = "rekord.next.syncedSettings.";
 
+/** Key of the local data of the account bound now, on the hub in use. */
 function accountKey(): string {
-  return (getSelectedAccountId() || "").trim() || "default";
-}
-
-/**
- * Kept in localStorage, not in memory: tabs share the prefs, so they must
- * share what "already on the hub" means too, or one tab's pushed plays would
- * be counted again by the other on a conflict.
- */
-function loadSyncBase(account: string): SyncBase | null {
-  try {
-    const raw = localStorage.getItem(SYNC_BASE_PREFIX + account);
-    if (!raw) return null;
-    const parsed = JSON.parse(raw) as { revision?: unknown; fields?: unknown; inflight?: unknown };
-    const revision = Number(parsed.revision);
-    return {
-      revision: parsed.revision != null && Number.isFinite(revision) ? revision : null,
-      fields: syncedFieldsOf(parsed.fields as Record<string, unknown>),
-      inflight:
-        parsed.inflight && typeof parsed.inflight === "object"
-          ? syncedFieldsOf(parsed.inflight as Record<string, unknown>)
-          : null,
-    };
-  } catch {
-    return null;
-  }
-}
-
-function saveSyncBase(account: string, base: SyncBase) {
-  try {
-    localStorage.setItem(SYNC_BASE_PREFIX + account, JSON.stringify(base));
-  } catch {
-    /* quota: the in-memory copy still works for this tab */
-  }
+  return localAccountId();
 }
 
 function loadSyncedSettingsCache(account: string): Record<string, unknown> {

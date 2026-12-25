@@ -6,7 +6,7 @@
 
 import type { Track } from "../api";
 import type { CastMediaMetadata } from "./types";
-import { externalArtPath, externalMediaPath, isExternalPath } from "../externalItems";
+import { EXTERNAL_PREFIX, externalArtPath, externalMediaPath, isExternalPath } from "../externalItems";
 
 /** Extensions served by /media with the MIME type a Cast receiver expects. */
 export const CAST_MIME_BY_EXT: Record<string, string> = {
@@ -119,6 +119,29 @@ export function castStreamUrl(relPath: string, baseOrigin: string, opts: CastStr
     };
   }
   return { url: `${base}/media/${enc}`, contentType: castMimeTypeForRelPath(relPath), transcoded: false };
+}
+
+/**
+ * The track a receiver plays, from the URL it was given: what `castStreamUrl`
+ * made. The host does not matter (the same hub may have been cast from its LAN
+ * address or a tunnel), nor do the access key and the transcode format.
+ */
+export function relPathOfCastUrl(url: string | null): string | null {
+  if (!url) return null;
+  let path: string;
+  try {
+    path = new URL(url).pathname;
+  } catch {
+    return null;
+  }
+  const enc = /^\/(?:media|api\/v1\/transcode)\/(.+)$/.exec(path)?.[1];
+  const ext = /^\/api\/v1\/podcasts\/play\/(.+)$/.exec(path)?.[1];
+  if (!enc && !ext) return null;
+  try {
+    return enc ? decodeURIComponent(enc) : `${EXTERNAL_PREFIX}${decodeURIComponent(ext!)}`;
+  } catch {
+    return null;
+  }
 }
 
 export function castCoverUrl(albumId: number | null | undefined, baseOrigin: string): string | null {

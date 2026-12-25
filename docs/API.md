@@ -24,7 +24,7 @@ they are removed in 6.0. The RE-KORD 5 clients use `/api/v1` only.
 | Method | Path | Description |
 |--------|------|-------------|
 | GET | `/api/v1/events` | Server-sent events (hub ≥ 5.3): `event: hello` first, then `jobs` (a job started, progressed, finished, was cancelled or cleared; at most one every 400 ms per client, the last one kept), `library` (`{ indexEpoch }` after a scan; `{ lagged: true }` when the client fell behind), `userState` (`{ accountId, revision }` after a save), `remoteAccess` (`{ status }`), `downloads`. Hints only: re-read the matching endpoint. Keep-alive comment every 25 s; never compressed; needs the access key as `?accessKey=` like media |
-| GET | `/api/v1/health` | Service health → `{ ok, service: "RE-KORD", version, apiVersion: 1, minClientVersion: "5.0.0", transcode, modules, scanning, accessKey }` (see [Versioning](#versioning-and-client-compatibility); minimal body without the [access key](#access-key)) |
+| GET | `/api/v1/health` | Service health → `{ ok, service: "RE-KORD", version, apiVersion: 1, minClientVersion: "5.0.0", hubId, transcode, modules, scanning, accessKey }` (see [Versioning](#versioning-and-client-compatibility); minimal body without the [access key](#access-key)) |
 | GET | `/api/v1/library` | List tracks (`limit`, `offset`) |
 | GET | `/api/v1/library/stats` | Counts for the requesting account's library selection (`track_count`, `album_count`, `artist_count`, `albums_without_cover`, `albums_without_meta`, `tracks_without_meta`, `loose_album_count`, `genre_count`), `catalog_track_count` (whole catalog), `index_epoch` (bumped by every scan / folder rescan), last scan, optional `disk_total_bytes` / `disk_available_bytes` |
 | GET | `/api/v1/library/search?q=` | Full-text track search (FTS over title, artist, album, genre; accent-insensitive; every word is a prefix; file paths and track-number prefixes never match). `limit` default 100, max 500. `scope=all` → `{ tracks, albums, artists }`: albums / artists matching by name (album title, folder, artist) or by genre of the album or its tracks. Without `scope` the bare track list (compat) |
@@ -268,7 +268,7 @@ Local requests are not exempt.
 
 | Request | Status | Body |
 |---|---|---|
-| no key, hub has one | 200 | `{ ok, service: "RE-KORD", apiVersion, minClientVersion, accessKey: "required" }` (no `version`, `modules`, `transcode`, `scanning`) |
+| no key, hub has one | 200 | `{ ok, service: "RE-KORD", apiVersion, minClientVersion, accessKey: "required" }` (no `version`, `hubId`, `modules`, `transcode`, `scanning`) |
 | right key | 200 | full body + `accessKey: "ok"` |
 | hub without a key | 200 | full body + `accessKey: "off"` |
 | wrong key | 401 | `access_key_invalid` — this is how clients validate a key |
@@ -312,6 +312,7 @@ A foreign origin gets `403 cross_origin_forbidden` on mutating methods and no `A
 - `version` — the hub version (workspace version, e.g. `5.4.0`);
 - `apiVersion` — the `/api/v1` contract revision (`api::API_VERSION`, currently `1`); it only grows on a breaking change;
 - `minClientVersion` — the oldest client the hub accepts (`api::MIN_CLIENT_VERSION`);
+- `hubId` (hub ≥ 6.0) — 32 hex characters made up once per catalog database: the same at every address of the hub (LAN, tunnel) and after a restart, different on every hub, not in backups. Account ids (`default` first of all), track ids and revisions repeat from hub to hub: clients key what they keep by this id plus the account;
 - `transcode` — whether `/api/v1/transcode` is usable (ffmpeg found).
 
 Native clients (Tauri desktop / Android) bundle the UI, so they no longer update with the hub. The client (`src/lib/platform/compat.ts`) compares those fields with its own version and shows a banner: blocking warning when it is below `minClientVersion` or `apiVersion` is newer than it knows, a dismissible notice when the hub is ahead (or behind) by a minor/major version. The browser client served by the hub only offers a reload when the page it runs is older than the hub (stale cache / service worker).
