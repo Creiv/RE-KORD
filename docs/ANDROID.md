@@ -842,8 +842,8 @@ WebView resume in `MainActivity.onPause` is the place to look.
 ## Notes
 
 - The release APK of the Client for arm64 is 10 MB (14.4 MB in 5.4), the one of LITE, with the
-  hub inside, about 20: the scanner plugin reaches ML Kit through Play Services instead of
-  bundling the model, and `androidx.media` is a handful of classes. The flip side is
+  hub inside, about 20. The Client's scanner weighs little, because the plugin reaches ML Kit
+  through Play Services instead of bundling the model. The flip side is
   that scanning needs Play Services on the phone; without it the QR button fails and the
   address has to be typed, which the first-launch screen allows anyway. `R8` keeps the
   plugin: `app/tauri/barcodescanner/BarcodeScannerPlugin` and the ML Kit registrars are in
