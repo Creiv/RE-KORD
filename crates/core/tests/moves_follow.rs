@@ -470,19 +470,23 @@ async fn an_album_cut_in_half_and_renumbered() {
 #[tokio::test]
 async fn a_retagged_file_left_behind_by_its_album() {
     let hub = Hub::new("left-behind");
-    for i in 1..=3 {
-        put(&hub.root, &format!("ArtA/One/0{i}.wav"), 1500 * i);
+    for (i, name) in ["01", "02", "03 Duna"].into_iter().enumerate() {
+        put(
+            &hub.root,
+            &format!("ArtA/One/{name}.wav"),
+            1500 * (i as u32 + 1),
+        );
     }
     put(&hub.root, "ArtB/Two/01.wav", 9000);
-    typed(&hub.root, "ArtA/One", &[("03.wav", "Third")]);
+    typed(&hub.root, "ArtA/One", &[("03 Duna.wav", "Third")]);
     scan(&hub).await;
     mv(&hub.root, "ArtA/One/01.wav", "ArtB/New/01.wav");
     mv(&hub.root, "ArtA/One/02.wav", "ArtB/New/02.wav");
-    mv(&hub.root, "ArtA/One/03.wav", "ArtA/One/07.wav");
-    retag(&hub.root, "ArtA/One/07.wav");
+    mv(&hub.root, "ArtA/One/03 Duna.wav", "ArtA/One/07 Duna.wav");
+    retag(&hub.root, "ArtA/One/07 Duna.wav");
     scan(&hub).await;
     let now = [
-        "ArtA/One/07.wav = Third",
+        "ArtA/One/07 Duna.wav = Third",
         "ArtB/New/01.wav = 01",
         "ArtB/New/02.wav = 02",
         "ArtB/Two/01.wav = 01",

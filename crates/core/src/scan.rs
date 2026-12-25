@@ -852,8 +852,8 @@ impl<'a> Moves<'a> {
                 .collect();
             asked.extend(&pushed);
             let olds = db.song_ids(pushed)?;
-            let known = found.iter().map(|(old, f)| (old.as_str(), f.rel));
-            let more = match_songs(db, &olds, &news, known)?;
+            let known: Vec<_> = found.iter().map(|(old, f)| (old.as_str(), f.rel)).collect();
+            let more = match_songs(db, &olds, &news, &known)?;
             let more = more
                 .into_iter()
                 .map(|(o, n)| (olds[o].rel.clone(), unknown[n]));
@@ -962,8 +962,8 @@ impl<'a> Moves<'a> {
                 song.folder = before.to_string();
             }
         }
-        let found = self.found.iter().map(|(old, new)| (old.as_str(), *new));
-        let pairs = match_songs(db, &gone, &new, found)?;
+        let found: Vec<_> = self.found.iter().map(|(old, new)| (&**old, *new)).collect();
+        let pairs = match_songs(db, &gone, &new, &found)?;
         // The rest of them is not in these folders: all or none, as above.
         if pairs.is_empty() || (stats.some_folders && pairs.len() < gone.len()) {
             return Ok(());
@@ -1017,11 +1017,11 @@ impl<'a> Moves<'a> {
 
 /// `(old, new)` indexes of the same songs. `found`: files that are known to have
 /// moved, by path.
-fn match_songs<'s>(
+fn match_songs(
     db: &Db,
-    olds: &'s [SongId],
-    news: &'s [SongId],
-    found: impl Iterator<Item = (&'s str, &'s str)>,
+    olds: &[SongId],
+    news: &[SongId],
+    found: &[(&str, &str)],
 ) -> Result<Vec<(usize, usize)>> {
     let mut pairs = match_same_song(olds, news);
     let mut homes: HashSet<(&str, &str)> = pairs
@@ -1033,14 +1033,27 @@ fn match_songs<'s>(
     }
     for (o, n) in match_same_length(olds, news, &pairs, &homes) {
         if !db.has_another_as_long(&olds[o], &news[n])? {
-            pairs.push((o, n));
+            as_long.push((o, n));
         }
     }
+    // One that left its name to another file of the library was renamed. If there is
+    // no telling, the track may as well be gone, and the file be a new one.
+    loop {
+        let known = pairs.iter().chain(&as_long).map(|&(_, n)| &*news[n].rel);
+        let taken: HashSet<&str> = found.iter().map(|(_, new)| *new).chain(known).collect();
+        let before = as_long.len();
+        as_long.retain(|&(o, n)| taken.contains(&*olds[o].rel) || olds[o].shares_a_sign(&news[n]));
+        if as_long.len() == before {
+            break;
+        }
+    }
+    let mut as_long = Vec::new();
     Ok(pairs)
 }
 
 fn artist_of(rel: &str) -> &str {
     rel.split('/').next().unwrap_or(rel)
+    pairs.extend(as_long);
 }
 
 /// What the catalog knew of files: path, size and date.
@@ -1866,6 +1879,7 @@ impl AudioMeta {
             album_name: at.album_name,
             duration_ms: at.duration_ms,
             track_number: self.track_number,
+            number: self.track_number,
             album_id: at.album_id,
             artist_id: at.artist_id,
             size: at.size,

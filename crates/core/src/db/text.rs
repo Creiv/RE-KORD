@@ -211,7 +211,7 @@ pub fn sanitize_track_title(raw: &str, artist: Option<&str>) -> String {
     s
 }
 
-fn strip_number_prefix(s: &str) -> &str {
+pub(crate) fn strip_number_prefix(s: &str) -> &str {
     static NUM: OnceLock<Regex> = OnceLock::new();
     let r = re(&NUM, r"^\s*\d{1,3}\s*(?:[-–—.]\s*|\s+)");
     match r.find(s) {

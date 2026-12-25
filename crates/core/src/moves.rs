@@ -9,8 +9,9 @@
 //! ([`sidecars`]), whose rows go by file name.
 //!
 //! - same size, date and extension: the same file ([`match_same_file`]);
-//! - same title and length, or no other as long in the album, when the tags
-//!   were rewritten on the way ([`match_same_song`], [`match_same_length`]).
+//! - same title and length, when the tags were rewritten on the way
+//!   ([`match_same_song`]); or no other as long in the album and something else
+//!   that says so ([`match_same_length`], [`SongId::shares_a_sign`]).
 //!
 //! An ambiguous match is no match: the track is then new, as it always was.
 //!
@@ -36,6 +37,8 @@ mod sidecars;
 const MTIME_SLACK_SECS: i64 = 2;
 /// Tag editors leave the audio alone; another rip of the song differs a bit.
 pub(crate) const SONG_SLACK_MS: i64 = 1000;
+/// A shorter name inside a longer one is nobody's.
+const MIN_NAME: usize = 4;
 /// Files alike beyond this many are not worth comparing one by one.
 const MAX_ALIKE: usize = 200;
 
@@ -84,6 +87,7 @@ fn path_affinity(a: &str, b: &str) -> (usize, usize) {
     let same = |x: &mut dyn Iterator<Item = (&str, &str)>| x.take_while(|(p, q)| p == q).count();
     (
         same(&mut a.rsplit('/').zip(b.rsplit('/'))),
+    pub number: Option<i64>,
         same(&mut a.split('/').zip(b.split('/'))),
     )
 }
@@ -195,6 +199,36 @@ pub fn match_same_song(vanished: &[SongId], appeared: &[SongId]) -> Vec<(usize, 
     }
     groups.remove("");
     for (i, s) in appeared.iter().enumerate() {
+
+    /// What it is called, without the number: by its title and by its file.
+    fn names(&self) -> Vec<String> {
+        use crate::db::text::{strip_number_prefix, track_display_title};
+        let stem = self.rel.rsplit('/').next().unwrap_or(&self.rel);
+        let stem = stem.rsplit_once('.').map_or(stem, |(stem, _)| stem);
+        let from_file = track_display_title(None, stem, &self.artist);
+        [&self.title, &from_file]
+            .into_iter()
+            .map(|name| fold(strip_number_prefix(name)))
+            .filter(|name| name.chars().any(char::is_alphabetic))
+            .collect()
+    }
+
+    /// The same number in the album, or a name of one in a name of the other.
+    pub(crate) fn shares_a_sign(&self, other: &Self) -> bool {
+        let theirs = other.names();
+        let meet = |a: &str, b: &str| {
+            let (long, short) = if a.len() < b.len() { (b, a) } else { (a, b) };
+            // Whole words, and enough of them to say something.
+            long == short
+                || (short.chars().count() >= MIN_NAME
+                    && format!(" {long} ").contains(&format!(" {short} ")))
+        };
+        (self.number.is_some() && self.number == other.number)
+            || self
+                .names()
+                .iter()
+                .any(|a| theirs.iter().any(|b| meet(a, b)))
+    }
         if let Some(group) = groups.get_mut(&key(s)) {
             group.1.push(i);
         }
@@ -219,9 +253,10 @@ pub fn match_same_song(vanished: &[SongId], appeared: &[SongId]) -> Vec<(usize, 
 
 /// The same among those that have no pair in `known`, whatever their titles (one
 /// was typed, the other corrected or made of the file name): the only two in the
-/// album with the very same length. That no track besides them has it is for the
-/// caller to see. `homes`: album folders and those that files of theirs went to,
-/// which may be the same albums under other names.
+/// album with the very same length. That no track besides them has it, and that
+/// something else says so, is for the caller to see: a new track can last as long
+/// as one that was deleted. `homes`: album folders and those that files of theirs
+/// went to, which may be the same albums under other names.
 pub fn match_same_length(
     vanished: &[SongId],
     appeared: &[SongId],

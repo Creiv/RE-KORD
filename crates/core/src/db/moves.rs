@@ -638,7 +638,7 @@ impl Db {
 pub(super) fn song_id(conn: &Connection, rel: &str) -> Result<Option<SongId>> {
     let mut stmt = conn.prepare_cached(
         "SELECT t.rel_path, t.title, t.duration_ms, t.artist_name, t.tag_artist,
-                t.mb_recording_id, t.tag_album, a.folder_key
+                t.mb_recording_id, t.tag_album, t.track_number, a.folder_key
          FROM tracks t LEFT JOIN albums a ON a.id = t.album_id
          WHERE t.rel_path = ?1",
     )?;
@@ -651,7 +651,8 @@ pub(super) fn song_id(conn: &Connection, rel: &str) -> Result<Option<SongId>> {
             tag_artist: r.get(4)?,
             mb_recording_id: r.get(5)?,
             tag_album: r.get(6)?,
-            folder: own_key(r.get_ref(7)?.as_str_or_null()?.unwrap_or_default()).to_string(),
+            number: r.get(7)?,
+            folder: own_key(r.get_ref(8)?.as_str_or_null()?.unwrap_or_default()).to_string(),
         })
     });
     Ok(row.optional()?)

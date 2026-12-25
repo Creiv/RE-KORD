@@ -71,8 +71,8 @@ struct World {
     /// As of the last scan.
     known: BTreeMap<u32, Mine>,
     dead: BTreeSet<u32>,
-    /// Written again since then, as by a tag editor. One that went to another
-    /// album too may not be recognised, and is then another recording.
+    /// Written again since then, as by a tag editor. One that has another name too
+    /// may not be recognised, and is then another recording ([`World::surely_known`]).
     retagged: BTreeSet<u32>,
     /// How long a recording lasts, by the number it had first: one that was not
     /// recognised has another number since.
@@ -785,13 +785,37 @@ impl World {
         }
     }
 
+    /// All but those written again that went to another album, or to a free name
+    /// leaving theirs free: they may as well be new, and those of before deleted.
+    fn surely_known(&self) -> BTreeSet<u32> {
+        let mut sure: BTreeSet<u32> = self.known.keys().copied().collect();
+        loop {
+            let held: BTreeSet<&String> = self
+                .disk
+                .iter()
+                .filter(|(_, id)| sure.contains(id))
+                .map(|(rel, _)| rel)
+                .collect();
+            let lost = self.disk.iter().find(|(rel, id)| {
+                let was = self.seen.get(id).filter(|was| was != rel);
+                sure.contains(id)
+                    && self.retagged.contains(id)
+                    && was.is_some_and(|was| album_of(was) != album_of(rel) || !held.contains(was))
+            });
+            let Some((_, &id)) = lost else {
+                return sure;
+            };
+            sure.remove(&id);
+        }
+    }
+
     fn check(&mut self) {
         let living: BTreeSet<u32> = self.disk.values().copied().collect();
         self.dead
             .extend(self.known.keys().filter(|id| !living.contains(id)));
         let told = self.told_by_the_hub();
+        let sure = self.surely_known();
         for (rel, id) in &mut self.disk {
-            let went = |was: &String| album_of(was) != album_of(rel);
             let Some(mine) = self.known.get(id).filter(|_| self.retagged.contains(id)) else {
                 continue;
             };
@@ -802,7 +826,7 @@ impl World {
                 ..mine.clone()
             };
             let is_another = told[rel] != *mine || row == Mine::default();
-            if is_another && self.seen.get(id).is_some_and(went) {
+            if is_another && !sure.contains(id) {
                 self.log.push(format!("{rel} = {id} is now {}", self.next));
                 self.dead.insert(*id);
                 let sound = self.sound.get(id).copied().unwrap_or(*id);
