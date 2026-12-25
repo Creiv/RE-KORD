@@ -309,7 +309,8 @@ class PlectrPersistence {
     if (!countPlectrTracksPlayed(store.bests) && !Object.keys(store.byDifficulty).length) return;
     const moves = this.moves;
     const account = accountKey();
-    const catalog = new Set(session.catalogTracks.map((track) => track.rel_path));
+    const tracks = session.catalogTracks;
+    const catalog = new Set(tracks.map((track) => track.rel_path));
     const hasTrack = (relPath: string) => catalog.has(relPath);
     const before = moves.all.size;
     try {
@@ -329,6 +330,8 @@ class PlectrPersistence {
       await session.pullUserState();
       if (this.moves !== moves || !behind()) return;
       if ((await api.stats()).scanning || this.moves !== moves) return;
+      // Changed again meanwhile: an old name may be in use by now. Called for that too.
+      if (session.catalogTracks !== tracks) return;
     } catch {
       // Hub away: at the next change.
       return;
