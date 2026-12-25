@@ -1,3 +1,4 @@
+import type { LyricsKind } from "./api";
 import { lyricsKind } from "./trackMoods";
 
 export type TrackLyricsDotStatus =
@@ -18,6 +19,8 @@ export type TrackLyricsEphemeralAutoStatus =
 /** Auto LRC status dot — legacy parity `resolveTrackLyricsDotStatus`. */
 export function resolveTrackLyricsDotStatus(opts: {
   lyricsText?: string | null;
+  /** What the track has, while its words are not here. */
+  kind?: LyricsKind;
   fetchBusy?: boolean;
   ephemeralAutoStatus?: TrackLyricsEphemeralAutoStatus;
 }): TrackLyricsDotStatus {
@@ -26,9 +29,8 @@ export function resolveTrackLyricsDotStatus(opts: {
   const lyrics = String(opts.lyricsText ?? "").trim();
   const ephemeral = opts.ephemeralAutoStatus ?? "idle";
 
-  if (lyrics) {
-    return lyricsKind(lyrics) === "lrc" ? "okLrc" : "okPlain";
-  }
+  const kind = lyrics ? lyricsKind(lyrics) : (opts.kind ?? "off");
+  if (kind !== "off") return kind === "lrc" ? "okLrc" : "okPlain";
   if (ephemeral === "error") return "error";
   if (ephemeral === "missing") return "missing";
   return "idle";

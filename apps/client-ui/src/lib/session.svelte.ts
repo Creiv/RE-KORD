@@ -32,6 +32,7 @@ import { parseHubQueue } from "./queueSync";
 import { buildSearchIndex, searchTracks, trackMatchesQuery, type SearchIndex } from "./search";
 import { describeError, toasts } from "./toasts.svelte";
 import { watchOtherTabs } from "./tabSync";
+import { lyricsKind } from "./trackMoods";
 import {
   broadcastLibraryChange,
   watchLibraryChanges,
@@ -1836,7 +1837,9 @@ class ClientSession {
     // Edited tracks (here, in Studio or on another client) also reach the
     // lists on screen and the player queue / bar / OS media controls.
     if (changes.updated.length) {
-      this.applyLibraryChange({ tracks: changes.updated }, { broadcast: false });
+      // Without the words of before: they may be the ones that changed.
+      const tracks = changes.updated.map((track) => ({ lyrics: null, ...track }));
+      this.applyLibraryChange({ tracks }, { broadcast: false });
     }
     this.catalogTracks = [...byPath.values()].sort(
       (a, b) =>
@@ -1883,6 +1886,8 @@ class ClientSession {
     for (const item of change.tracks ?? []) {
       if (!item?.rel_path) continue;
       const { rel_path, ...rest } = item;
+      // Words typed here, or sent by a hub that does not say their kind.
+      if ("lyrics" in rest && !rest.lyrics_kind) rest.lyrics_kind = lyricsKind(rest.lyrics);
       byPath.set(rel_path, { ...byPath.get(rel_path), ...rest });
     }
     const byAlbum = new Map<number, Partial<Album>>();

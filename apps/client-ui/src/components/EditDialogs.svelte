@@ -17,6 +17,7 @@
   import { i18n, t, tp } from "../lib/i18n.svelte";
   import { session } from "../lib/session.svelte";
   import { toasts } from "../lib/toasts.svelte";
+  import { trackLyricsKind, wordsMissing } from "../lib/trackLyrics";
   import {
     resolveTrackLyricsDotStatus,
     type TrackLyricsEphemeralAutoStatus,
@@ -39,6 +40,9 @@
   let draftGenres = $state<string[]>([]);
   let draftRelease = $state("");
   let draftLyrics = $state("");
+  /** `draftLyrics` is what the track has: until then nothing about it is saved. */
+  let lyricsReady = $state(true);
+  let lyricsLoading = $state(false);
   let lyricsOpen = $state(false);
   let lyricsDraft = $state("");
   let lyricsErr = $state("");
@@ -83,6 +87,8 @@
       draftGenres = genreDraftFromField(tr.genre);
       draftRelease = toDateInputValue(tr.release_date);
       draftLyrics = tr.lyrics ?? "";
+      lyricsReady = !wordsMissing(tr);
+      lyricsLoading = false;
       lyricsOpen = false;
       lyricsDraft = "";
       lyricsErr = "";
@@ -90,6 +96,7 @@
       genreQuery = "";
       genreListOpen = false;
       editError = "";
+      if (!lyricsReady) void readLyrics();
     }
     if (session.editDialog === "album" && session.selectedAlbum) {
       const a = session.selectedAlbum;
@@ -105,9 +112,28 @@
     }
   }
 
+  /** Lists do not carry the words: read them for the track being edited. */
+  async function readLyrics() {
+    const tr = session.editTrack;
+    if (!tr) return;
+    const asked = editing;
+    lyricsLoading = true;
+    try {
+      const full = await api.track(tr.id);
+      if (editing !== asked || lyricsReady || full.rel_path !== tr.rel_path) return;
+      draftLyrics = full.lyrics ?? "";
+      lyricsReady = true;
+    } catch (e) {
+      if (editing === asked && !lyricsReady) editError = e instanceof Error ? e.message : String(e);
+    } finally {
+      if (editing === asked) lyricsLoading = false;
+    }
+  }
+
   const lyricsDotStatus = $derived(
     resolveTrackLyricsDotStatus({
       lyricsText: draftLyrics,
+      kind: lyricsReady ? "off" : trackLyricsKind(session.editTrack),
       fetchBusy: autoLrcBusy || lyricsFetchBusy,
       ephemeralAutoStatus: autoLrcStatus,
     }),
@@ -182,7 +208,7 @@
         title: draftTitle.trim() || tr.title,
         genre: genre ?? "",
         releaseDate: releaseDate || undefined,
-        lyrics: draftLyrics,
+        ...(lyricsReady ? { lyrics: draftLyrics } : {}),
       });
       const prev = { ...loadUserPrefs().trackMoods };
       // Stable key = rel_path (legacy parity / survives a re-scan).
@@ -196,7 +222,7 @@
         genre,
         // Views read the hub's `genres` list first: keep it in step.
         genres: trackGenres({ genre }),
-        lyrics: draftLyrics || null,
+        ...(lyricsReady ? { lyrics: draftLyrics || null } : {}),
         ...(releaseDate ? { release_date: releaseDate } : {}),
       });
       session.closeEdit();
@@ -207,7 +233,13 @@
     }
   }
 
-  function openLyricsDialog() {
+  async function openLyricsDialog() {
+    if (!lyricsReady) {
+      const asked = editing;
+      editError = "";
+      await readLyrics();
+      if (!lyricsReady || editing !== asked) return;
+    }
     lyricsDraft = draftLyrics;
     lyricsErr = "";
     lyricsOpen = true;
@@ -275,6 +307,7 @@
         return;
       }
       draftLyrics = result.lyrics ?? "";
+      lyricsReady = true;
       if (result.status === "okPlain") editError = t("trackMeta.fetchLrcPlainFound");
       session.patchTrack(tr.rel_path, { lyrics: result.lyrics ?? tr.lyrics });
     } catch (e) {
@@ -541,8 +574,8 @@
         <Button
           variant="ghost"
           class="lyrics-btn"
-          disabled={busy || autoLrcBusy || lyricsFetchBusy}
-          onclick={openLyricsDialog}>{t("trackMeta.lyricsEditBtn")}</Button
+          disabled={busy || autoLrcBusy || lyricsFetchBusy || lyricsLoading}
+          onclick={() => void openLyricsDialog()}>{t("trackMeta.lyricsEditBtn")}</Button
         >
         <Button
           variant="ghost"

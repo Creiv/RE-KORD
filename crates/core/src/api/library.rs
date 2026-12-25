@@ -18,6 +18,7 @@ pub(super) async fn library_index(
     State(state): State<AppState>,
     headers: HeaderMap,
     Query(q): Query<ListQuery>,
+    Query(lyrics): Query<LyricsQuery>,
 ) -> impl IntoResponse {
     // Import legacy / full catalog may need large pages; keep a sane upper bound.
     let limit = q.limit.unwrap_or(500).clamp(1, 50_000);
@@ -36,7 +37,7 @@ pub(super) async fn library_index(
         Ok(s) => s,
         Err(e) => return err(StatusCode::INTERNAL_SERVER_ERROR, e),
     };
-    let db = state.db.clone();
+    let db = lyrics.db(&state);
     match blocking(move || visible_tracks(&db, sel, limit, offset)).await {
         Ok((tracks, _)) => ok(tracks).into_response(),
         Err(e) => internal(e.to_string()),
@@ -73,6 +74,7 @@ pub(super) async fn tracks_page(
     State(state): State<AppState>,
     headers: HeaderMap,
     Query(q): Query<ListQuery>,
+    Query(lyrics): Query<LyricsQuery>,
 ) -> impl IntoResponse {
     let limit = q.limit.unwrap_or(500).clamp(1, 5_000);
     let offset = q.offset.unwrap_or(0).max(0);
@@ -90,7 +92,7 @@ pub(super) async fn tracks_page(
         Ok(s) => s,
         Err(e) => return err(StatusCode::INTERNAL_SERVER_ERROR, e),
     };
-    let db = state.db.clone();
+    let db = lyrics.db(&state);
     match blocking(move || visible_tracks(&db, sel, limit, offset)).await {
         Ok((items, total)) => ok(json!({
             "items": items,
@@ -171,6 +173,7 @@ pub(super) async fn library_changes(
     State(state): State<AppState>,
     headers: HeaderMap,
     Query(q): Query<ChangesQuery>,
+    Query(lyrics): Query<LyricsQuery>,
 ) -> impl IntoResponse {
     let account_id = account_or_err!(
         &state,
@@ -205,7 +208,7 @@ pub(super) async fn library_changes(
         }))
         .into_response();
     };
-    let db = state.db.clone();
+    let db = lyrics.db(&state);
     let computed = tokio::task::spawn_blocking(move || {
         if selection::get_selection_filter_mode(&sel) == SelectionFilterMode::All {
             return db.tracks_changed_since(&since, limit);
@@ -259,7 +262,7 @@ pub(super) async fn library_stats(
     let music_root = music_root_path
         .as_ref()
         .map(|p| p.to_string_lossy().into_owned());
-    let db = state.db.clone();
+    let db = state.db.without_lyrics();
     let computed = tokio::task::spawn_blocking(move || -> anyhow::Result<_> {
         let mut stats = db.stats(music_root)?;
         if selection::get_selection_filter_mode(&sel) != SelectionFilterMode::All {
@@ -299,7 +302,7 @@ pub(super) async fn library_genres(
         Ok(s) => s,
         Err(e) => return err(StatusCode::INTERNAL_SERVER_ERROR, e),
     };
-    let db = state.db.clone();
+    let db = state.db.without_lyrics();
     let computed = tokio::task::spawn_blocking(move || -> anyhow::Result<_> {
         let tracks = db.list_library_tracks(i64::MAX, 0)?;
         let tracks = match selection::get_selection_filter_mode(&sel) {
@@ -340,6 +343,7 @@ pub(super) async fn library_search(
     State(state): State<AppState>,
     headers: HeaderMap,
     Query(q): Query<SearchQuery>,
+    Query(lyrics): Query<LyricsQuery>,
 ) -> impl IntoResponse {
     let limit = q.limit.unwrap_or(100).clamp(1, 500);
     let account_id = account_or_err!(
@@ -362,7 +366,7 @@ pub(super) async fn library_search(
             ok(Vec::<LibraryTrack>::new()).into_response()
         };
     }
-    let db = state.db.clone();
+    let db = lyrics.db(&state);
     let query = q.q.clone();
     let computed = tokio::task::spawn_blocking(move || -> anyhow::Result<_> {
         // Over-fetch then clip so personal selection does not starve the result page.
@@ -428,6 +432,7 @@ pub(super) async fn album_tracks(
     headers: HeaderMap,
     Path(id): Path<i64>,
     Query(aq): Query<AccountQuery>,
+    Query(lyrics): Query<LyricsQuery>,
 ) -> impl IntoResponse {
     let account_id = account_or_err!(&state, &headers, &aq);
     let sel = match load_selection(&state, &account_id) {
@@ -448,7 +453,7 @@ pub(super) async fn album_tracks(
             Err(e) => return internal(e.to_string()),
         }
     }
-    match state.db.library_album_tracks(id) {
+    match lyrics.db(&state).library_album_tracks(id) {
         Ok(v) => ok(v).into_response(),
         Err(e) => internal(e.to_string()),
     }
