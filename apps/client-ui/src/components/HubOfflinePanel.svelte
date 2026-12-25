@@ -40,9 +40,10 @@
       connectGate.phase === "app",
   );
 
-  // In RE-KORD Server the missing hub may be the app's own: it says why it did not start.
+  // In RE-KORD Server the missing hub may be the app's own: it says why it did not
+  // start, at times only seconds after this panel is up. Asked again at every attempt.
   $effect(() => {
-    if (open) void embeddedHub.check();
+    if (open && !session.hubProbing) void embeddedHub.check();
   });
   const problem = $derived(isThisComputer(session.serverUrl) ? embeddedHub.problem : "");
 

@@ -58,10 +58,8 @@ case "$*" in
 esac
 "#;
 
-#[tokio::test]
-async fn leaving_the_releases_page_stops_the_track_counts() {
-    let hub = Hub::new("releases-left");
-    let runs = install_fake_ytdlp(&hub, RELEASES);
+/// The answer of a releases page, read up to the first track count.
+async fn counting(hub: &Hub) -> axum::body::BodyDataStream {
     let ask = req(Method::POST, "/api/v1/youtube-releases-list")
         .json(json!({
             "url": "https://www.youtube.com/@artist/releases",
@@ -78,13 +76,32 @@ async fn leaving_the_releases_page_stops_the_track_counts() {
         seen.push_str(&String::from_utf8_lossy(&chunk));
     }
     assert_eq!(seen.matches(r#""type":"entry""#).count(), 20, "{seen}");
-    drop(body);
+    body
+}
+
+#[tokio::test]
+async fn leaving_the_releases_page_stops_the_track_counts() {
+    let hub = Hub::new("releases-left");
+    let runs = install_fake_ytdlp(&hub, RELEASES);
+    drop(counting(&hub).await);
 
     // The run under way may just have been written down.
     tokio::time::sleep(Duration::from_millis(100)).await;
     let left = lines(&runs).len();
     tokio::time::sleep(Duration::from_millis(1500)).await;
     assert_eq!(lines(&runs).len(), left, "yt-dlp still runs for nobody");
+}
+
+/// Twenty counts take six seconds here, minutes with the real program: a hub that
+/// stops does not wait for them.
+#[tokio::test]
+async fn a_hub_that_stops_ends_the_track_counts() {
+    let hub = Hub::new("releases-stop");
+    install_fake_ytdlp(&hub, RELEASES);
+    let body = counting(&hub).await;
+    hub.state.closing.cancel();
+    let rest = tokio::time::timeout(Duration::from_secs(2), body.count());
+    assert!(rest.await.is_ok(), "the stream goes on");
 }
 
 /// `-P` in the yt-dlp settings of whoever runs the hub sent the files elsewhere.

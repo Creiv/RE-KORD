@@ -99,8 +99,9 @@ WORKDIR /data
 VOLUME ["/data", "/music"]
 EXPOSE 7420
 
+# REKORD_BIND may be an address alone: the port is then 7420.
 HEALTHCHECK --interval=30s --timeout=5s --start-period=30s --retries=3 \
-  CMD ["sh", "-c", "curl -fsS \"http://127.0.0.1:${REKORD_BIND##*:}/api/v1/health\" >/dev/null || exit 1"]
+  CMD ["sh", "-c", "p=${REKORD_BIND##*:}; case $p in ''|*[!0-9]*) p=7420 ;; esac; curl -fsS \"http://127.0.0.1:$p/api/v1/health\" >/dev/null || exit 1"]
 
 # tini forwards SIGTERM to the hub (clean DB shutdown) and reaps the child
 # processes (ffmpeg, yt-dlp, cloudflared).

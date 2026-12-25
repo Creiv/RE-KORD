@@ -811,7 +811,13 @@ pub async fn restore_backup(state: &AppState, zip: impl Read + Seek) -> Result<R
                     .unwrap_or(true);
                 let need_state = existing.map(|e| e.user_state.is_none()).unwrap_or(true);
                 let need_sel = existing.map(|e| e.selection.is_none()).unwrap_or(true);
-                let need_bg = existing.map(|e| e.theme_bg.is_none()).unwrap_or(true);
+                // A v3 backup has the background next to the state: none there, none kept.
+                let need_bg = existing
+                    .map(|e| {
+                        e.theme_bg.is_none()
+                            && !(manifest.kord_backup == 3 && e.user_state.is_some())
+                    })
+                    .unwrap_or(true);
                 if need_core {
                     ingest_legacy_info_dir(&mut per_account, &acc_id, &ent.path());
                 } else {

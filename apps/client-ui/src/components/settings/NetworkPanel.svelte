@@ -81,8 +81,8 @@
   async function loadRemote() {
     try {
       ctx.remoteInfo = await api.remoteAccess();
-      if (ctx.remoteInfo.status !== "error") remoteErr = "";
-      else if (ctx.remoteInfo.error) remoteErr = ctx.remoteInfo.error;
+      // A failed tunnel is in `remoteInfo`: the panel says it in the user's language.
+      remoteErr = "";
     } catch (e) {
       ctx.remoteInfo = null;
       remoteErr = e instanceof Error ? e.message : String(e);
@@ -170,10 +170,12 @@
       const running =
         ctx.remoteInfo?.status === "running" || ctx.remoteInfo?.status === "starting";
       ctx.remoteInfo = running ? await api.remoteStop() : await api.remoteStart();
-      if (ctx.remoteInfo.error) remoteErr = ctx.remoteInfo.error;
     } catch (e) {
-      remoteErr = e instanceof Error ? e.message : String(e);
       await loadRemote();
+      // Unless the hub has its own reason to show.
+      if (ctx.remoteInfo?.status !== "error") {
+        remoteErr = e instanceof Error ? e.message : String(e);
+      }
     } finally {
       remoteBusy = false;
     }

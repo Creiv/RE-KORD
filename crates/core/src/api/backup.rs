@@ -274,34 +274,38 @@ pub(super) async fn upload_restore(
         false,
     );
     // Restore unzips and rewrites the DB/library: keep it off the async workers.
+    // It goes on if the page leaves, so the job is settled there and not here.
     let handle = tokio::runtime::Handle::current();
     let st = state.clone();
     let restored = tokio::task::spawn_blocking(move || {
-        handle.block_on(crate::backup::restore_backup(&st, file))
+        let restored = handle.block_on(crate::backup::restore_backup(&st, file));
+        match &restored {
+            Ok(report) => {
+                // The backup can have brought another music folder.
+                crate::watcher::start(&st);
+                job.finish_coded(
+                    "restore.done",
+                    json!({
+                        "tracks": report.scanned_tracks,
+                        "favorites": report.favorites,
+                        "playlists": report.playlists,
+                    }),
+                    format!(
+                        "{} tracce, {} preferiti, {} playlist",
+                        report.scanned_tracks, report.favorites, report.playlists
+                    ),
+                );
+            }
+            Err(e) => job.fail(e.to_string()),
+        }
+        restored
     })
     .await
     .unwrap_or_else(|e| Err(anyhow::anyhow!(e.to_string())));
     match restored {
-        Ok(report) => {
-            // The backup can have brought another music folder.
-            crate::watcher::start(&state);
-            job.finish_coded(
-                "restore.done",
-                json!({
-                    "tracks": report.scanned_tracks,
-                    "favorites": report.favorites,
-                    "playlists": report.playlists,
-                }),
-                format!(
-                    "{} tracce, {} preferiti, {} playlist",
-                    report.scanned_tracks, report.favorites, report.playlists
-                ),
-            );
-            ok(report).into_response()
-        }
+        Ok(report) => ok(report).into_response(),
         Err(e) => {
             let msg = e.to_string();
-            job.fail(msg.clone());
             let (status, code) = if msg == "open backup zip" {
                 (StatusCode::BAD_REQUEST, "not_a_zip")
             } else if msg.contains("unsupported")
