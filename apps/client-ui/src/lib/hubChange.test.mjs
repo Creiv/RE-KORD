@@ -10,6 +10,7 @@ import {
   FakeAudio,
   FakeHub,
   eachInItsOwnApp,
+  hubs,
   otherTabWrites,
   readJson,
   song,
@@ -52,6 +53,24 @@ async function listen(player) {
     el.fire("timeupdate");
     await tick(100);
   }
+}
+/** Away from home: hub `a` is only behind the tunnel, its old address loads nothing. */
+async function leaveHome(a) {
+  hubs.delete(A);
+  hubs.set(TUNNEL, a);
+  const load = FakeAudio.prototype.load;
+  FakeAudio.prototype.load = function () {
+    if (!this.src.startsWith(A)) return load.call(this);
+    Object.assign(this, { paused: true, readyState: 0, _at: 0, asked: true });
+    queueMicrotask(() => fail(this));
+  };
+  const fail = (el) => {
+    el.paused = true;
+    el.error = { code: 2 };
+    el.fire("error");
+  };
+  fail(sounding());
+  await tick(3000);
 }
 /** What 5.5 left on this device, with a play the hub never heard of. */
 function from55() {
@@ -167,6 +186,33 @@ const scenarios = {
     player.next();
     await tick(500);
     assert.ok(FakeAudio.requested.every((u) => u.startsWith(TUNNEL)), FakeAudio.requested.join());
+  },
+
+  "the same hub through the tunnel, once the old address is gone: the music that waited goes on": async () => {
+    const { a } = twoHubs();
+    const { session, player } = await app();
+    player.playTracks(session.catalogTracks, 0);
+    await tick(500);
+    await listen(player);
+    await leaveHome(a);
+    assert.equal(player.waitingForHub, true);
+    await Promise.all([session.connectTo(TUNNEL, "default", ID_A), tick(3000)]);
+    assert.equal(player.waitingForHub, false);
+    assert.equal(sounding()?.currentTime, 24);
+  },
+
+  "the same, when it is another tab that finds the new address": async () => {
+    const { a } = twoHubs();
+    const { session, player } = await app();
+    player.playTracks(session.catalogTracks, 0);
+    await tick(500);
+    await listen(player);
+    await leaveHome(a);
+    otherTabWrites("rekord.next.hubs", JSON.stringify([{ scope: "", id: ID_A, origins: [A, TUNNEL] }]));
+    otherTabWrites("rekord.serverBaseUrl", TUNNEL);
+    await tick(3000);
+    assert.equal(player.waitingForHub, false);
+    assert.equal(sounding()?.currentTime, 24);
   },
 
   "a hub that does not say who it is (before 6.0) is known by its address": async () => {

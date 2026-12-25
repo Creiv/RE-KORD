@@ -1408,7 +1408,10 @@ class ClientSession {
     if (!sameHub) return this.startSwitch(accountId, base);
     // Same hub: what plays goes on, the next requests take the new address.
     this.useAddress(base);
-    return accountId === getSelectedAccountId() ? this.refreshAll() : this.startSwitch(accountId);
+    if (accountId !== getSelectedAccountId()) return this.startSwitch(accountId);
+    // Music that was waiting for the old address: nobody probes that one any more.
+    player.resumeAfterOutage();
+    return this.refreshAll();
   }
 
   private useAddress(base: string) {
@@ -1565,8 +1568,12 @@ class ClientSession {
     this.leaveOutage();
     hubEvents.rebind();
     // The same hub reached another way: everything here is still good.
-    if (accountKey() === this.boundKey) void this.refreshAll();
-    else void this.followAccountFromTab();
+    if (accountKey() === this.boundKey) {
+      player.resumeAfterOutage();
+      void this.refreshAll();
+    } else {
+      void this.followAccountFromTab();
+    }
   }
 
   /** Re-read prefs a sibling tab just rewrote for the account we are on. */
