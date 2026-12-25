@@ -224,7 +224,9 @@ async fn a_new_album_is_indexed_without_scanning_the_library() {
         updated.iter().any(|t| Some(t.id) == id)
     })
     .await;
-    // A file no scan cares about.
+    // A file no scan cares about. The epoch moves at the end of a scan, after
+    // its tracks can be read.
+    wait_for("the end of that scan", || !hub.state.is_scanning()).await;
     let quiet = epoch(&hub);
     hub.file("A/One/notes.txt", b"x");
     fs::create_dir_all(hub.root.join("Empty")).unwrap();
