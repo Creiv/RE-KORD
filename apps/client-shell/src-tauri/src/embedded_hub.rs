@@ -112,6 +112,7 @@ pub fn start(app: &AppHandle) {
         // The window uses Tauri's copy; this one is for the other devices.
         client_ui_dir: bundled_ui(app, "client-ui"),
         admin_ui_dir: bundled_ui(app, "admin-ui"),
+        ..Default::default()
     };
     // Before starting the hub runtime: no other hub thread reads the
     // environment yet.

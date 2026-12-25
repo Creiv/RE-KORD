@@ -3,7 +3,7 @@
 //! whatever goes wrong here has to reach its window and its log. Kept out of
 //! the shell, where it could not be tested.
 
-use crate::{prepare_hub_state, serve_with_shutdown, HubOptions, UiDirs};
+use crate::{prepare_hub_state, run_prepared_hub, HubOptions};
 use serde::{Deserialize, Serialize};
 use std::future::Future;
 use std::io;
@@ -39,6 +39,10 @@ impl StartError {
     pub const PORT: &'static str = "port_in_use";
     /// The data folder, or something in it, cannot be used.
     pub const DATA: &'static str = "data_dir";
+    /// No room left where the hub keeps its data.
+    pub const DISK_FULL: &'static str = "disk_full";
+    /// The library database is there and cannot be read.
+    pub const DATABASE: &'static str = "database";
     pub const OTHER: &'static str = "hub_failed";
 
     /// Logged on the spot: the window may never ask.
@@ -157,12 +161,8 @@ pub async fn run(
     }
     let state = prepare_hub_state(&opts, None, None)
         .map_err(|e| StartError::new(StartError::DATA, format!("{e:#}")))?;
-    let ui = UiDirs {
-        client: opts.client_ui_dir,
-        admin: opts.admin_ui_dir,
-    };
     let addr = opts.bind;
-    let Err(e) = serve_with_shutdown(state, addr, ui, shutdown).await else {
+    let Err(e) = run_prepared_hub(state, opts, shutdown).await else {
         return Ok(());
     };
     let Some(io) = e.downcast_ref::<io::Error>() else {

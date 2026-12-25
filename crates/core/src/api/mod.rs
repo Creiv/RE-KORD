@@ -266,16 +266,16 @@ async fn health(
     let access_key = crate::access_key::health_access(&state, access.map(|e| e.0));
     // Without the key: only what a client needs to ask for one and to tell
     // whether it can talk to this hub at all.
-    if access_key == "required" {
-        return Json(json!({
+    let mut body = if access_key == "required" {
+        json!({
             "ok": true,
             "service": "RE-KORD",
             "apiVersion": API_VERSION,
             "minClientVersion": MIN_CLIENT_VERSION,
             "accessKey": access_key,
-        }));
-    }
-    Json(json!({
+        })
+    } else {
+        json!({
         "ok": true,
         "service": "RE-KORD",
         "version": env!("CARGO_PKG_VERSION"),
@@ -283,9 +283,15 @@ async fn health(
         "minClientVersion": MIN_CLIENT_VERSION,
         "transcode": crate::transcode::ffmpeg_available(),
         "modules": enabled_modules(&state),
-        "scanning": state.is_scanning(),
-        "accessKey": access_key,
-    }))
+            "scanning": state.is_scanning(),
+            "accessKey": access_key,
+        })
+    };
+    // Absent: a full hub (none before 6.0 said it).
+    if let Some(edition) = state.edition.health_name() {
+        body["edition"] = json!(edition);
+    }
+    Json(body)
 }
 
 #[derive(Deserialize)]

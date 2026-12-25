@@ -61,11 +61,11 @@ pub(super) fn collect_kord_dir(music_root: &Path) -> Vec<(PathBuf, String)> {
     out
 }
 
-/// Build a backup in a scratch file of the data folder: with the covers it can
-/// be larger than the memory of the machine. The file is ready to be read.
+/// Build a backup in a scratch file on disk: with the covers it can be larger than
+/// the memory of the machine. The file is ready to be read.
 pub fn build_backup_file(state: &AppState) -> Result<(File, String)> {
-    let data_dir = state.config.lock_or_recover().data_dir.clone();
-    let out = BufWriter::new(scratch_file(&data_dir).context("create the backup file")?);
+    let dir = state.scratch_dir();
+    let out = BufWriter::new(scratch_file(&dir).context("create the backup file")?);
     let mut file = write_backup(state, out)?
         .into_inner()
         .map_err(|e| e.into_error())?;

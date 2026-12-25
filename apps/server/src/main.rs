@@ -167,6 +167,7 @@ async fn async_main(args: Args) -> Result<()> {
             .unwrap_or_else(AppConfig::default_data_dir),
         client_ui_dir: ui.client,
         admin_ui_dir: ui.admin,
+        ..Default::default()
     };
 
     // One-shot maintenance tasks run on their own state before serving.

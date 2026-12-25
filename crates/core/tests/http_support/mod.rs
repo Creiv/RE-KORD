@@ -48,22 +48,41 @@ impl Hub {
         Self::with_dirs(base.clone(), root.clone(), root.join("hubdata"), None)
     }
 
+    /// The hub inside RE-KORD LITE, with the key its page would have.
+    pub fn lite(tag: &str) -> (Self, String) {
+        let base = std::env::temp_dir().join(format!("rekord-http-{tag}-{}", uuid::Uuid::new_v4()));
+        let key = rekord_core::access_key::SessionKey::generate();
+        let opts = HubOptions {
+            edition: rekord_core::edition::Edition::Lite,
+            session_key: Some(key.clone()),
+            cache_dir: Some(base.join("cache")),
+            ..Default::default()
+        };
+        fs::create_dir_all(base.join("cache")).unwrap();
+        let hub = Self::with_options(base.clone(), base.join("music"), base.join("data"), opts);
+        (hub, key.reveal().to_string())
+    }
+
     fn with_dirs(base: PathBuf, root: PathBuf, data: PathBuf, access_key: Option<&str>) -> Self {
+        let hub = Self::with_options(base, root, data, HubOptions::default());
+        if let Some(key) = access_key {
+            hub.state.access_key.set(
+                rekord_core::access_key::AccessGate::new(key).unwrap(),
+                rekord_core::access_key::KeySource::Env,
+            );
+        }
+        hub
+    }
+
+    fn with_options(base: PathBuf, root: PathBuf, data: PathBuf, opts: HubOptions) -> Self {
         fs::create_dir_all(&root).unwrap();
         fs::create_dir_all(&data).unwrap();
         let opts = HubOptions {
             bind: "127.0.0.1:0".parse().unwrap(),
             data_dir: data.clone(),
-            client_ui_dir: None,
-            admin_ui_dir: None,
+            ..opts
         };
         let state = prepare_hub_state(&opts, Some(&root), None).unwrap();
-        if let Some(key) = access_key {
-            state.access_key.set(
-                rekord_core::access_key::AccessGate::new(key).unwrap(),
-                rekord_core::access_key::KeySource::Env,
-            );
-        }
         let app = build_router(state.clone(), UiDirs::default());
         Self {
             base,

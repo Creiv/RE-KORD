@@ -160,8 +160,7 @@ async fn restore_keeps_zip_account_ids_inside_the_accounts_dir() {
     let opts = rekord_core::HubOptions {
         bind: "127.0.0.1:0".parse().unwrap(),
         data_dir: s.data.clone(),
-        client_ui_dir: None,
-        admin_ui_dir: None,
+        ..Default::default()
     };
     let state = rekord_core::prepare_hub_state(&opts, Some(&s.root), None).unwrap();
 

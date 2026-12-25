@@ -17,8 +17,7 @@ fn restarted(hub: &Hub) -> Hub {
     let opts = HubOptions {
         bind: "127.0.0.1:0".parse().unwrap(),
         data_dir: hub.data.clone(),
-        client_ui_dir: None,
-        admin_ui_dir: None,
+        ..Default::default()
     };
     let state = prepare_hub_state(&opts, None, None).unwrap();
     Hub {

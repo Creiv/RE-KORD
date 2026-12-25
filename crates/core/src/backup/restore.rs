@@ -223,7 +223,8 @@ impl RestoredSettings {
 /// Put the backup's `settings.json` in place of this hub's, except for what
 /// belongs to this machine: remote admin stays off and the access key set here
 /// stays set. A hub without a key takes the backup's, at once: a backup of a
-/// protected hub must not come back as an open one.
+/// protected hub must not come back as an open one. The hub of RE-KORD LITE is
+/// never open and its key is on no disk: neither key is written.
 fn restore_settings(state: &AppState, raw: &str) -> Result<RestoredSettings> {
     use crate::access_key::{AccessGate, KeySource};
     let Some(mut settings) = legacy_config::sanitize_restored_settings(raw) else {
@@ -233,23 +234,24 @@ fn restore_settings(state: &AppState, raw: &str) -> Result<RestoredSettings> {
         return Ok(RestoredSettings::default());
     };
     let digest_ok = |hex: &String| AccessGate::from_digest_hex(hex).is_ok();
-    let from_env = state.access_key.locked_by_env();
+    let fixed = state.access_key.is_fixed();
+    let session = state.access_key.source() == Some(KeySource::Session);
     let mut cfg = state.config.lock_or_recover();
     // The key in use first: the file could have been damaged since.
     let mine = match state.access_key.current() {
-        Some(gate) if !from_env => Some(gate.digest_hex()),
+        Some(gate) if !fixed => Some(gate.digest_hex()),
         _ => cfg.read_access_key_digest().filter(digest_ok),
     };
     let theirs = settings.access_key_digest.take().filter(digest_ok);
     let outcome = match (&mine, &theirs) {
-        // `REKORD_ACCESS_KEY` decides here: nothing changes for anyone.
-        _ if from_env => None,
+        // The key given at start-up decides here: nothing changes for anyone.
+        _ if fixed => None,
         (Some(m), Some(t)) if m.eq_ignore_ascii_case(t) => None,
         (Some(_), _) => Some(KeyOutcome::Kept),
         (None, Some(_)) => Some(KeyOutcome::Restored),
         (None, None) => None,
     };
-    let digest = mine.or(theirs);
+    let digest = mine.or(theirs).filter(|_| !session);
     let body = settings.to_json(digest.as_deref())?;
 
     let dest = cfg.settings_path();

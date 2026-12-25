@@ -1,0 +1,205 @@
+//! The hub inside RE-KORD LITE: on this device, for this app alone. It listens on
+//! a loopback port that changes at every start, behind a key made at every start,
+//! so the other apps of the phone can reach the port and nothing else. What does
+//! not need Android is here, where it can be tested.
+
+use crate::access_key::SessionKey;
+use crate::desktop_hub::StartError;
+use crate::edition::Edition;
+use crate::{prepare_hub_state, run_prepared_hub, AppState, HubOptions};
+use serde::Serialize;
+use std::future::Future;
+use std::io;
+use std::net::{Ipv4Addr, SocketAddr, TcpListener};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::Duration;
+
+/// Written and deleted at every start: what a small settings file and the first
+/// pages of the database need.
+const ROOM_NEEDED: usize = 256 * 1024;
+
+/// The folders the app gives the hub.
+#[derive(Debug, Clone)]
+pub struct Folders {
+    /// Database, settings, covers: goes away with the app.
+    pub data: PathBuf,
+    /// The system may empty it whenever it needs room.
+    pub cache: PathBuf,
+}
+
+/// Where the page finds the hub: the answer of the shell's `lite_hub` command.
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Address {
+    pub base: String,
+    pub access_key: String,
+}
+
+impl std::fmt::Debug for Address {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Address({}, <redacted>)", self.base)
+    }
+}
+
+/// A LITE hub that has its port, its key and its library open, and serves once
+/// [`run`](LiteHub::run) is called.
+pub struct LiteHub {
+    state: AppState,
+    opts: HubOptions,
+    address: Address,
+}
+
+impl LiteHub {
+    /// `port` 0 for a free one, as the app does; another one only for trying the
+    /// page on a computer.
+    pub fn open(folders: &Folders, port: u16) -> Result<Self, StartError> {
+        check_folders(folders)?;
+        let (opts, address) = options(folders, port)?;
+        let state = prepare_hub_state(&opts, None, None).map_err(|e| not_prepared(&e))?;
+        Ok(Self {
+            state,
+            opts,
+            address,
+        })
+    }
+
+    /// Good from now on: whoever connects before the hub runs waits in line.
+    pub fn address(&self) -> &Address {
+        &self.address
+    }
+
+    pub fn state(&self) -> &AppState {
+        &self.state
+    }
+
+    pub async fn run(
+        self,
+        shutdown: impl Future<Output = ()> + Send + 'static,
+    ) -> Result<(), StartError> {
+        run_prepared_hub(self.state, self.opts, shutdown)
+            .await
+            .map_err(|e| StartError::new(StartError::OTHER, format!("{e:#}")))
+    }
+}
+
+/// The threads of a hub with one client: two workers, and helpers for files and
+/// database that go away when they are not needed.
+pub fn runtime() -> io::Result<tokio::runtime::Runtime> {
+    tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .worker_threads(2)
+        .max_blocking_threads(12)
+        .thread_keep_alive(Duration::from_secs(5))
+        .thread_name("rekord-hub")
+        .build()
+}
+
+fn options(folders: &Folders, port: u16) -> Result<(HubOptions, Address), StartError> {
+    let failed = |e: io::Error| StartError::new(StartError::ADDRESS, e.to_string());
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, port)).map_err(failed)?;
+    let bind: SocketAddr = listener.local_addr().map_err(failed)?;
+    let key = SessionKey::generate();
+    let address = Address {
+        base: format!("http://{bind}"),
+        access_key: key.reveal().to_string(),
+    };
+    let opts = HubOptions {
+        bind,
+        data_dir: folders.data.clone(),
+        client_ui_dir: None,
+        admin_ui_dir: None,
+        listener: Some(Arc::new(listener)),
+        session_key: Some(key),
+        edition: Edition::Lite,
+        cache_dir: Some(folders.cache.clone()),
+    };
+    Ok((opts, address))
+}
+
+fn check_folders(folders: &Folders) -> Result<(), StartError> {
+    for dir in [&folders.data, &folders.cache] {
+        room_to_write(dir)
+            .map_err(|e| StartError::new(io_code(&e), format!("{}: {e}", dir.display())))?;
+    }
+    Ok(())
+}
+
+fn room_to_write(dir: &Path) -> io::Result<()> {
+    std::fs::create_dir_all(dir)?;
+    let probe = dir.join(format!(".write-test-{}", uuid::Uuid::new_v4()));
+    let written = std::fs::write(&probe, vec![0u8; ROOM_NEEDED]);
+    let _ = std::fs::remove_file(&probe);
+    written
+}
+
+fn io_code(e: &io::Error) -> &'static str {
+    match e.kind() {
+        io::ErrorKind::StorageFull | io::ErrorKind::QuotaExceeded => StartError::DISK_FULL,
+        _ => StartError::DATA,
+    }
+}
+
+/// Database and settings: the code for what went wrong with them.
+fn not_prepared(e: &anyhow::Error) -> StartError {
+    use rusqlite::ErrorCode;
+    let code = e.chain().find_map(|cause| {
+        if let Some(io) = cause.downcast_ref::<io::Error>() {
+            return Some(io_code(io));
+        }
+        match cause
+            .downcast_ref::<rusqlite::Error>()?
+            .sqlite_error_code()?
+        {
+            ErrorCode::DiskFull => Some(StartError::DISK_FULL),
+            ErrorCode::DatabaseCorrupt | ErrorCode::NotADatabase => Some(StartError::DATABASE),
+            _ => None,
+        }
+    });
+    StartError::new(code.unwrap_or(StartError::DATA), format!("{e:#}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_full_disk_and_a_damaged_database_are_told_apart() {
+        let sqlite = |code: i32| {
+            let e = rusqlite::Error::SqliteFailure(rusqlite::ffi::Error::new(code), None);
+            anyhow::Error::from(e).context("open the library")
+        };
+        let io = |kind: io::ErrorKind| anyhow::Error::from(io::Error::from(kind));
+        for (error, code) in [
+            (sqlite(rusqlite::ffi::SQLITE_FULL), "disk_full"),
+            (sqlite(rusqlite::ffi::SQLITE_CORRUPT), "database"),
+            (sqlite(rusqlite::ffi::SQLITE_NOTADB), "database"),
+            (sqlite(rusqlite::ffi::SQLITE_CANTOPEN), "data_dir"),
+            (io(io::ErrorKind::StorageFull), "disk_full"),
+            (io(io::ErrorKind::PermissionDenied), "data_dir"),
+            (anyhow::anyhow!("anything else"), "data_dir"),
+        ] {
+            assert_eq!(not_prepared(&error).code, code, "{error:#}");
+        }
+    }
+
+    #[test]
+    fn the_key_never_shows_up_by_accident() {
+        let dir = std::env::temp_dir().join(format!("rk-lite-{}", uuid::Uuid::new_v4()));
+        let folders = Folders {
+            data: dir.join("data"),
+            cache: dir.join("cache"),
+        };
+        let (opts, address) = options(&folders, 0).unwrap();
+        let shown = format!("{opts:?} {address:?}");
+        assert!(!shown.contains(&address.access_key), "{shown}");
+        assert!(address.access_key.len() >= crate::access_key::MIN_KEY_LEN);
+        assert!(opts.bind.ip().is_loopback() && opts.bind.port() != 0);
+        let (_, other) = options(&folders, 0).unwrap();
+        assert_ne!(address.access_key, other.access_key);
+        assert_ne!(address.base, other.base);
+        let json = serde_json::to_value(&address).unwrap();
+        assert_eq!(json["base"], address.base);
+        assert_eq!(json["accessKey"], address.access_key);
+    }
+}
