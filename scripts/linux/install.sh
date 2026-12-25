@@ -18,14 +18,16 @@ ENVFILE=/etc/default/rekord-server
 # An update stays where the first installation was told to go: with other folders in
 # the service the hub could not write its own data any more.
 installed() { if [[ -f "$2" ]]; then sed -n "$1" "$2" | head -n 1; fi; }
-OLD_PREFIX="$(installed 's#^ExecStart=\(/.*\)/run\.sh.*#\1#p' "$UNIT")"
+# The program may have something before it (nice, taskset), or be started without run.sh.
+OLD_PREFIX="$(installed 's#^ExecStart=\(.* \)\{0,1\}\(/[^ ]*\)/\(run\.sh\|rekord-server\)\( .*\)\{0,1\}$#\2#p' "$UNIT")"
+OLD_PREFIX="${OLD_PREFIX:-/opt/rekord}"
 UNIT_DATA="$(installed 's#^ReadWritePaths=\(/[^ ]*\).*#\1#p' "$UNIT")"
 # The variables decide where the data is: the first folder the service may write can be
 # the music, if it was added by hand, and its owner is none of our business.
-OLD_DATA="$(installed 's#^REKORD_DATA_DIR="\{0,1\}\(/[^"]*\).*#\1#p' "$ENVFILE")"
-OLD_DATA="${OLD_DATA:-$UNIT_DATA}"
-PREFIX="${PREFIX:-${OLD_PREFIX:-/opt/rekord}}"
-DATA="${DATA:-${OLD_DATA:-/var/lib/rekord}}"
+OLD_DATA="$(installed "s#^REKORD_DATA_DIR=[\"']\\{0,1\\}\\(/[^\"']*\\).*#\\1#p" "$ENVFILE")"
+OLD_DATA="${OLD_DATA:-${UNIT_DATA:-/var/lib/rekord}}"
+PREFIX="${PREFIX:-$OLD_PREFIX}"
+DATA="${DATA:-$OLD_DATA}"
 
 [[ -x "$SRC/rekord-server" ]] || { echo "Cannot find $SRC/rekord-server: run the script from the package folder." >&2; exit 1; }
 
