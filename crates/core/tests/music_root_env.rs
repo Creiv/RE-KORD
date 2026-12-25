@@ -88,8 +88,11 @@ async fn the_variable_decides_and_the_saved_folder_stays() {
     let away = elsewhere.data.join("settings.json");
     std::fs::write(&away, r#"{"music_root":"/nowhere/Music"}"#).unwrap();
     let (zip, _) = build_backup_zip(&elsewhere.state).unwrap();
-    assert!(restore_backup_zip(&hub.state, &zip).await.is_err());
-    restore_backup_zip(&locked.state, &zip).await.unwrap();
+    // Without the variable it goes into the folder this hub has.
+    let report = restore_backup_zip(&hub.state, &zip).await.unwrap();
+    assert_eq!(json!(report.music_root), json!(panel));
+    let report = restore_backup_zip(&locked.state, &zip).await.unwrap();
+    assert_eq!(json!(report.music_root), json!(env));
     assert_eq!(path(&locked).await, json!([env, true]));
     assert_eq!(saved(&locked), json!(panel));
 

@@ -297,6 +297,180 @@ fn restore_settings(state: &AppState, raw: &str) -> Result<RestoredSettings> {
     })
 }
 
+/// The folder of the backup when it is on this machine, else the one this hub
+/// already has: another computer, a phone. With `locked` (`REKORD_MUSIC_ROOT`)
+/// nobody else decides.
+fn choose_music_root(
+    locked: Option<PathBuf>,
+    theirs: Option<&Path>,
+    mine: Option<PathBuf>,
+) -> Result<PathBuf> {
+    let theirs = theirs.map(Path::to_path_buf);
+    let Some(wanted) = locked.clone().or(theirs).or(mine.clone()) else {
+        bail!("backup has no music_root / libraryRoot");
+    };
+    if wanted.is_dir() {
+        return Ok(wanted);
+    }
+    match mine.filter(|mine| locked.is_none() && mine.is_dir()) {
+        Some(mine) => Ok(mine),
+        None => bail!(
+            "music root is not a directory on this machine: {}",
+            wanted.display()
+        ),
+    }
+}
+
+/// The songs of the backup under the folders of this library: favorites, playlists,
+/// play counts and the rest follow. What is not here keeps its old path.
+fn relocate(
+    db: &Db,
+    songs: &[SongName],
+    accounts: &mut BTreeMap<String, AccountRestoreBundle>,
+) -> Result<u32> {
+    let mut wanted: Vec<&str> = Vec::new();
+    for bundle in accounts.values() {
+        wanted.extend(bundle.favorites.iter().map(String::as_str));
+        let tracks = bundle.playlists.iter().flat_map(|p| &p.tracks);
+        wanted.extend(tracks.map(|t| t.rel_path.as_str()));
+        let selected = bundle.selection.iter().flat_map(|s| &s.tracks);
+        wanted.extend(selected.map(String::as_str));
+        let states = bundle.user_state.iter();
+        wanted.extend(states.flat_map(crate::moves::paths_in_state));
+    }
+    let relocated = crate::moves::Relocated::find(db, songs, wanted)?;
+    if relocated.is_empty() {
+        return Ok(0);
+    }
+    for bundle in accounts.values_mut() {
+        relocated.in_paths(&mut bundle.favorites);
+        for playlist in &mut bundle.playlists {
+            for track in &mut playlist.tracks {
+                relocated.in_path(&mut track.rel_path);
+            }
+        }
+        if let Some(sel) = bundle.selection.as_mut().filter(|sel| !sel.include_all) {
+            relocated.in_selection(sel);
+        }
+        if let Some(ustate) = &mut bundle.user_state {
+            relocated.in_state(ustate);
+        }
+    }
+    Ok(relocated.len() as u32)
+}
+
+fn is_image(rel: &str) -> bool {
+    let ext = rel.rsplit('.').next().unwrap_or("").to_ascii_lowercase();
+    matches!(
+        ext.as_str(),
+        "jpg" | "jpeg" | "png" | "webp" | "gif" | "bmp"
+    )
+}
+
+/// Where the files of a backup that belong next to the music go.
+struct Unpack {
+    music_root: PathBuf,
+    /// The music folder cannot be written (a phone that only gave access to
+    /// listen): what the hub reads out of these files is unpacked here, and goes
+    /// away with this value.
+    aside: Option<PathBuf>,
+    /// The backup comes from another folder.
+    moved: bool,
+    /// Only next to music that is here: a phone has a part of the library, and
+    /// must not fill up with the covers of the rest.
+    only_with_music: bool,
+    written: u32,
+    skipped: u32,
+}
+
+impl Unpack {
+    fn new(state: &AppState, music_root: &Path, moved: bool) -> Result<Self> {
+        let probe = music_root.join(format!(".write-test-{}.tmp", uuid::Uuid::new_v4().simple()));
+        let writable = match File::create(&probe) {
+            Ok(_) => {
+                let _ = fs::remove_file(&probe);
+                true
+            }
+            Err(e) => !crate::metadata::error::is_read_only(&e),
+        };
+        let aside = if writable {
+            None
+        } else {
+            warn!("restore: the music folder cannot be written; nothing is put next to the music");
+            let dir = state
+                .scratch_dir()
+                .join(format!("restore-{}", uuid::Uuid::new_v4().simple()));
+            fs::create_dir_all(&dir)?;
+            Some(dir)
+        };
+        Ok(Self {
+            music_root: music_root.to_path_buf(),
+            aside,
+            moved,
+            only_with_music: state.edition.is_lite(),
+            written: 0,
+            skipped: 0,
+        })
+    }
+
+    /// The music folder, or what stands for it.
+    fn root(&self) -> &Path {
+        self.aside.as_deref().unwrap_or(&self.music_root)
+    }
+
+    fn wants(&self, rel: &str) -> bool {
+        // How a library is laid out on a computer says nothing about a phone.
+        let layout = rel.eq_ignore_ascii_case(".kord/library-layout.json");
+        if layout && self.moved && self.only_with_music {
+            return false;
+        }
+        if self.aside.is_some() && is_image(rel) {
+            return false;
+        }
+        let there = |rel: &str| {
+            let dir = rel.rsplit_once('/').map_or("", |(dir, _)| dir);
+            self.music_root.join(dir).is_dir()
+        };
+        rel.starts_with(".kord/") || !self.only_with_music || there(rel)
+    }
+
+    /// Entry `name` as the file `rel` of the music folder.
+    fn put(
+        &mut self,
+        archive: &mut ZipArchive<impl Read + Seek>,
+        name: &str,
+        rel: &str,
+    ) -> Result<()> {
+        if rel.is_empty() || name.ends_with('/') {
+            return Ok(());
+        }
+        let dest = safe_join(self.root(), rel)?;
+        if !self.wants(rel) {
+            self.skipped += 1;
+            return Ok(());
+        }
+        if let Some(parent) = dest.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        let mut file = archive.by_name(name)?;
+        let mut out = File::create(&dest)?;
+        std::io::copy(&mut file, &mut out)?;
+        match self.aside {
+            None => self.written += 1,
+            Some(_) => self.skipped += 1,
+        }
+        Ok(())
+    }
+}
+
+impl Drop for Unpack {
+    fn drop(&mut self) {
+        if let Some(dir) = &self.aside {
+            let _ = fs::remove_dir_all(dir);
+        }
+    }
+}
+
 /// Podcast sources of the backup this hub does not have; returns how many.
 fn restore_podcast_sources(state: &AppState, raw: &str) -> u32 {
     use crate::podcasts::store;
@@ -378,15 +552,19 @@ pub async fn restore_backup(state: &AppState, zip: impl Read + Seek) -> Result<R
         .and_then(|raw| legacy_config::parse_legacy_config(&raw));
     // `REKORD_MUSIC_ROOT` decides here, whatever folder the backup came from: with
     // Docker it is the container's. The one saved on this hub stays as it is.
-    let (locked_root, saved_root) = {
+    let (locked_root, saved_root, own_root) = {
         let cfg = state.config.lock_or_recover();
         let locked = cfg.music_root_from_env.then(|| cfg.music_root.clone());
-        (locked.flatten(), cfg.saved_music_root())
+        (
+            locked.flatten(),
+            cfg.saved_music_root(),
+            cfg.music_root.clone(),
+        )
     };
-    let music_root = locked_root
-        .clone()
-        .or_else(|| {
-            serde_json::from_str::<serde_json::Value>(settings_raw.as_deref()?)
+    let theirs = settings_raw
+        .as_deref()
+        .and_then(|raw| {
+            serde_json::from_str::<serde_json::Value>(raw)
                 .ok()?
                 .get("music_root")?
                 .as_str()
@@ -394,13 +572,14 @@ pub async fn restore_backup(state: &AppState, zip: impl Read + Seek) -> Result<R
         })
         .or_else(|| legacy_cfg.as_ref().and_then(|c| c.music_root.clone()))
         .or_else(|| manifest.library_root.clone().map(PathBuf::from));
-    let Some(music_root) = music_root else {
-        bail!("backup has no music_root / libraryRoot");
-    };
-    if !music_root.is_dir() {
-        bail!(
-            "music root is not a directory on this machine: {}",
-            music_root.display()
+    let music_root = choose_music_root(locked_root.clone(), theirs.as_deref(), own_root)?;
+    let moved = theirs.as_ref().is_some_and(|theirs| *theirs != music_root);
+    let kept = moved && locked_root.is_none();
+    if kept {
+        warn!(
+            backup = %theirs.as_deref().unwrap_or(Path::new("")).display(),
+            used = %music_root.display(),
+            "restore: the music folder of the backup is not on this machine; this hub's stays"
         );
     }
     check_entries(&archive)?;
@@ -477,33 +656,27 @@ pub async fn restore_backup(state: &AppState, zip: impl Read + Seek) -> Result<R
     // Only now: the backup's own log has just replaced this hub's.
     own_settings.log(&data_dir);
 
-    let mut library_files = 0u32;
-    library_files += extract_prefix(&mut archive, "libraries/shared/", &music_root)?;
+    let mut unpack = Unpack::new(state, &music_root, moved)?;
     let zip_names = zip_names(&archive);
-    for name in &zip_names {
-        if !name.starts_with("libraries/") || name.starts_with("libraries/shared/") {
-            continue;
-        }
-        let rest = &name["libraries/".len()..];
-        if let Some((_, rel)) = rest.split_once('/') {
-            if rel.is_empty() || name.ends_with('/') {
-                continue;
-            }
-            let dest = safe_join(&music_root, rel)?;
-            if let Some(parent) = dest.parent() {
-                fs::create_dir_all(parent)?;
-            }
-            let mut file = archive.by_name(name)?;
-            let mut out = File::create(&dest)?;
-            std::io::copy(&mut file, &mut out)?;
-            library_files += 1;
+    // The files of the library, shared first.
+    let shared = |name: &str| name.starts_with("libraries/shared/");
+    let (first, then): (Vec<&String>, Vec<&String>) = zip_names
+        .iter()
+        .filter(|name| name.starts_with("libraries/"))
+        .partition(|name| shared(name));
+    for name in first.into_iter().chain(then) {
+        if let Some((_, rel)) = name["libraries/".len()..].split_once('/') {
+            unpack.put(&mut archive, name, rel)?;
         }
     }
-
-    let kord_dest = music_root.join(".kord");
-    let n_kord = extract_prefix(&mut archive, "kord-db/", &kord_dest)?;
-    let n_rekord = extract_prefix(&mut archive, "rekord-db/", &kord_dest)?;
-    library_files += n_kord + n_rekord;
+    for prefix in ["kord-db/", "rekord-db/"] {
+        for name in &zip_names {
+            if let Some(rel) = name.strip_prefix(prefix).filter(|rel| !rel.is_empty()) {
+                unpack.put(&mut archive, name, &format!(".kord/{rel}"))?;
+            }
+        }
+    }
+    let kord_dest = unpack.root().join(".kord");
 
     // Registry: config/accounts.json → global_info → manifest.accounts
     let mut registry: Vec<Account> = Vec::new();
@@ -744,7 +917,7 @@ pub async fn restore_backup(state: &AppState, zip: impl Read + Seek) -> Result<R
     // backup Diego's personal data onto that hub id (and keep the hub id).
     let existing_hub = accounts::ensure_accounts(&data_dir).unwrap_or_default();
     let (registry, id_map) = resolve_restore_account_targets(&registry, &existing_hub);
-    let per_account = remap_account_bundles(per_account, &id_map);
+    let mut per_account = remap_account_bundles(per_account, &id_map);
     if !id_map.is_empty() {
         let remaps: Vec<String> = id_map
             .iter()
@@ -768,6 +941,7 @@ pub async fn restore_backup(state: &AppState, zip: impl Read + Seek) -> Result<R
     let root = music_root.clone();
     let scan_opts = scan::ScanOptions {
         embedded: state.embedded_options(),
+        edition: state.edition,
         ..Default::default()
     };
     let scan_result = tokio::task::spawn_blocking(move || {
@@ -784,7 +958,7 @@ pub async fn restore_backup(state: &AppState, zip: impl Read + Seek) -> Result<R
     // Legacy v2 stores fetched album/track meta in `.kord/rekord.db` (and sparsely in sidecars).
     // Next scans into its own hub DB — merge those fields after indexing paths.
     let (album_meta_merged, track_meta_merged) =
-        match sync_restored_library_metadata(&state.db, &music_root) {
+        match sync_restored_library_metadata(&state.db, unpack.root()) {
             Ok(v) => v,
             Err(e) => {
                 warn!(error = %e, "restore: metadata sync failed");
@@ -795,6 +969,16 @@ pub async fn restore_backup(state: &AppState, zip: impl Read + Seek) -> Result<R
         album_meta_merged,
         track_meta_merged, "restore: library metadata synced"
     );
+
+    let relocated_tracks = if moved {
+        // Older backups do not have it: then the paths alone must do.
+        let songs = read_zip_string(&mut archive, SONGS_ENTRY)?
+            .and_then(|raw| serde_json::from_str::<Vec<SongName>>(&raw).ok())
+            .unwrap_or_default();
+        relocate(&state.db, &songs, &mut per_account)?
+    } else {
+        0
+    };
 
     let album_folder_to_id: BTreeMap<String, i64> = state
         .db
@@ -890,7 +1074,10 @@ pub async fn restore_backup(state: &AppState, zip: impl Read + Seek) -> Result<R
         playlists = pl_n,
         playlist_tracks = tr_n,
         podcast_sources,
-        library_files,
+        library_files = unpack.written,
+        skipped_files = unpack.skipped,
+        relocated_tracks,
+        music_root = %music_root.display(),
         tracks = report.indexed_tracks,
         album_meta_merged,
         track_meta_merged,
@@ -904,11 +1091,15 @@ pub async fn restore_backup(state: &AppState, zip: impl Read + Seek) -> Result<R
         playlists: pl_n,
         playlist_tracks: tr_n,
         podcast_sources,
-        library_files,
+        library_files: unpack.written,
         // The library's tracks: on a hub that already had it most are "unchanged".
         scanned_tracks: report.indexed_tracks + report.unchanged,
         album_meta_merged,
         track_meta_merged,
         access_key: own_settings.access_key.map(KeyOutcome::as_str),
+        music_root: music_root.to_string_lossy().into_owned(),
+        music_root_kept: kept,
+        relocated_tracks,
+        skipped_files: unpack.skipped,
     })
 }

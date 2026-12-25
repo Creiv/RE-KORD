@@ -13,6 +13,18 @@ use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
+/// What a track is, whatever its path: in a backup, to find it again in a library
+/// with other folders.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct SongName {
+    pub rel_path: String,
+    pub title: String,
+    pub artist: String,
+    pub album: String,
+    pub duration_ms: i64,
+}
+
 /// Where a track is on disk.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -1125,6 +1137,23 @@ impl Db {
                 |r| r.get(0),
             )
             .optional()?)
+    }
+
+    /// Every track of the catalog by name.
+    pub fn song_names(&self) -> Result<Vec<SongName>> {
+        let conn = self.read();
+        let mut stmt = conn
+            .prepare("SELECT rel_path, title, artist_name, album_name, duration_ms FROM tracks")?;
+        let rows = stmt.query_map([], |r| {
+            Ok(SongName {
+                rel_path: r.get(0)?,
+                title: r.get(1)?,
+                artist: r.get(2)?,
+                album: r.get(3)?,
+                duration_ms: r.get(4)?,
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
     /// File and cover of these tracks, in the order asked; the ones the

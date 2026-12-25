@@ -8,6 +8,7 @@
 use crate::accounts::{self, Account, DEFAULT_ACCOUNT_ID};
 use crate::db::{
     CuratedAlbumMeta, CuratedTrackMeta, CuratedWrite, Db, PlaylistBackup, PlaylistBackupTrack,
+    SongName,
 };
 use crate::metadata::providers::{DiscogsAlbumExtra, FetchedAlbumMeta, FetchedTrackMeta};
 use crate::scan;
@@ -18,7 +19,7 @@ use anyhow::{bail, Context, Result};
 use rusqlite::{Connection, OpenFlags};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::fs::{self, File};
 use std::io::{BufReader, BufWriter, Cursor, Read, Seek, SeekFrom, Write};
 use std::path::{Component, Path, PathBuf};
@@ -84,6 +85,28 @@ pub struct RestoreReport {
     /// `restored`: the hub had none and now asks for the backup's. Absent: no change.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub access_key: Option<&'static str>,
+    /// The music folder of this hub from now on.
+    pub music_root: String,
+    /// The folder of the backup is not on this machine: this hub's stayed.
+    #[serde(skip_serializing_if = "is_false")]
+    pub music_root_kept: bool,
+    /// The songs are in other folders than on the hub of the backup: how many were
+    /// found again, for favorites, playlists and the rest.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub relocated_tracks: u32,
+    /// Covers and `kord-*.json` not put next to the music: the folder cannot be
+    /// written, or (RE-KORD LITE) that music is not on this device. What the files
+    /// said about songs that are here is in the catalog all the same.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub skipped_files: u32,
+}
+
+fn is_false(b: &bool) -> bool {
+    !b
+}
+
+fn is_zero(n: &u32) -> bool {
+    *n == 0
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -226,6 +249,8 @@ const ACTIVITY_ENTRIES: [&str; 2] = [
     "config/kord-activity.log.jsonl",
     "config/rekord-activity.log.jsonl",
 ];
+/// The songs the accounts speak of, by name ([`crate::db::SongName`]).
+const SONGS_ENTRY: &str = "hub/songs.json";
 /// Largest entry of a backup read into memory (accounts, user states, settings).
 /// Real ones are a few MB; what a small ZIP unpacks to has no limit.
 const RESTORE_TEXT_MAX_BYTES: u64 = 256 * 1024 * 1024;
@@ -280,32 +305,6 @@ fn zip_names(archive: &ZipArchive<impl Read + Seek>) -> Vec<String> {
         .file_names()
         .filter_map(|n| n.ok().map(|n| n.into_owned()))
         .collect()
-}
-
-fn extract_prefix(
-    archive: &mut ZipArchive<impl Read + Seek>,
-    prefix: &str,
-    dest_root: &Path,
-) -> Result<u32> {
-    let mut n = 0u32;
-    for name in zip_names(archive) {
-        if !name.starts_with(prefix) || name.ends_with('/') {
-            continue;
-        }
-        let rel = &name[prefix.len()..];
-        if rel.is_empty() {
-            continue;
-        }
-        let dest = safe_join(dest_root, rel)?;
-        if let Some(parent) = dest.parent() {
-            fs::create_dir_all(parent)?;
-        }
-        let mut file = archive.by_name(&name)?;
-        let mut out = File::create(&dest)?;
-        std::io::copy(&mut file, &mut out)?;
-        n += 1;
-    }
-    Ok(n)
 }
 
 /// How `.kord` personal data meets what the hub already has.
