@@ -4,11 +4,13 @@
  * It is fed from two paths: the connection flow's probe
  * (`connect.svelte.ts`, which already has `/api/v1/health` in hand) and a
  * light background check — at startup, on returning to the foreground, every so often —
- * because the hub can be updated while the client is open.
+ * because the hub can be updated while the client is open. The event stream, which
+ * an update always breaks, says the version when it is back: the check is then at once.
  */
 
 import { accessKeyHeaders, clearAccessKeyRefusal } from "../accessKey";
 import { getServerBaseUrl } from "../config";
+import { hubEvents } from "../hubEvents.svelte";
 import { APP_VERSION } from "../version";
 import { evaluateCompat, type CompatVerdict, type HealthInfo } from "./compat";
 import { isBundledUi, isTauri } from "./env";
@@ -32,6 +34,8 @@ function verdictKey(v: CompatVerdict): string {
 
 class CompatStore {
   verdict = $state<CompatVerdict>({ kind: "ok" });
+  /** Version of the hub at the last check; empty before the first one. */
+  hubVersion = "";
   /** Key of the notice closed by hand: the same notice does not come back until the next change. */
   dismissed = $state(readDismissed());
 
@@ -43,6 +47,7 @@ class CompatStore {
   }
 
   apply(health: HealthInfo | null | undefined) {
+    if (typeof health?.version === "string") this.hubVersion = health.version;
     this.verdict = evaluateCompat({
       clientVersion: APP_VERSION,
       bundled: isBundledUi(),
@@ -108,7 +113,12 @@ export function watchHubCompat(): () => void {
   const timer = window.setInterval(() => void checkHubCompat(), RECHECK_MS);
   document.addEventListener("visibilitychange", onVisible);
   window.addEventListener("online", maybe);
+  const offEvents = hubEvents.on((kind, data) => {
+    if (kind !== "hello" || typeof data.version !== "string") return;
+    if (data.version !== (compat.hubVersion || APP_VERSION)) void checkHubCompat();
+  });
   return () => {
+    offEvents();
     window.clearInterval(timer);
     document.removeEventListener("visibilitychange", onVisible);
     window.removeEventListener("online", maybe);

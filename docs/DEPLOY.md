@@ -138,8 +138,10 @@ To build the package yourself: `pnpm pack:linux:server` writes it to `release/li
 `install.sh` creates the `rekord` system user, copies the program to `/opt/rekord`
 (`PREFIX` overrides it), installs `rekord-server.service` and, the first time only,
 `/etc/default/rekord-server` (`DATA` overrides `/var/lib/rekord`). Running it again from a
-newer package stops the service, replaces the program files and starts it again; data and
-`/etc/default/rekord-server` are kept.
+newer package stops the service, replaces the program files and starts it again, in the same
+folders (`PREFIX` and `DATA` need not be repeated); data, `/etc/default/rekord-server` and a
+`rekord-server.service` changed by hand are kept. What you add with
+`sudo systemctl edit rekord-server` lives in a file of its own, which no update touches.
 
 The unit is hardened (`ProtectSystem=strict`, `ProtectHome=read-only`, `NoNewPrivileges`,
 `PrivateTmp`, `PrivateDevices`, kernel protections) and may only write `/var/lib/rekord`.

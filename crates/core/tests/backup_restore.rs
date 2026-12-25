@@ -17,6 +17,7 @@ use rekord_core::user_state;
 use serde_json::json;
 use std::io::{Cursor, Read, Write};
 use std::path::Path;
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 use support::{multipart_file, req, From, Hub};
 use zip::write::SimpleFileOptions;
@@ -436,4 +437,155 @@ async fn a_backup_that_reaches_outside_the_library_changes_nothing() {
     assert_eq!(before, after);
     assert!(!hub.root.join("Artist").exists());
     assert!(!hub.base.join("outside.txt").exists());
+}
+
+/// Favorites as the pages list them, newest first.
+fn listed_favorites(hub: &Hub) -> Vec<String> {
+    let list = hub.state.db.list_favorites("default").unwrap();
+    list.into_iter().map(|t| t.track.rel_path).collect()
+}
+
+const THREE: &str = "Artist/Album/03 - Three.wav";
+
+#[tokio::test]
+async fn favorites_come_back_in_their_order() {
+    let old = Hub::new("bk-fav-order");
+    for rel in [ONE, TWO, THREE] {
+        old.file(rel, &wav());
+    }
+    old.state.run_scan_blocking().await.unwrap();
+    for rel in [TWO, THREE, ONE] {
+        let id = old.state.db.track_id_by_rel(rel).unwrap().unwrap();
+        old.state.db.add_favorite("default", id).unwrap();
+        tokio::time::sleep(Duration::from_millis(2)).await;
+    }
+    assert_eq!(listed_favorites(&old), [ONE, THREE, TWO]);
+    let (zip, _) = build_backup_zip(&old.state).unwrap();
+
+    let new = Hub::new("bk-fav-order-new");
+    restore_backup_zip(&new.state, &zip).await.unwrap();
+    assert_eq!(listed_favorites(&new), [ONE, THREE, TWO]);
+    // And in the backup of that hub.
+    let again = new.state.db.export_favorite_rel_paths("default").unwrap();
+    assert_eq!(again, [ONE, THREE, TWO]);
+}
+
+/// RE-KORD 4 added the newest at the end of its list.
+#[tokio::test]
+async fn legacy_favorites_are_listed_newest_first() {
+    let hub = legacy_library("bk-fav-legacy");
+    hub.state.run_scan_blocking().await.unwrap();
+    assert_eq!(listed_favorites(&hub), [TWO, ONE]);
+}
+
+/// ID3v2.3 MP3 with a genre (silent audio frames).
+fn mp3(genre: &str) -> Vec<u8> {
+    let mut body = b"TCON".to_vec();
+    body.extend_from_slice(&(genre.len() as u32 + 1).to_be_bytes());
+    body.extend_from_slice(b"\0\0\0");
+    body.extend_from_slice(genre.as_bytes());
+    let size = body.len() as u32;
+    let mut out = b"ID3\x03\0\0".to_vec();
+    out.extend([21, 14, 7, 0].map(|shift| ((size >> shift) & 0x7f) as u8));
+    out.extend_from_slice(&body);
+    for _ in 0..8 {
+        out.extend_from_slice(&[0xFF, 0xFB, 0x90, 0x00]);
+        out.extend_from_slice(&[0u8; 417 - 4]);
+    }
+    out
+}
+
+/// The genre typed on an album is also the one of its songs, and the backup has it
+/// with the album: on another hub it goes back to them all, except the songs with a
+/// genre of their own.
+#[tokio::test]
+async fn the_genre_typed_on_an_album_comes_back_to_its_songs() {
+    const SONG: &str = "Artist/Album/01 - One.mp3";
+    const OWN: &str = "Artist/Album/02 - Two.mp3";
+    const LATER: &str = "Artist/Album/03 - Three.mp3";
+    let genre = |hub: &Hub, rel: &str| {
+        let track = hub.state.db.track_by_rel(rel).unwrap().unwrap();
+        track.genre.unwrap()
+    };
+    let old = Hub::new("bk-album-genre");
+    for rel in [SONG, OWN] {
+        old.file(rel, &mp3("Rock"));
+    }
+    old.state.run_scan_blocking().await.unwrap();
+    for (path, body) in [
+        (
+            "/api/v1/album-info/save",
+            json!({ "albumPath": "Artist/Album", "patch": { "genre": "Jazz; Bossa" } }),
+        ),
+        (
+            "/api/v1/track-info/save",
+            json!({ "relPath": OWN, "patch": { "genre": "Dub" } }),
+        ),
+    ] {
+        let save = req(Method::POST, path).from(From::Local).json(body);
+        assert_eq!(old.send(save.build()).await.status, StatusCode::OK);
+    }
+    let (zip, _) = build_backup_zip(&old.state).unwrap();
+
+    let new = Hub::new("bk-album-genre-new");
+    for rel in [SONG, OWN] {
+        new.file(rel, &mp3("Rock"));
+    }
+    new.state.run_scan_blocking().await.unwrap();
+    std::fs::remove_dir_all(&old.root).unwrap();
+    restore_backup_zip(&new.state, &zip).await.unwrap();
+    assert_eq!(genre(&new, SONG), "Jazz; Bossa");
+    assert_eq!(genre(&new, OWN), "Dub");
+
+    // A song that joined the album later has the genre of its tags, also after a
+    // backup is restored on the hub where it was made.
+    new.file(LATER, &mp3("Ska"));
+    new.state.run_scan_blocking().await.unwrap();
+    let (zip, _) = build_backup_zip(&new.state).unwrap();
+    restore_backup_zip(&new.state, &zip).await.unwrap();
+    assert_eq!(genre(&new, SONG), "Jazz; Bossa");
+    assert_eq!(genre(&new, LATER), "Ska");
+}
+
+/// How the library is read and followed comes back with the backup at once, not at
+/// the next start.
+#[tokio::test]
+async fn library_settings_are_used_at_once_after_a_restore() {
+    use rekord_core::embedded::{EmbeddedPriority, EmbeddedSettings};
+    let asked_again = |hub: &Hub| hub.state.embedded_reread_gen.load(Ordering::SeqCst);
+    let settings = EmbeddedSettings {
+        priority: EmbeddedPriority::Embedded,
+        embed_downloads: false,
+        ..Default::default()
+    };
+    let old = Hub::new("bk-library-settings");
+    {
+        let mut cfg = old.state.config.lock().unwrap();
+        cfg.save_embedded_settings(settings).unwrap();
+        cfg.save_watch_library(false).unwrap();
+    }
+    let (zip, _) = build_backup_zip(&old.state).unwrap();
+    std::fs::remove_dir_all(&old.root).unwrap();
+
+    let new = Hub::new("bk-library-settings-new");
+    new.file(ONE, &wav());
+    new.state.run_scan_blocking().await.unwrap();
+    restore_backup_zip(&new.state, &zip).await.unwrap();
+    // The songs it already had were read with the other priority.
+    assert_eq!(asked_again(&new), 1);
+    {
+        let cfg = new.state.config.lock().unwrap();
+        assert_eq!(cfg.embedded, settings);
+        assert!(!cfg.watch_library);
+    }
+    assert!(new.state.db.prefers_embedded());
+    restore_backup_zip(&new.state, &zip).await.unwrap();
+    assert_eq!(asked_again(&new), 1, "nothing changed this time");
+
+    // On a phone there is no switch for these: a computer's must not get there.
+    let (phone, _) = Hub::lite("bk-library-settings-lite");
+    restore_backup_zip(&phone.state, &zip).await.unwrap();
+    let cfg = phone.state.config.lock().unwrap();
+    assert_eq!(cfg.embedded, EmbeddedSettings::default());
+    assert!(cfg.watch_library);
 }

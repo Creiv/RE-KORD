@@ -106,7 +106,8 @@ journalctl -u rekord-server -f
 `install.sh` creates the `rekord` system user, copies the program to `/opt/rekord`,
 installs `rekord-server.service` and, the first time only, `/etc/default/rekord-server`.
 Running it again from a newer package upgrades in place and keeps your data and
-configuration. `PREFIX=/srv/rekord sudo -E ./systemd/install.sh` installs elsewhere.
+configuration. `PREFIX=/srv/rekord sudo -E ./systemd/install.sh` installs elsewhere; an
+update finds that folder by itself.
 
 The unit is hardened (`ProtectSystem=strict`, `ProtectHome=read-only`, `NoNewPrivileges`,
 private `/tmp`) and may only write `/var/lib/rekord`. Two things to adjust for most
