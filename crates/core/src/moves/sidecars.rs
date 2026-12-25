@@ -30,9 +30,12 @@ struct Folder<'a> {
     arrived: BTreeMap<&'a str, Spot<'a>>,
     /// Names of files that are not here any more.
     left: BTreeSet<&'a str>,
-    /// Names of files that came here from another folder: their rows may have
-    /// come along.
-    brought: BTreeSet<&'a str>,
+    /// Other folders that files came here from, by the name they had and by
+    /// the one they have: their sidecar may have come along, and have taken the
+    /// place of the one that was here.
+    sources: BTreeSet<&'a str>,
+    /// Files went from here to another folder, or the other way round.
+    mixed: bool,
 }
 
 fn split(rel: &str) -> Spot<'_> {
@@ -44,25 +47,25 @@ pub(super) fn follow(db: &Db, root: &Path, moved: &Moved<'_>) -> Result<bool> {
     if !root.is_dir() {
         return Ok(false);
     }
-    // Where what was in a folder is now.
     let mut folders: BTreeMap<&str, Folder<'_>> = BTreeMap::new();
-    for old in moved
-        .tracks
-        .iter()
-        .map(|t| t.old)
-        .chain(moved.lost.iter().copied())
-    {
+    // Names of the files that left each folder.
+    let mut had: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
+    let lost = moved.lost.iter().copied();
+    for old in moved.tracks.iter().map(|t| t.old).chain(lost) {
         let (from, name) = split(old);
-        let at = folders.entry(moved.place(from)).or_default();
-        at.left.insert(name);
+        had.entry(from).or_default().insert(name);
+        let now = folders.entry(moved.place(from)).or_default();
+        now.left.insert(name);
     }
     for t in &moved.tracks {
         let ((from, old), (to, new)) = (split(t.old), split(t.new));
-        let from = moved.place(from);
+        let at = moved.place(from);
         let here = folders.entry(to).or_default();
-        here.arrived.insert(new, (from, old));
-        if from != to {
-            here.brought.insert(old);
+        here.arrived.insert(new, (at, old));
+        here.sources.extend([from, at].iter().filter(|s| **s != to));
+        if at != to {
+            here.mixed = true;
+            folders.entry(at).or_default().mixed = true;
         }
     }
     if is_away(db, root, &folders)? {
@@ -99,7 +102,20 @@ pub(super) fn follow(db: &Db, root: &Path, moved: &Moved<'_>) -> Result<bool> {
         done &= written(
             &dir,
             sidecar::mutate_tracks(&dir, |rows| {
-                let now = folder.rows(at, rows, &known, &away);
+                let mut now = folder.rows(at, rows, &known, &away);
+                // A row of nobody may have come with the files, and be of one
+                // that went elsewhere or stayed where they were.
+                let of_others = |name: &str| {
+                    let left = |from: &str| had.get(from).is_some_and(|names| names.contains(name));
+                    left(at) || folder.sources.iter().any(|from| left(from))
+                };
+                now.retain(|name, _| known.contains_key(name) || !of_others(name));
+                if now.keys().any(|name| !known.contains_key(name)) {
+                    for from in &folder.sources {
+                        let there = db.curated_tracks_in(from)?;
+                        now.retain(|name, _| known.contains_key(name) || !there.contains_key(name));
+                    }
+                }
                 let changed = now != *rows;
                 *rows = now;
                 Ok((changed, ()))
@@ -148,10 +164,8 @@ impl Folder<'_> {
         away: &HashMap<Spot<'_>, Value>,
     ) -> Row {
         let mut rows = there.clone();
-        for name in self.left.iter().chain(&self.brought) {
-            if self.left.contains(name) || !known.contains_key(*name) {
-                rows.remove(*name);
-            }
+        for name in &self.left {
+            rows.remove(*name);
         }
         for (name, track) in known {
             let name = name.as_str();
@@ -160,8 +174,8 @@ impl Folder<'_> {
                 Some(spot) => (away.get(spot), spot.1),
                 // A file that came after.
                 None if self.left.contains(name) => (None, name),
-                // One that was here: its row may be of the files that came.
-                None if !self.brought.is_empty() => (there.get(name), name),
+                // One that was here all along.
+                None if self.mixed => (there.get(name), name),
                 None => continue,
             };
             match track_row(row, was, name, track) {
@@ -300,7 +314,7 @@ fn follow_albums(
     }
     // Another album's may have come over the one of an album that was there.
     for (&at, folder) in folders {
-        if folder.brought.is_empty() {
+        if !folder.mixed {
             continue;
         }
         let mut dir = at;

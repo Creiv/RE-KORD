@@ -135,10 +135,10 @@ fn leave(conn: &Connection, id: i64, old: &str) -> Result<()> {
     Ok(())
 }
 
-/// `taken`: what waits at the new path is for the file that was there.
-fn arrive(conn: &Connection, id: i64, mv: &TrackMove<'_>, taken: bool) -> Result<()> {
+fn arrive(conn: &Connection, id: i64, mv: &TrackMove<'_>) -> Result<()> {
     let new = mv.new_rel;
-    if taken {
+    if mv.taken {
+        // They wait for the file that was there.
         drop_parked_links(conn, new)?;
     } else {
         attach_parked_links(conn, new, id)?;
@@ -299,12 +299,6 @@ impl Db {
         let mut conn = self.lock();
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let mut log: Vec<(String, String)> = read_meta(&tx, MOVED_KEY)?;
-        // A file that goes back to where it was finds only things of its own.
-        let went: HashMap<&str, &str> = log
-            .iter()
-            .map(|(old, now)| (old.as_str(), now.as_str()))
-            .collect();
-        let taken = |mv: &TrackMove<'_>| mv.taken && went.get(mv.new_rel) != Some(&&*mv.old_rel);
         let mut rows: Vec<(i64, Option<i64>, &TrackMove<'_>)> = Vec::with_capacity(moves.len());
         let mut done: Vec<MovedTrack> = Vec::with_capacity(moves.len());
         {
@@ -333,7 +327,7 @@ impl Db {
                         old: mv.old_rel.clone(),
                         new: mv.new_rel.to_string(),
                         from,
-                        taken: taken(mv),
+                        taken: mv.taken,
                     });
                 }
             }
@@ -347,7 +341,7 @@ impl Db {
         for (id, album_id, mv) in rows {
             // One that moves as well is not in the way.
             if let Some(there) = track_id(&tx, mv.new_rel)?.filter(|there| !ids.contains(there)) {
-                if !taken(mv) {
+                if !mv.taken {
                     // Lyrics count as edited on rows from before 5.1: only those
                     // a person typed (or emptied) do here.
                     let edited: i64 = tx.query_row(
@@ -377,7 +371,7 @@ impl Db {
             leave(&tx, *id, &mv.old_rel)?;
         }
         for (id, mv) in &moving {
-            arrive(&tx, *id, mv, taken(mv))?;
+            arrive(&tx, *id, mv)?;
         }
         let albums = move_albums(&tx, &left, &ids, &scene.gone)?;
         let count = done.len() as u64;
