@@ -194,7 +194,7 @@ Service lifecycle: it is bound by the activity for the session, and started on t
 only allows a foreground service to start from the foreground, which is where that tap
 happens). It stays in the foreground while the page plays or means to play, and for
 **an hour after a pause** (5.3 used Media3's default of 10 minutes; a play from the car
-after a stop found the WebView asleep and on some phones never started), or as
+after a stop then has to get back into the foreground, which some phones refuse), or as
 long as an interruption may still be resumed; then it leaves the foreground and keeps the
 notification. It stops when the queue empties, when the notification is dismissed or when
 the activity dies. That last one is not a detail: the audio lives in the WebView, so
@@ -286,9 +286,22 @@ change): resuming`). Unit tests: `./gradlew :app:testUniversalDebugUnitTest` fro
 
 #### Screen off, network, car
 
-With the screen off the page is hidden: Chromium throttles its timers to once a second (and
-to once a minute after five silent minutes), the CPU sleeps as soon as no audio comes out
-(between two tracks), and Wi-Fi drops into power save. What the app does about it:
+With the screen off the page is hidden: Chromium throttles its timers to once a second and,
+once it is silent too, freezes it, the CPU sleeps as soon as no audio comes out (between two
+tracks), and Wi-Fi drops into power save. What the app does about it:
+
+- **A frozen page is woken first.** Chromium used to freeze a hidden, silent page after five
+  minutes; since version 139 it is one. In a frozen page `evaluateJavascript` still runs and
+  answers, but events, timers and downloads wait until the page is visible again: a play from
+  the car was taken, answered `true` and left without sound until the screen was turned on
+  (measured on a Xiaomi with WebView 159: fine after 75 s of pause, nothing after 160 s).
+  Nothing in the WebView's API unfreezes a page, so `RekordMediaBridge.wake` tells the
+  WebView that its window is visible (`dispatchWindowVisibilityChanged`) before each command,
+  and the truth again 2 s after the music starts, or after 30 s. The watchdog and network
+  changes do the same while the page should sound and does not (a tunnel, a dead zone), and so
+  do Cast events, since the page is silent while casting. Because of this `visibilityState`
+  may say `visible` with the phone in a pocket: code that wants to know whether somebody is
+  looking uses `pageInBackground()` (`nativeMedia.ts`), which asks the shell.
 
 - **Foreground across pauses.** Before 5.1 the service left the foreground at every pause.
   A call or another app pausing the track, then the track resuming from the background,
@@ -302,7 +315,8 @@ to once a minute after five silent minutes), the CPU sleeps as soon as no audio 
   service treats it like playing.
 - **Locks.** While the page plays or means to play: a partial wake lock (10 min timeout,
   re-armed every 10 s) and a `WIFI_MODE_FULL_HIGH_PERF` Wi-Fi lock (`LOW_LATENCY` only
-  applies with the screen on and the app in front). Released on pause, and after 10 minutes
+  applies with the screen on and the app in front; from Android 14 the system treats the
+  first like the second, so there it does nothing with the screen off). Released on pause, and after 10 minutes
   of wanting to play with nothing playing (hub gone for good). Not held while casting: no
   audio goes through the phone, and a session can last hours. `RekordCast` takes a 10 s
   wake lock instead on each event the page must answer (a player-state change such as
@@ -411,6 +425,12 @@ What happens now (`RekordMediaService.requestPlay`):
   subtitle; with `EXTRA_RECENT` (the system's media resumption) the item is the track
   itself. Playing it is a remote play as above. No queue is listed: the queue lives in the
   page.
+
+**A page that gives no sign of life.** Five seconds after a play from outside (repeating it
+does not put it off) a page that has neither played nor said that it is loading is left alone:
+the standby player described below plays, the page is sent a pause, so that the play it still
+holds does not start a second music, and takes over from that second when the app is on the
+screen again (`onPageInFront`).
 
 **A page that does not answer.** The page runs in a process of its own. Frozen by the
 system it does not refuse a command: every `evaluateJavascript` waits in line, and they all

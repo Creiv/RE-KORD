@@ -48,6 +48,37 @@ class RemotePlayTest {
     }
 
     @Test
+    fun aSilentPageIsNotWaitedForUntilTheEnd() {
+        val r = RemotePlayRequest(silentMs = 5_000L)
+        assertEquals(null, r.silentLeft(0L))
+        r.begin(now = 1_000L, pageAlive = true)
+        assertEquals(5_000L, r.silentLeft(1_000L))
+        // The car repeats the play every second: that must not put it off.
+        r.begin(now = 4_000L, pageAlive = true)
+        assertEquals(2_000L, r.silentLeft(4_000L))
+        assertEquals(0L, r.silentLeft(6_000L))
+        assertTrue("the page may still answer", r.pending)
+        // It did, or a pause came: nothing to stand in for.
+        assertTrue(r.onPageState(playing = false, wantsPlay = true))
+        assertEquals(null, r.silentLeft(6_000L))
+        // A new request starts from its own time.
+        r.begin(now = 60_000L, pageAlive = true)
+        assertEquals(5_000L, r.silentLeft(60_000L))
+        r.cancel()
+        assertEquals(null, r.silentLeft(60_000L))
+    }
+
+    @Test
+    fun aPageStillLoadingIsNotASilentOne() {
+        val r = RemotePlayRequest(silentMs = 5_000L)
+        r.begin(now = 0L, pageAlive = false)
+        assertEquals(null, r.silentLeft(20_000L))
+        // It has come up meanwhile: its time starts now.
+        r.begin(now = 20_000L, pageAlive = true)
+        assertEquals(5_000L, r.silentLeft(20_000L))
+    }
+
+    @Test
     fun expiresAtTheDeadline() {
         val r = RemotePlayRequest(windowMs = 10_000L)
         r.begin(now = 5_000L, pageAlive = true)

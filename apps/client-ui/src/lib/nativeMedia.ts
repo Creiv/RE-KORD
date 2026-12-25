@@ -38,6 +38,8 @@ type NativeMediaBridge = {
   queue?: (json: string) => void;
   /** The shell's kept log (5.5+): the last few hundred lines, oldest first. */
   recentLog?: () => string;
+  /** Is the app on the screen (5.5+)? See `pageInBackground`. */
+  inFront?: () => boolean;
 };
 
 /**
@@ -164,6 +166,23 @@ export function nativeLog(message: string): void {
     target.log(message);
   } catch {
     /* */
+  }
+}
+
+/**
+ * Nobody is looking at the page. `visibilityState` alone is not enough on Android: the
+ * shell tells a frozen page that it is visible, phone in the pocket, so that it can
+ * run a play from the car (RekordMediaBridge.wake).
+ */
+export function pageInBackground(): boolean {
+  if (typeof document === "undefined") return false;
+  if (document.visibilityState === "hidden") return true;
+  const target = bridge();
+  if (typeof target?.inFront !== "function") return false;
+  try {
+    return !target.inFront();
+  } catch {
+    return false;
   }
 }
 

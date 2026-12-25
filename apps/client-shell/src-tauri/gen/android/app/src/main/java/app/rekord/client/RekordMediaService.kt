@@ -101,7 +101,7 @@ class RekordMediaService : MediaBrowserServiceCompat() {
     private var started = false
     private var startRefused = false
 
-    /** Plays when there is no page (see [RekordStandby]). */
+    /** Plays when there is no page, or one that does not react (see [RekordStandby]). */
     private val standby by lazy {
         RekordStandby(this) { state ->
             latest = state
@@ -221,6 +221,7 @@ class RekordMediaService : MediaBrowserServiceCompat() {
                 RekordMediaBridge.signal(
                     "rekord:playback-watchdog",
                     "{stalledMs:$stalledMs,otherAudio:$otherAudio}",
+                    silent = !state.playing || stalledMs >= WATCHDOG_MS,
                 )
             }
             applyLocks(state)
@@ -230,6 +231,9 @@ class RekordMediaService : MediaBrowserServiceCompat() {
 
     /** The page did not take a play from outside over in time. */
     private val remotePlayCheck = Runnable { checkRemotePlay() }
+
+    /** The page took a play from outside and has given no sign of life since. */
+    private val silentPageCheck = Runnable { playWithoutPage() }
 
     /** Re-evaluates the foreground state when the pause grace runs out. */
     private val graceCheck = Runnable { latest?.let { render(it) } }
@@ -435,7 +439,11 @@ class RekordMediaService : MediaBrowserServiceCompat() {
                 return
             }
             if (latest?.wantsPlay == true) {
-                RekordMediaBridge.signal("rekord:network", "{available:true,transport:'$transport'}")
+                RekordMediaBridge.signal(
+                    "rekord:network",
+                    "{available:true,transport:'$transport'}",
+                    silent = latest?.playing != true || stallReported,
+                )
             }
         } else {
             if (network != currentNetwork) return
@@ -516,6 +524,7 @@ class RekordMediaService : MediaBrowserServiceCompat() {
             lastRemotePlayAt = 0L
             RekordLog.i("play: the page took it over (${if (state.playing) "playing" else "loading"})")
         }
+        if (state.playing) RekordMediaBridge.onPlaying()
         save(state)
         if (!state.playing || state.positionMs != lastPositionMs) {
             lastPositionMs = state.positionMs
@@ -679,10 +688,38 @@ class RekordMediaService : MediaBrowserServiceCompat() {
         applyLocks(state)
         main.removeCallbacks(remotePlayCheck)
         main.postDelayed(remotePlayCheck, window + 500L)
+        main.removeCallbacks(silentPageCheck)
+        remotePlay.silentLeft(now)?.let { main.postDelayed(silentPageCheck, it) }
         RekordMediaBridge.send("play", source = source, windowMs = window)
         // Opened from the notification, or still starting: the activity is there.
         if (RekordMediaBridge.webView == null && !MainActivity.alive) launchApp()
         render(state)
+    }
+
+    /**
+     * The page had its time to answer a play from outside and did not: whoever pressed
+     * it hears the music from [RekordStandby], and the page takes over when it is seen
+     * again ([onPageInFront]).
+     */
+    private fun playWithoutPage() {
+        val left = remotePlay.silentLeft(SystemClock.elapsedRealtime()) ?: return
+        if (left > 0) {
+            main.postDelayed(silentPageCheck, left)
+            return
+        }
+        if (castTarget != null || !standby.available || RekordMediaBridge.webView == null) return
+        RekordLog.w("play: no sign of life from the page, playing here")
+        cancelRemotePlay("the standby player")
+        // The play is still in the frozen page: without this it would start there too,
+        // from the old second, as soon as the page wakes up.
+        RekordMediaBridge.send("pause")
+        standby.play(latest)
+    }
+
+    private fun handOver() {
+        val detail = standby.handover()
+        RekordLog.i("standby: handing over to the page")
+        RekordMediaBridge.send("takeover", event = "rekord:standby" to detail)
     }
 
     /**
@@ -697,9 +734,7 @@ class RekordMediaService : MediaBrowserServiceCompat() {
             return false
         }
         if (!standby.handoverPending) return false
-        val detail = standby.handover()
-        RekordLog.i("standby: handing over to the page")
-        RekordMediaBridge.send("takeover", event = "rekord:standby" to detail)
+        handOver()
         // Started by hand in the page before it could hear: that is what plays now.
         if (state.playing) {
             standby.release()
@@ -1236,9 +1271,11 @@ class RekordMediaService : MediaBrowserServiceCompat() {
      * `adb shell dumpsys activity service app.rekord.client/.RekordMediaService`: the
      * state now and the kept log, which logcat has long forgotten after a car trip.
      * With `expire-grace` it also ends the pause grace now instead of in an hour, to
-     * test what comes after it (only the shell and the system may call this).
+     * test what comes after it; with `no-wake` a frozen page stays frozen until the next
+     * dump without it (only the shell and the system may call this).
      */
     override fun dump(fd: FileDescriptor?, writer: PrintWriter, args: Array<out String>?) {
+        RekordMediaBridge.neverWake = args?.contains("no-wake") == true
         if (args?.contains("expire-grace") == true) {
             main.post {
                 RekordLog.i("test: pause grace ended by dumpsys")
@@ -1299,9 +1336,10 @@ class RekordMediaService : MediaBrowserServiceCompat() {
         /**
          * In the foreground this long after a pause. Media3's default is 10 minutes; an
          * hour covers the stop at the shop or the lunch break: a play from the car after
-         * it finds the page awake (past the grace the WebView sleeps, and on some phones a
-         * remote play then never reaches it, see docs/ANDROID.md). No locks are held while
-         * paused, so the cost is the notification and a process the system keeps around.
+         * it finds the process and the network allowed to work at once (Chromium freezes
+         * the page long before, [RekordMediaBridge.wake] sees to that). No locks are held
+         * while paused, so the cost is the notification and a process the system keeps
+         * around.
          */
         private const val PAUSE_GRACE_MS = 60 * 60_000L
         /** Page heartbeat while it means to play. */
@@ -1447,6 +1485,18 @@ class RekordMediaService : MediaBrowserServiceCompat() {
                 // service): the music plays on, without notification for now.
                 RekordLog.w("service not started: ${e.javaClass.simpleName}: ${e.message}")
             }
+        }
+
+        /**
+         * The app is on the screen: a page that was there all along, frozen, while
+         * [RekordStandby] played has nothing new to say, so it is told from here. (One
+         * that is still loading is told at its first state, see [holdForHandover].)
+         */
+        fun onPageInFront() {
+            val service = running ?: return
+            if (!service.standby.active || service.standby.handingOver) return
+            if (RekordMediaBridge.webView == null || !RekordMediaBridge.pageSeen) return
+            service.handOver()
         }
 
         /** The page's queue, to play without it (see [RekordStandby]). */

@@ -54,6 +54,8 @@ class FakeStorage {
   get length() { return this.#m.size; }
 }
 
+/** Is the app on the screen? The shell knows, whatever `visibilityState` says. */
+let appInFront = true;
 /** What crossed the Android bridge. */
 const updates = [];
 const queues = [];
@@ -81,6 +83,7 @@ Object.assign(globalThis, {
     stop: () => updates.push(null),
     log: (m) => logs.push(m),
     queue: (json) => queues.push(JSON.parse(json)),
+    inFront: () => appInFront,
   },
 });
 Object.defineProperty(globalThis, "navigator", {
@@ -655,8 +658,8 @@ test("a play() retry pending in the background is dropped by a pause", async () 
 });
 
 // ---- Play as a command: a car sends it twice, a woken page gets it in bursts ----
-const command = (action) =>
-  dispatchEvent(new CustomEvent("rekord:media-action", { detail: { action } }));
+const command = (action, value) =>
+  dispatchEvent(new CustomEvent("rekord:media-action", { detail: { action, value } }));
 
 test("a play sent twice in a row starts the track, it does not pause it again", async () => {
   const a = await start();
@@ -713,6 +716,30 @@ test("a play from the car refused in the background is retried", async () => {
   }
   assert.ok(!a.paused, "played on a later attempt");
   assert.equal(player.playing, true);
+});
+
+test("a page kept awake for the car behaves as in the background", async () => {
+  const a = await start();
+  player.pause();
+  await tick(1200);
+  // The shell tells a frozen page that it is visible, with the phone in a pocket.
+  hide(false);
+  appInFront = false;
+  try {
+    refuseOnce.add("Song 1.mp3");
+    command("play");
+    await tick(300);
+    assert.equal(lastUpdate().wantsPlay, true, "nobody is there to read an error: it is retried");
+    for (let i = 0; i < 4 && a.paused; i++) {
+      await heartbeat();
+      await tick(5_000);
+    }
+    assert.ok(!a.paused, "played on a later attempt");
+    command("seekto", 21);
+    assert.equal(a.currentTime, 21, "without waiting for a frame that is never drawn");
+  } finally {
+    appInFront = true;
+  }
 });
 
 // ---- The Android shell plays while the page is gone (RekordStandby.kt) ----

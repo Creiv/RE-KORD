@@ -20,6 +20,8 @@ class RemotePlayRequest(
     private val windowMs: Long = 15_000L,
     /** Same with no page yet (activity being started, page loading the queue). */
     private val coldStartWindowMs: Long = 45_000L,
+    /** A page that is well says that it plays, or means to, long before this. */
+    private val silentMs: Long = 5_000L,
 ) {
     /** True from the command until the page takes it over, a pause, or the deadline. */
     var pending = false
@@ -30,13 +32,16 @@ class RemotePlayRequest(
         private set
 
     private var deadline = 0L
+    private var askedAt = 0L
 
     /**
-     * Starts the request (a second play while one is pending restarts it).
+     * Starts the request (a second play while one is pending restarts it, but
+     * whoever keeps pressing does not wait longer for [silentLeft]).
      * Returns the window, which is also the delivery window of the command.
      */
     fun begin(now: Long, pageAlive: Boolean): Long {
         val window = if (pageAlive) windowMs else coldStartWindowMs
+        if (!pending || coldStart == pageAlive) askedAt = now
         pending = true
         coldStart = !pageAlive
         deadline = now + window
@@ -61,6 +66,14 @@ class RemotePlayRequest(
         pending = false
         return was
     }
+
+    /**
+     * Milliseconds left to a page that exists to give a sign of life, 0 when it is
+     * time to play without it, null when there is nothing to wait for (no request,
+     * or no page yet, which takes longer).
+     */
+    fun silentLeft(now: Long): Long? =
+        if (!pending || coldStart) null else maxOf(0L, askedAt + silentMs - now)
 
     /** Milliseconds left, or 0 when the request expired now (it is then cleared). */
     fun remaining(now: Long): Long {
