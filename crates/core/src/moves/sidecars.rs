@@ -322,9 +322,7 @@ fn follow_albums(
     }
     // Others stay, but another album's file came over theirs, or theirs went
     // with a folder that has another name.
-    let renamed = moved.folders.iter().flat_map(|(old, new)| [*old, *new]);
-    let mixed = folders.iter().filter(|(_, f)| f.mixed).map(|(at, _)| *at);
-    for mut dir in renamed.chain(mixed) {
+    for mut dir in folders.keys().copied() {
         while dir.contains('/') {
             look(dir, dir);
             dir = folder_of(dir);
