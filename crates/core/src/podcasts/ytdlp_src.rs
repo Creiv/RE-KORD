@@ -87,7 +87,10 @@ fn args_with_cookies(args: Vec<String>, cookies: Option<&Path>) -> Vec<String> {
 }
 
 fn common_args() -> Vec<String> {
-    let mut args = vec!["--no-warnings".to_string(), "--ignore-config".to_string()];
+    let mut args = vec![
+        crate::ytdlp::IGNORE_CONFIG.to_string(),
+        "--no-warnings".to_string(),
+    ];
     args.extend(javascript_args());
     args
 }

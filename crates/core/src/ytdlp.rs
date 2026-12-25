@@ -287,7 +287,7 @@ pub fn build_download_args_with(
             tmpl.trim_start_matches('/')
         );
     }
-    let mut args: Vec<String> = vec!["-f".into(), AUDIO_FORMAT.into()];
+    let mut args: Vec<String> = vec![IGNORE_CONFIG.into(), "-f".into(), AUDIO_FORMAT.into()];
     if let Some(ffmpeg) = &toolchain.ffmpeg {
         args.push("--ffmpeg-location".into());
         args.push(ffmpeg.to_string_lossy().into_owned());
@@ -326,6 +326,12 @@ pub fn build_download_args_with(
     args.push(url.to_string());
     Ok(args)
 }
+
+/// First argument of every run. The yt-dlp settings of the user the hub runs as
+/// (`~/.config/yt-dlp/config`, `/etc/yt-dlp.conf`) are for the terminal: with
+/// `-P` the files land outside the library, an archive skips tracks, an output
+/// option breaks what the hub reads back.
+pub const IGNORE_CONFIG: &str = "--ignore-config";
 
 /// Command line for logs and the `done` event: no absolute paths (program,
 /// ffmpeg, cookies, JS runtime are reduced to names), URL omitted.
@@ -933,6 +939,7 @@ impl ProbeError {
 pub async fn run_json_probe(cfg: &AppConfig, url: &str, timeout_ms: u64) -> Result<Value> {
     let program = ytdlp_program(cfg).await;
     let mut args = vec![
+        IGNORE_CONFIG.into(),
         "-J".into(),
         "--flat-playlist".into(),
         "--no-download".into(),

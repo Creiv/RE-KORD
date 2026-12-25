@@ -478,6 +478,7 @@ pub async fn create_preview_token(
     };
     let program = ytdlp_program(cfg).await;
     let mut args = vec![
+        crate::ytdlp::IGNORE_CONFIG.to_string(),
         "-g".to_string(),
         "-f".to_string(),
         PREVIEW_FORMAT.to_string(),

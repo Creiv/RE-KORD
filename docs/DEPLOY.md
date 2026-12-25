@@ -80,6 +80,11 @@ yt-dlp can be updated without reinstalling (client: *Settings › System › Upd
 or `POST /api/v1/tools/ytdlp/update`): the hub downloads the latest official release,
 verifies its checksum and installs it in `<data dir>/tools/`.
 
+The hub does not read the yt-dlp configuration files of the user it runs as
+(`~/.config/yt-dlp/config`, `/etc/yt-dlp.conf`): options meant for the terminal, such as `-P`,
+would send the downloads outside the library. Cookies are set in the admin panel or with
+`REKORD_YTDLP_COOKIES`; for a proxy set `HTTPS_PROXY` in the hub's environment.
+
 YouTube refuses yt-dlp without a JavaScript runtime ("The page needs to be reloaded").
 The hub picks one in this order and passes it as `--js-runtimes <name>:<path>` to every
 yt-dlp run: `REKORD_YTDLP_JS_RUNTIME`; the bundled `qjs` (`REKORD_YTDLP_JS_BIN`, or `qjs`
