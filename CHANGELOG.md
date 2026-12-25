@@ -112,8 +112,9 @@ one version number covers the hub, the clients and the packages.
   rewrote the tags on the way or the album went to another disk, and everything follows
   them: favourites, playlists, counts, moods, exclusions, the queue, Plectr records (also
   those of a device that was off meanwhile), typed details, the "added" date and the
-  libraries chosen for the other accounts, which never see more than before. Names may also go round (track 1 becomes 2 and 2 becomes 3, two albums that swap
-  names). When two files cannot be told apart they are treated as new, as before.
+  libraries chosen for the other accounts, which never see more than before. Names may also
+  go round (track 1 becomes 2 and 2 becomes 3, two albums that swap names). When
+  two files cannot be told apart they are treated as new, as before.
 - **Docker: the first start failed over and over on Linux.** Docker creates the missing
   `docker-data` folders as root, and the hub, which is not root, could not write in them. The
   compose file hands new, empty folders over before the hub starts; folders with something
