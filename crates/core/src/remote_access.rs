@@ -16,7 +16,7 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::Duration;
-use tokio::io::{AsyncBufReadExt, BufReader};
+use tokio::io::{AsyncBufReadExt, AsyncRead, BufReader};
 use tokio::process::{Child, Command};
 use tokio::sync::oneshot;
 use tracing::{info, warn};
@@ -761,6 +761,22 @@ fn start_tunnel(port: u16, data_dir: PathBuf, cloudflared: Option<PathBuf>) {
             }
         }
 
+        // cloudflared logs for as long as it runs. Somebody must keep reading: with the
+        // pipe full it blocks on the next line, and the tunnel hangs while the hub still
+        // shows it as up. The tasks end with the process (end of file).
+        for lines in [
+            stdout_lines.map(|l| Box::new(l.into_inner()) as Box<dyn AsyncRead + Send + Unpin>),
+            stderr_lines.map(|l| Box::new(l.into_inner()) as Box<dyn AsyncRead + Send + Unpin>),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            tokio::spawn(async move {
+                let mut lines = lines;
+                let _ = tokio::io::copy(&mut lines, &mut tokio::io::sink()).await;
+            });
+        }
+
         // Wait until stop signal or process exit (never hold MutexGuard across await).
         let child_wait = async {
             let child = loop {
@@ -1063,5 +1079,39 @@ mod tests {
             normalize_url_simple("http://abc.trycloudflare.com"),
             Some("https://abc.trycloudflare.com".into())
         );
+    }
+
+    /// cloudflared logs for as long as the tunnel is up. If nobody reads, the pipe fills
+    /// (64 KiB on Linux), it blocks on its next line and the tunnel hangs: up for the
+    /// hub, unreachable from outside. Started with a stand-in, never the real program.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_tunnel_can_log_for_ever() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("rk-tunnel-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let marker = dir.join("logged-it-all");
+        let fake = dir.join("stand-in");
+        // The address, then some 200 KiB of log, then proof of having got there.
+        let script = [
+            "#!/bin/sh",
+            "echo 'INF |  https://made-up-words.trycloudflare.com  |' >&2",
+            "i=0; while [ $i -lt 2600 ]; do echo \"ERR Request failed: context canceled, connIndex=0 event=$i\" >&2; echo \"line $i on the other pipe\"; i=$((i+1)); done",
+            &format!("touch '{}'", marker.display()),
+            "exec sleep 30",
+        ]
+        .join("\n");
+        std::fs::write(&fake, script).unwrap();
+        std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        start_tunnel(1, dir.clone(), Some(fake));
+        let since = std::time::Instant::now();
+        while !marker.exists() && since.elapsed() < Duration::from_secs(8) {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        let logged = marker.exists();
+        kill_child(&mut manager().lock());
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(logged, "blocked on its own log: nobody reads the pipe");
     }
 }
