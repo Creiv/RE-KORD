@@ -171,12 +171,13 @@ struct AlbumMove<'a> {
 /// An album all of whose tracks went to a folder of its own keeps its row:
 /// typed values, "added" date and the accounts' exclusions, which go by id.
 /// Tracks whose files are `gone` altogether do not hold it back, as long as
-/// they are not most of it.
+/// they are not most of it. `earlier`: what was found before in the same scan.
 fn move_albums(
     conn: &Connection,
     left: &BTreeMap<i64, HashMap<&str, usize>>,
     moved: &HashSet<i64>,
     gone: &HashSet<&str>,
+    earlier: &[MovedTrack],
 ) -> Result<Vec<(String, String)>> {
     let mut tracks = conn.prepare("SELECT id, rel_path FROM tracks WHERE album_id = ?1")?;
     let mut key = conn.prepare("SELECT folder_key FROM albums WHERE id = ?1")?;
@@ -214,8 +215,13 @@ fn move_albums(
         }
     }
     // Not into a folder that has an album of its own, unless that one leaves.
-    // A row made for the new folder a moment ago has no tracks left, and one
-    // whose files have all gone or moved is of an album that was.
+    // A row made for the new folder a moment ago has no tracks left, or those of
+    // the same album that were found first; one whose files have all gone or
+    // moved is of an album that was.
+    let found_first: HashMap<&str, &str> = earlier
+        .iter()
+        .map(|t| (t.new.as_str(), t.from.album.as_str()))
+        .collect();
     let mut holder = conn.prepare("SELECT id FROM albums WHERE folder_key = ?1")?;
     loop {
         let leaving: HashSet<i64> = going.iter().map(|a| a.id).collect();
@@ -229,7 +235,9 @@ fn move_albums(
             };
             let mut rows = tracks.query(params![there])?;
             while let Some(r) = rows.next()? {
-                if !moved.contains(&r.get(0)?) && !gone.contains(r.get_ref(1)?.as_str()?) {
+                let rel = r.get_ref(1)?.as_str()?;
+                let is_ours = found_first.get(rel) == Some(&a.old_key.as_str());
+                if !moved.contains(&r.get(0)?) && !gone.contains(rel) && !is_ours {
                     blocked.insert(a.id);
                     break;
                 }
@@ -299,26 +307,41 @@ impl Db {
         let mut conn = self.lock();
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let mut log: Vec<(String, String)> = read_meta(&tx, MOVED_KEY)?;
+        let mut pending: Vec<MovedFiles> = read_meta(&tx, PENDING_KEY)?;
+        // Found in the same scan, by what tells more.
+        let earlier = pending.last().filter(|round| round.scan == scene.scan);
+        let earlier = earlier.cloned().unwrap_or_default();
         let mut rows: Vec<(i64, Option<i64>, &TrackMove<'_>)> = Vec::with_capacity(moves.len());
         let mut done: Vec<MovedTrack> = Vec::with_capacity(moves.len());
         {
             let mut row = tx.prepare(
                 "SELECT t.id, t.album_id, COALESCE(a.folder_key, ''),
-                        COALESCE(a.artist_name, t.artist_name)
+                        COALESCE(a.artist_name, t.artist_name), t.artist_name
                  FROM tracks t LEFT JOIN albums a ON a.id = t.album_id
                  WHERE t.rel_path = ?1",
             )?;
             for mv in moves.iter().filter(|mv| mv.old_rel != mv.new_rel) {
                 let found = row
                     .query_row(params![mv.old_rel], |r| {
-                        Ok((
-                            r.get(0)?,
-                            r.get(1)?,
-                            Place {
-                                album: r.get(2)?,
-                                artist: r.get(3)?,
-                            },
-                        ))
+                        let mut from = Place {
+                            album: r.get(2)?,
+                            artist: r.get(3)?,
+                        };
+                        // Its album has the new name already.
+                        let is_in = |folder: &str| {
+                            let rest = mv.old_rel.strip_prefix(folder);
+                            rest.is_some_and(|rest| rest.starts_with('/'))
+                        };
+                        let mut albums = earlier.albums.iter();
+                        if let Some((old, _)) =
+                            albums.find(|(old, new)| *new == from.album && is_in(old))
+                        {
+                            from = Place {
+                                album: old.clone(),
+                                artist: r.get(4)?,
+                            };
+                        }
+                        Ok((r.get(0)?, r.get(1)?, from))
                     })
                     .optional()?;
                 if let Some((id, album_id, from)) = found {
@@ -373,7 +396,7 @@ impl Db {
         for (id, mv) in &moving {
             arrive(&tx, *id, mv)?;
         }
-        let albums = move_albums(&tx, &left, &ids, &scene.gone)?;
+        let albums = move_albums(&tx, &left, &ids, &scene.gone, &earlier.tracks)?;
         let count = done.len() as u64;
         let news: Vec<(String, String)> = done
             .iter()
@@ -381,7 +404,6 @@ impl Db {
             .collect();
         remember(&mut log, &news);
         put_meta(&tx, MOVED_KEY, &log)?;
-        let mut pending: Vec<MovedFiles> = read_meta(&tx, PENDING_KEY)?;
         if pending.is_empty() {
             // Nobody can have followed what was not there (or cannot be read).
             tx.execute(

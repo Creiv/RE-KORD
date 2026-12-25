@@ -71,8 +71,8 @@ struct World {
     /// As of the last scan.
     known: BTreeMap<u32, Mine>,
     dead: BTreeSet<u32>,
-    /// Written again since then, as by a tag editor. One that also moved may
-    /// not be recognised, and is then another recording.
+    /// Written again since then, as by a tag editor. One that went to another
+    /// album too may not be recognised, and is then another recording.
     retagged: BTreeSet<u32>,
     /// What an account that chose some of the library sees.
     kid: String,
@@ -374,7 +374,7 @@ impl World {
                     }
                 }
             }
-            16 if std::env::var("NO_TAGS").is_err() => {
+            16 => {
                 let all = self.rng.chance(30);
                 for rel in self.files_in(&folder) {
                     if all || rel == file {
@@ -708,10 +708,16 @@ impl World {
         self.dead
             .extend(self.known.keys().filter(|id| !living.contains(id)));
         let told = self.told_by_the_hub();
+        let shown = self.seen_by_the_kid();
         for (rel, id) in &mut self.disk {
-            let moved = self.was.get(id).is_some_and(|was| was != rel);
-            let known = self.known.get(id);
-            if moved && self.retagged.contains(id) && known.is_some_and(|mine| told[rel] != *mine) {
+            let went = |was: &String| album_of(was) != album_of(rel);
+            let Some(mine) = self.known.get(id).filter(|_| self.retagged.contains(id)) else {
+                continue;
+            };
+            let nothing = *mine == Mine::default();
+            let is_another =
+                told[rel] != *mine || (nothing && shown.contains(id) != self.shown.contains(id));
+            if is_another && self.was.get(id).is_some_and(went) {
                 self.log.push(format!("{rel} = {id} is now {}", self.next));
                 self.dead.insert(*id);
                 *id = self.next;

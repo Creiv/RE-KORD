@@ -220,11 +220,13 @@ pub fn match_same_song(vanished: &[SongId], appeared: &[SongId]) -> Vec<(usize, 
 /// The same among those that have no pair in `known`, whatever their titles (one
 /// was typed, the other corrected or made of the file name): the only two in the
 /// album with the very same length. That no track besides them has it is for the
-/// caller to see.
+/// caller to see. `homes`: album folders and those that files of theirs went to,
+/// which may be the same albums under other names.
 pub fn match_same_length(
     vanished: &[SongId],
     appeared: &[SongId],
     known: &[(usize, usize)],
+    homes: &HashSet<(&str, &str)>,
 ) -> Vec<(usize, usize)> {
     let (olds, news): (HashSet<usize>, HashSet<usize>) = known.iter().copied().unzip();
     let mut groups: HashMap<i64, (Vec<usize>, Vec<usize>)> = HashMap::new();
@@ -243,7 +245,8 @@ pub fn match_same_length(
         .flat_map(|(olds, news)| {
             mutual_best(olds, news, |o, n| {
                 let (a, b) = (&vanished[o], &appeared[n]);
-                (a.same_artist(b) && a.same_album(b)).then_some(())
+                let went = homes.contains(&(a.folder.as_str(), b.folder.as_str()));
+                (went || (a.same_artist(b) && a.same_album(b))).then_some(())
             })
         })
         .collect();

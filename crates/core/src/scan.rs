@@ -130,8 +130,8 @@ pub struct ScanReport {
     pub unreadable_dirs: Vec<String>,
     /// Library index epoch after this scan.
     pub index_epoch: u64,
-    /// A scan of some folders that did nothing: files moved in or out of them,
-    /// and only a scan of the whole library sees both sides.
+    /// A scan of some folders that did not do it all: files moved in or out of
+    /// them, and only a scan of the whole library sees both sides.
     #[serde(skip)]
     pub left_to_library: bool,
 }
@@ -388,7 +388,10 @@ pub fn scan_folders(
             }
         }
     }
-    let mut stats = Stats::default();
+    let mut stats = Stats {
+        some_folders: true,
+        ..Default::default()
+    };
     let mut moved_tracks = 0;
     let mut missing = 0;
     let (mut removed_albums, mut removed_artists) = (0, 0);
@@ -431,7 +434,10 @@ pub fn scan_folders(
                 warn!(album = %group.folder_key, error = %err, "album index failed");
             }
         }
-        moves.follow_same_songs(db, &legacy_art, embedded, &mut stats)?;
+        left_to_library = !stats.replaced.is_empty();
+        if !left_to_library {
+            moves.follow_same_songs(db, &legacy_art, embedded, &mut stats)?;
+        }
         moves.settle_new_files(db)?;
         moved_tracks = moves.moved;
         for rel in &indexed {
@@ -447,7 +453,9 @@ pub fn scan_folders(
         db.rebuild_fts()?;
         db.refresh_counts()?;
         db.rebuild_genres()?;
-        if was_finished {
+        // The files read here may be the ones that are missing: the scan of the
+        // library has to know that they are new.
+        if was_finished && missing == 0 && !left_to_library {
             db.delete_meta(UNFINISHED_KEY)?;
         }
         let epoch = db.bump_index_epoch()?;
@@ -814,11 +822,12 @@ impl<'a> Moves<'a> {
                 .collect();
             asked.extend(&pushed);
             let olds = db.song_ids(pushed)?;
-            let more = match_songs(db, &olds, &news)?;
-            found.extend(
-                more.into_iter()
-                    .map(|(o, n)| (olds[o].rel.clone(), unknown[n])),
-            );
+            let known = found.iter().map(|(old, f)| (old.as_str(), f.rel));
+            let more = match_songs(db, &olds, &news, known)?;
+            let more = more
+                .into_iter()
+                .map(|(o, n)| (olds[o].rel.clone(), unknown[n]));
+            found.extend(more);
         }
     }
 
@@ -911,8 +920,10 @@ impl<'a> Moves<'a> {
             gone.push(was);
             new.push(is);
         }
-        let pairs = match_songs(db, &gone, &new)?;
-        if pairs.is_empty() {
+        let found = self.found.iter().map(|(old, new)| (old.as_str(), *new));
+        let pairs = match_songs(db, &gone, &new, found)?;
+        // The rest of them is not in these folders: all or none, as above.
+        if pairs.is_empty() || (stats.some_folders && pairs.len() < gone.len()) {
             return Ok(());
         }
         let to: HashMap<&str, &str> = pairs
@@ -962,10 +973,23 @@ impl<'a> Moves<'a> {
     }
 }
 
-/// `(old, new)` indexes of the same songs.
-fn match_songs(db: &Db, olds: &[SongId], news: &[SongId]) -> Result<Vec<(usize, usize)>> {
+/// `(old, new)` indexes of the same songs. `found`: files that are known to have
+/// moved, by path.
+fn match_songs<'s>(
+    db: &Db,
+    olds: &'s [SongId],
+    news: &'s [SongId],
+    found: impl Iterator<Item = (&'s str, &'s str)>,
+) -> Result<Vec<(usize, usize)>> {
     let mut pairs = match_same_song(olds, news);
-    for (o, n) in match_same_length(olds, news, &pairs) {
+    let mut homes: HashSet<(&str, &str)> = pairs
+        .iter()
+        .map(|&(o, n)| (olds[o].folder.as_str(), news[n].folder.as_str()))
+        .collect();
+    for (old, new) in found {
+        homes.extend(folders_above(old).flat_map(|a| folders_above(new).map(move |b| (a, b))));
+    }
+    for (o, n) in match_same_length(olds, news, &pairs, &homes) {
         if !db.has_another_as_long(&olds[o], &news[n])? {
             pairs.push((o, n));
         }
@@ -1118,6 +1142,9 @@ struct Stats {
     errors: u64,
     /// Tracks whose file is of another length now, and what it is.
     replaced: Vec<(SongId, SongId)>,
+    /// Not the whole library: what was at the path of one of those may be in a
+    /// folder that is not looked at, and its row stays as it is.
+    some_folders: bool,
 }
 
 /// One album worth of files, already resolved to display names.
@@ -1614,6 +1641,9 @@ fn index_group(
                         if is_another_length(was.duration_ms, meta.duration_ms) {
                             let is = meta.song_id(rel, &group.artist, &group.folder_key);
                             replaced.push((was, is));
+                            if stats.some_folders {
+                                continue;
+                            }
                         }
                     }
                     batch.upsert_track(&meta.track_row(RowPlace {

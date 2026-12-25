@@ -7,6 +7,7 @@ mod support;
 use axum::http::Method;
 use rekord_core::backup::{build_backup_zip, restore_backup_zip};
 use rekord_core::scan::scan_library;
+use rekord_core::selection::{read_library_selection, write_library_selection, LibrarySelection};
 use rekord_core::user_state::{load_user_state, update_user_state};
 use serde_json::{json, Value};
 use std::fs;
@@ -359,6 +360,57 @@ fn labels(hub: &Hub) -> Vec<String> {
             Ok(rows.flatten().collect())
         })
         .unwrap()
+}
+
+/// Other tags, and so another size and date.
+fn retag(root: &Path, rel: &str) {
+    let path = root.join(rel);
+    let mut bytes = fs::read(&path).unwrap();
+    bytes.extend(b"LIST\x0c\0\0\0INFOICMT\0\0\0\0");
+    let len = (bytes.len() - 8) as u32;
+    bytes[4..8].copy_from_slice(&len.to_le_bytes());
+    fs::write(&path, bytes).unwrap();
+}
+
+/// An album gets another name, and few or most of its files other tags: they are
+/// recognised one after the other, and it is still that album.
+#[tokio::test]
+async fn an_album_renamed_and_partly_tagged_again() {
+    for tagged in 0..=4 {
+        let hub = Hub::new(&format!("partly-{tagged}"));
+        for i in 1..=4 {
+            put(&hub.root, &format!("ArtA/One/0{i}.wav"), 1500 * i);
+        }
+        put(&hub.root, "ArtA/Two/01.wav", 9000);
+        typed(&hub.root, "ArtA/One", &[("01.wav", "a"), ("04.wav", "d")]);
+        album_typed(&hub.root, "ArtA/One", "Label of One");
+        scan(&hub).await;
+        let kid = rekord_core::accounts::create_account(&hub.data, "Kid").unwrap();
+        let kid = kid.created_account_id.unwrap();
+        let chosen = LibrarySelection {
+            albums: vec!["ArtA/One".into()],
+            ..Default::default()
+        };
+        write_library_selection(&hub.data, &kid, &chosen).unwrap();
+        mv(&hub.root, "ArtA/One", "ArtA/Uno");
+        for i in 1..=tagged {
+            retag(&hub.root, &format!("ArtA/Uno/0{i}.wav"));
+        }
+        scan(&hub).await;
+        assert_eq!(
+            labels(&hub),
+            ["ArtA/Two = -", "ArtA/Uno = Label of One"],
+            "{tagged}"
+        );
+        let label = album_label(&hub.root, "ArtA/Uno");
+        assert_eq!(label.as_deref(), Some("Label of One"), "{tagged}");
+        let now = read_library_selection(&hub.data, &kid).unwrap();
+        assert_eq!(
+            (now.albums, now.tracks, now.artists),
+            (vec!["ArtA/Uno".to_string()], vec![], vec![]),
+            "{tagged}"
+        );
+    }
 }
 
 /// Two album folders swap names; only one has a sidecar.
@@ -733,6 +785,28 @@ async fn a_scan_of_one_folder_leaves_what_came_from_another_to_the_library() {
         let want: Vec<String> = want.iter().map(|(rel, t)| format!("{rel} = {t}")).collect();
         assert_eq!(catalog(&hub), want, "{way:?}");
     }
+}
+
+/// The same when the file that came is one nobody knows, and the one it took the
+/// place of went where another was deleted.
+#[tokio::test]
+async fn a_scan_of_one_folder_gives_no_track_to_another_recording() {
+    let hub = Hub::new("one-folder-new-file");
+    put(&hub.root, "ArtA/One/01.wav", 1000);
+    put(&hub.root, "ArtA/One/02.wav", 3000);
+    put(&hub.root, "ArtA/Two/01.wav", 5000);
+    typed(&hub.root, "ArtA/One", &[("01.wav", "First")]);
+    scan(&hub).await;
+    mv(&hub.root, "ArtA/One/01.wav", "ArtA/Two/01.wav");
+    put(&hub.root, "ArtA/One/01.wav", 7000);
+    hub.state.rescan_path("ArtA/One").await.unwrap();
+    hub.state.rescan_after_change().await.unwrap();
+    let now = [
+        "ArtA/One/01.wav = 01",
+        "ArtA/One/02.wav = 02",
+        "ArtA/Two/01.wav = First",
+    ];
+    assert_eq!(catalog(&hub), now);
 }
 
 async fn moved(hub: &Hub, rel: &str) -> Value {
