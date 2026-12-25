@@ -46,6 +46,9 @@ android {
         versionCode = tauriProperties.getProperty("tauri.android.versionCode", "1").toInt()
         versionName = tauriProperties.getProperty("tauri.android.versionName", "1.0")
         buildConfigField("boolean", "LITE", lite.toString())
+        // The languages of the page. The libraries bring about eighty; the Client keeps
+        // them, for the dialogs of Google Cast.
+        if (lite) resourceConfigurations += listOf("en", "it", "de")
     }
     signingConfigs {
         if (keystoreFile.exists()) {

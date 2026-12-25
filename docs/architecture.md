@@ -44,7 +44,7 @@ flowchart LR
 | `apps/server` | `rekord-server` | The standalone hub binary: CLI flags, environment variables, one-shot restore / legacy sync. |
 | `apps/client-ui` | `@rekord/client-ui` | The client: Svelte 5 + TypeScript + Vite. Player, library, Studio, Plectr, statistics, settings. |
 | `apps/server-ui` | `@rekord/server-ui` | The admin panel served at `/admin`. |
-| `apps/client-shell` | `@rekord/client-shell`, crate `rekord-client` | Tauri 2 shell for desktop and Android. With the `hub` feature it becomes **RE-KORD Server**. |
+| `apps/client-shell` | `@rekord/client-shell`, crate `rekord-client` | Tauri 2 shell for desktop and Android. With the `hub` feature it becomes **RE-KORD Server**, with `lite` **RE-KORD LITE** (Android). |
 | `packages/ui` | `@rekord/ui` | Shared design system: Button, Panel, Field, Tabs, CoverArt, BrandLogo, QR code, fonts. |
 | `scripts/` | | Packaging (`pack.sh`, `pack-macos.sh`), Android build, tool fetchers, version sync, systemd files, Docker builder image. |
 | `modules/`, `modules.manifest.toml` | | Reserved module manifest (see [MODULES.md](MODULES.md)). |
@@ -55,6 +55,9 @@ flowchart LR
 `rekord-core` is an [axum](https://github.com/tokio-rs/axum) application on Tokio.
 `rekord-server` and the RE-KORD Server desktop app both call `rekord_core::run_hub`; the
 desktop app runs it on its own thread and runtime, so the window never waits for it.
+RE-KORD LITE, the Android app for the music on the phone itself, has the same hub inside, for
+its own page only: `lite_hub.rs` starts it, `edition.rs` says what is different there. See
+[ANDROID.md](ANDROID.md#re-kord-lite).
 
 | Area | Modules | Notes |
 |---|---|---|

@@ -80,8 +80,8 @@ one version number covers the hub, the clients and the packages.
 - **Studio: yt-dlp no longer reads the personal configuration** of the user running the hub,
   which could send downloads to another folder or format. If you set a proxy there, set
   `HTTPS_PROXY` for the hub instead.
-- **The hub's program is about a quarter smaller** (22.1 MB on Linux), and so is the Android
-  Client.
+- **The hub's program is about a quarter smaller** (22.1 MB on Linux), and the Android Client
+  about 30% (10.1 MB to download).
 - **Docker: `latest` moves only when a release is published**; an image built by hand no
   longer replaces it.
 - **Android: the app keeps its own media log** (the last few hundred lines of what the

@@ -1,0 +1,18 @@
+#!/usr/bin/env bash
+# In front of the real cargo during `scripts/android-build.sh --release`.
+#
+# The shell is a library of three kinds, and the desktop needs the `rlib`. With that one in
+# the list cargo leaves out the pass over the whole program (`lto`) and says nothing: the
+# library of the phone comes out a quarter larger. The kinds cannot be told apart by system
+# in Cargo.toml, and `cargo build` has no option for it; `cargo rustc` has.
+set -euo pipefail
+REAL=""
+while IFS= read -r found; do
+  [[ "$found" -ef "$0" ]] || { REAL="$found"; break; }
+done < <(type -aP cargo)
+[[ -n "$REAL" ]] || { echo "ERROR: cargo not found" >&2; exit 127; }
+if [[ "${1:-}" == build && " $* " == *" --lib "* && " $* " == *-linux-android* ]]; then
+  shift
+  exec "$REAL" rustc "$@" --crate-type cdylib
+fi
+exec "$REAL" "$@"

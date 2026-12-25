@@ -160,7 +160,8 @@ class Storage {
   /** A track did not open: is it the whole music that cannot be reached? Looks now. */
   async outOfReach(): Promise<boolean> {
     this.now = parseStorage(bridge().state()).storage;
-    if (!this.problem) await this.checkFolder();
+    // A folder that was gone may be there again, and only the hub knows.
+    if (!this.problem || this.problem === "folder") await this.checkFolder();
     return this.problem != null;
   }
 

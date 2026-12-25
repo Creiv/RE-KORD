@@ -594,6 +594,19 @@ pub async fn start_and_wait(state: &AppState) {
     follow_root(state).await;
 }
 
+/// The status, for who asks. In RE-KORD LITE as of now: the page asks when a song does
+/// not open, and the next round, which would find out that the card is out, may be a
+/// minute away.
+pub async fn status(state: &AppState) -> WatcherStatus {
+    let enabled = state.config.lock_or_recover().watch_library;
+    if enabled && state.edition.is_lite() {
+        follow_root(state).await;
+        // A folder that is back has to be looked at: not a minute from now.
+        state.watcher.wake.notify_one();
+    }
+    state.watcher.status(enabled)
+}
+
 pub fn stop(state: &AppState) {
     state.watcher.lock_inner().wanted = false;
     state.watcher.leave_root(false);

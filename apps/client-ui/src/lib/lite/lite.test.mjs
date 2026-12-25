@@ -395,6 +395,25 @@ const scenarios = {
     assert.equal(scans, 1);
   },
 
+  "a music folder that was gone and is there again: a look finds it": async () => {
+    const hub = ownHub({ root: MUSIC });
+    phone({ access: "all" });
+    await (await start()).open();
+    const { session } = await app();
+    const { phoneStorage } = await import("./storage.svelte.ts");
+    const look = async () => {
+      const before = hub.count("POST /api/v1/library/scan");
+      void session.refreshAll({ rescan: true, notify: true });
+      await tick(20_000);
+      return [phoneStorage.problem, hub.count("POST /api/v1/library/scan") - before];
+    };
+    hub.gone = true;
+    assert.deepEqual(await look(), ["folder", 0]);
+    assert.deepEqual(await look(), ["folder", 0]);
+    hub.gone = false;
+    assert.deepEqual(await look(), [null, 1]);
+  },
+
   "the card is taken out: playback stops there, and the queue waits": async () => {
     const root = `${CARD.path}/Music`;
     const hub = ownHub({ root });
