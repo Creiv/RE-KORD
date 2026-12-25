@@ -25,6 +25,7 @@
     trackGenres,
   } from "../../../lib/genres";
   import { fmtDate, i18n, t, tp } from "../../../lib/i18n.svelte";
+  import { phoneStorage } from "../../../lib/lite/storage.svelte";
   import { player } from "../../../lib/player";
   import { prefsRevision } from "../../../lib/prefsRevision.svelte";
   import { session } from "../../../lib/session.svelte";
@@ -124,9 +125,15 @@
     ).sort((a, b) => a.label.localeCompare(b.label, i18n.sortLocale, { numeric: true })),
   );
 
+  /** Genres are written in the files: where they cannot be, the album's dialog says why. */
+  function onlyListens(): boolean {
+    if (phoneStorage.listenOnly) session.openAlbumEdit();
+    return phoneStorage.listenOnly;
+  }
+
   async function applyGenre(token: string, mode: "add" | "remove", target: Track[] = tracks) {
     const g = token.trim();
-    if (!g || !target.length) return;
+    if (!g || !target.length || onlyListens()) return;
     const key = genreLabelKey(g);
     genreBusy = true;
     genreErr = null;
@@ -158,6 +165,7 @@
   }
 
   async function fillGenre(g: string) {
+    if (onlyListens()) return;
     const missing = tracks.filter((tr) => !fieldHasGenreLabel(tr.genre, g));
     if (!missing.length) return;
     const ok = await confirmDialog({ title: tp("albumMeta.addGenreMissingConfirm", missing.length, { g }) });
@@ -287,6 +295,7 @@
               aria-expanded={genrePickerOpen}
               onclick={(e) => {
                 e.stopPropagation();
+                if (onlyListens()) return;
                 genrePickerOpen = !genrePickerOpen;
               }}
             >

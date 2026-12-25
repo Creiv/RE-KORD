@@ -3,6 +3,7 @@
  * curiosità)? Read from the hub's `system/machine-access`, so the panes can say
  * why a control is off instead of failing with a 403 at the last step.
  */
+import { phoneStorage } from "../lite/storage.svelte";
 import { session } from "../session.svelte";
 import { t } from "../i18n.svelte";
 
@@ -31,8 +32,12 @@ class StudioAccess {
     return (session.machineAccess as Access | null) ?? null;
   }
 
-  /** Library writes (Studio). Unknown rights stay optimistic. */
+  /**
+   * Library writes (Studio). Unknown rights stay optimistic. In RE-KORD LITE it is
+   * Android that may have given leave to read only.
+   */
   readonly canWrite = $derived.by(() => {
+    if (phoneStorage.listenOnly) return false;
     const a = this.raw;
     if (!a) return true;
     if (typeof a.canManageLibrary === "boolean") return a.canManageLibrary;
@@ -44,7 +49,11 @@ class StudioAccess {
 
   /** Why writes are off, in plain words; null when allowed. */
   readonly reason = $derived.by(() =>
-    this.canWrite ? null : reasonText(this.raw?.libraryDeniedReason, this.raw),
+    phoneStorage.listenOnly
+      ? t("lite.listenOnly.body")
+      : this.canWrite
+        ? null
+        : reasonText(this.raw?.libraryDeniedReason, this.raw),
   );
 
   /** Why the yt-dlp update is off (machine operation). */

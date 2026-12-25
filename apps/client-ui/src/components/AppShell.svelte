@@ -2,6 +2,7 @@
   import { onMount, type Component } from "svelte";
   import { Banner, Skeleton, isModalOpen, setUiLabels } from "@rekord/ui";
   import { t } from "../lib/i18n.svelte";
+  import { edition } from "../lib/edition";
   import { bindNavHistory } from "../lib/navHistory.svelte";
   import { hubModules } from "../lib/hubModules.svelte";
   import { isExternalTrack } from "../lib/externalItems";
@@ -227,6 +228,9 @@
         <!-- The hub gone away has its own panel (HubOfflinePanel). -->
         {#if session.error && !session.hubOffline}
           <Banner tone="error">{session.error}</Banner>
+        {/if}
+        {#if edition.musicFolder}
+          {#await import("./lite/StorageNotice.svelte") then notice}<notice.default />{/await}
         {/if}
 
         {#if session.view === "dashboard"}

@@ -39,6 +39,8 @@ class Storage {
   private missing = $state(false);
   /** Something of the system is open because of us, and has not answered yet. */
   asking = $state<Asked | null>(null);
+  /** The dialog to choose another music folder is open (`StorageNotice` holds it). */
+  choosing = $state(false);
 
   readonly problem = $derived(storageProblem(this.now, this.folder, this.missing));
   /** Titles, lyrics and covers cannot be written next to the music, nor files deleted. */
@@ -65,9 +67,12 @@ class Storage {
     return picked;
   }
 
-  /** Runs when the music can be read again, or is somewhere else. */
-  onMusicBack(fn: () => void) {
-    this.heard.push(fn);
+  /** Runs when the music can be read again. Returns how to stop. */
+  onMusicBack(fn: () => void): () => void {
+    this.heard = [...this.heard, fn];
+    return () => {
+      this.heard = this.heard.filter((f) => f !== fn);
+    };
   }
 
   private onAnswer(detail: unknown) {
@@ -109,7 +114,9 @@ class Storage {
 
   /** Which folder the hub has, from the hub. */
   async loadFolder(): Promise<string | null> {
-    this.folder = (await api.musicPath()).music_root;
+    const { music_root } = await api.musicPath();
+    if (music_root !== this.folder) forgetTrackFiles();
+    this.folder = music_root;
     if (this.folder) void this.checkFolder();
     return this.folder;
   }
