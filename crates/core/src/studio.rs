@@ -1079,10 +1079,13 @@ async fn youtube_releases(
 
     if stream {
         let (tx, rx) = mpsc::channel::<String>(64);
+        let closing = state.closing.clone();
         tokio::spawn(async move {
-            // The page left: dropping the work also kills the yt-dlp under way.
+            // The page left, or the hub is stopping: dropping the work also kills
+            // the yt-dlp under way.
             tokio::select! {
                 () = tx.closed() => {}
+                () = closing.cancelled() => {}
                 () = stream_releases(&cfg, &url, enrich, &tx) => {}
             }
         });
