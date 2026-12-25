@@ -223,14 +223,16 @@ export const hubs = new Map();
 
 /**
  * One hub: accounts with their tracks and user state. `delay(path)` gives the
- * milliseconds an answer takes; `down` makes it unreachable; `calls` lists
- * every request as "METHOD path?query".
+ * milliseconds an answer takes; `down` makes it unreachable; `gateway` is the
+ * status a tunnel answers with, as a page, while the hub behind it is off;
+ * `calls` lists every request as "METHOD path?query".
  */
 export class FakeHub {
   constructor(origin, { hubId = null, accounts = { default: [] } } = {}) {
     this.origins = [origin];
     this.hubId = hubId;
     this.down = false;
+    this.gateway = 0;
     this.delay = () => 0;
     this.calls = [];
     this.streams = new Set();
@@ -324,6 +326,12 @@ globalThis.fetch = async (input, init = {}) => {
   const account = accountOf(url, headers);
   // Never answered from inside the call, like any request.
   await Promise.resolve();
+  if (hub.gateway) {
+    return new Response("<h1>Tunnel error</h1>", {
+      status: hub.gateway,
+      headers: { "content-type": "text/html" },
+    });
+  }
   const wait = hub.delay(url.pathname + url.search, method);
   const respond = () => {
     const out = hub.handle(method, url, account, init.body ? JSON.parse(init.body) : null);

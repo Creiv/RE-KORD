@@ -20,6 +20,7 @@ import {
 } from "./accessKey";
 import { hubModules } from "./hubModules.svelte";
 import { getSelectedAccountId, type Account, type AccountsResponse } from "./account";
+import { isProxyStatus } from "./api/http";
 import { getServerBaseUrl, setServerBaseUrl } from "./config";
 import { i18n } from "./i18n.svelte";
 import { checkHubCompat, compat } from "./platform/compatState.svelte";
@@ -332,6 +333,13 @@ class ConnectGate {
         this.askKeyAtStart("", probe.detail);
         return true;
       }
+      // Used from this address before (an installed web app opens from its cache):
+      // the hub is only away, so go in as with a saved address.
+      const away =
+        probe.reason === "unreachable" ||
+        probe.reason === "timeout" ||
+        (probe.reason === "http" && isProxyStatus(probe.status));
+      if (away && !mayProbeLocalHub() && getSelectedAccountId()) return true;
     }
     if (!mayProbeLocalHub()) return false;
     const local = await probeHub(LOCAL_HUB, LOCAL_PROBE_TIMEOUT_MS);

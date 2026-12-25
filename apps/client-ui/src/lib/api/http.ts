@@ -67,8 +67,13 @@ export class ApiError extends Error {
   }
 }
 
+/** A proxy or tunnel answering for a hub that is down (Cloudflare adds 520-530). */
+export function isProxyStatus(status: number): boolean {
+  return (status >= 502 && status <= 504) || (status >= 520 && status <= 530);
+}
+
 function isGatewayStatus(status: number): boolean {
-  return status === 502 || status === 503 || status === 504 || status === 500;
+  return isProxyStatus(status) || status === 500;
 }
 
 /** Network-level failure (offline / unreachable), never a hub-side "no". */
@@ -89,7 +94,7 @@ let reachabilityHandler: ReachabilityHandler | null = null;
 /**
  * The session listens here to learn about the hub's reachability from every
  * call, not only from its own refreshes: a request that cannot reach the hub
- * (network error, timeout, gateway 502/503/504) reports `false`, any answer
+ * (network error, timeout, gateway 502/503/504/52x/530) reports `false`, any answer
  * from the hub reports `true`. Aborted calls report nothing.
  */
 export function onHubReachability(fn: ReachabilityHandler | null) {
@@ -219,7 +224,7 @@ export async function fetchHub<R>(
       return fail(e);
     }
     if (toHub) {
-      if (res.status === 502 || res.status === 503 || res.status === 504) {
+      if (isProxyStatus(res.status)) {
         reportReachability(false, new ApiError("http", res.statusText || `HTTP ${res.status}`, { status: res.status }));
       } else {
         reportReachability(true);
