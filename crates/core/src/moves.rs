@@ -364,6 +364,9 @@ struct Moved<'a> {
     tracks: Vec<Trip<'a>>,
     /// Paths left by tracks whose file is gone since.
     lost: Vec<&'a str>,
+    /// Folders they came to in a round that is not the last: maybe with their
+    /// sidecar, which does not say if they went on.
+    stops: HashSet<&'a str>,
     albums: HashMap<&'a str, &'a str>,
     folders: HashMap<&'a str, &'a str>,
 }
@@ -373,9 +376,16 @@ impl<'a> Moved<'a> {
         let mut out = Self {
             tracks: Vec::new(),
             lost: Vec::new(),
+            stops: HashSet::new(),
             albums: names_now(rounds.iter().map(|r| r.albums.as_slice())),
             folders: names_now(rounds.iter().map(|r| r.folders.as_slice())),
         };
+        for round in rounds.iter().rev().skip(1) {
+            let ends = round.tracks.iter();
+            let ends = ends.map(|t| (folder_of(&t.old), folder_of(&t.new)));
+            let stops = ends.filter(|(from, to)| from != to).map(|(_, to)| to);
+            out.stops.extend(stops);
+        }
         let hops = rounds.iter().map(|r| r.tracks.as_slice());
         for (first, last, there) in trips(hops, |t| (&t.old, &t.new)) {
             if there {

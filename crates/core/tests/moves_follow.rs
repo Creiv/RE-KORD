@@ -555,6 +555,44 @@ async fn an_album_that_is_gone_and_whose_name_another_one_took() {
     assert_eq!(labels(&hub), ["ArtA/One = Label of Two"]);
 }
 
+/// Two scans followed together: a sidecar left in a folder that the files only
+/// went through has nothing for the ones that come later.
+#[tokio::test]
+async fn a_folder_the_files_only_went_through() {
+    let hub = Hub::new("through");
+    for i in 1..=3 {
+        put(&hub.root, &format!("ArtA/One/0{i}.wav"), 1500 * i);
+    }
+    typed(
+        &hub.root,
+        "ArtA/One",
+        &[("01.wav", "First"), ("02.wav", "Second")],
+    );
+    scan(&hub).await;
+    for file in ["01.wav", "02.wav", "kord-trackinfo.json"] {
+        mv(
+            &hub.root,
+            &format!("ArtA/One/{file}"),
+            &format!("ArtA/Two/{file}"),
+        );
+    }
+    scan_library(&hub.state.db, &hub.root).unwrap();
+    for file in ["01.wav", "02.wav"] {
+        mv(
+            &hub.root,
+            &format!("ArtA/Two/{file}"),
+            &format!("ArtA/Three/{file}"),
+        );
+    }
+    scan(&hub).await;
+    let theirs = json!({ "01.wav": "First", "02.wav": "Second" });
+    assert_eq!(titles(&hub.root, "ArtA/Three"), theirs);
+    assert_eq!(titles(&hub.root, "ArtA/Two"), json!({}));
+    put(&hub.root, "ArtA/Two/01.wav", 9000);
+    scan(&hub).await;
+    assert!(catalog(&hub).contains(&"ArtA/Two/01.wav = 01".to_string()));
+}
+
 /// The hub was stopped after a scan, and two folders swapped names while it was
 /// off: the sidecars are of the disk of now, and wait for a scan of all of it.
 #[tokio::test]

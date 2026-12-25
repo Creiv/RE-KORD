@@ -73,6 +73,10 @@ pub(super) fn follow(db: &Db, root: &Path, moved: &Moved<'_>) -> Result<bool> {
             }
         }
     }
+    for stop in &moved.stops {
+        let folder = folders.entry(stop).or_default();
+        (folder.mixed, folder.joined) = (true, true);
+    }
     if is_away(db, root, &folders)? {
         return Ok(false);
     }
