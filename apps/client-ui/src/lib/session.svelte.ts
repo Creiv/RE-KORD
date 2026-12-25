@@ -26,6 +26,7 @@ import { getServerBaseUrl, hubIsOnThisDevice, setServerBaseUrl } from "./config"
 import { connectGate, probeHub } from "./connect.svelte";
 import { edition } from "./edition";
 import { hubModules } from "./hubModules.svelte";
+import { phoneStorage } from "./lite/storage.svelte";
 import { cleanHubId, hubScope, localAccountId, noteHub } from "./hubScope";
 import { isExternalTrack } from "./externalItems";
 import { i18n, t, tp } from "./i18n.svelte";
@@ -1357,6 +1358,7 @@ class ClientSession {
         try {
           report = await this.rescanLibrary();
           scanned = true;
+          if (edition.musicFolder) phoneStorage.noteScan(report);
         } catch (e) {
           if (isOfflineError(e)) {
             goOffline(e);
@@ -2231,6 +2233,12 @@ class ClientSession {
     forgetTracksInPrefs({ relPaths: [...gone], trackIds });
     player.reloadExclusionsFromPrefs();
     const keep = (t: Track) => !gone.has(t.rel_path);
+    // The open album says how many tracks it has, also before it is deleted.
+    const album = this.selectedAlbum;
+    const less = album ? this.tracks.filter((t) => t.album_id === album.id && !keep(t)).length : 0;
+    if (album && less) {
+      this.selectedAlbum = { ...album, track_count: Math.max(0, album.track_count - less) };
+    }
     this.tracks = this.tracks.filter(keep);
     this.catalogTracks = this.catalogTracks.filter(keep);
     this.favorites = this.favorites.filter(keep);

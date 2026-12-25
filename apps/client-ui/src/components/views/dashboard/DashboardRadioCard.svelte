@@ -107,6 +107,18 @@
     untrack(() => (picks = pickTiles(MAX_COLS)));
   });
 
+  // Files deleted, or another music folder: a tile that is gone would only fail to play.
+  let listed = new Set<string>();
+  $effect(() => {
+    const catalog = session.catalogTracks;
+    untrack(() => {
+      const before = listed;
+      listed = new Set(catalog.map((tr) => tr.rel_path));
+      const gone = ({ track }: RadioTile) => before.has(track.rel_path) && !listed.has(track.rel_path);
+      if (catalog.length && picks.some(gone)) picks = pickTiles(MAX_COLS);
+    });
+  });
+
   $effect(() => {
     const el = gridEl;
     if (!el || typeof ResizeObserver === "undefined") return;

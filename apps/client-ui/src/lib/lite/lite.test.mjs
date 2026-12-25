@@ -287,6 +287,26 @@ const scenarios = {
     assert.deepEqual(said.map((m) => /lite\.player\.unplayable|Song 1/.test(m)), [true], said.join("\n"));
   },
 
+  "many files gone at once: kept until somebody says they are really gone": async () => {
+    const hub = ownHub({ root: MUSIC });
+    phone({ access: "all" });
+    await (await start()).open();
+    const { session } = await app();
+    const { phoneStorage } = await import("./storage.svelte.ts");
+    const report = { scannedFiles: 10, indexedTracks: 0, removedTracks: 0, missingTracks: 32, pruneSkipped: "…" };
+    hub.extra = (_method, path) => (path === "/api/v1/library/scan" ? report : undefined);
+    const look = async () => {
+      void session.refreshAll({ rescan: true });
+      await tick(2000);
+      return phoneStorage.lost;
+    };
+    assert.deepEqual(await look(), { tracks: 32, empty: false });
+    report.scannedFiles = 0;
+    assert.deepEqual(await look(), { tracks: 32, empty: true });
+    delete report.pruneSkipped;
+    assert.equal(await look(), null);
+  },
+
   "the card is taken out: playback stops there, and the queue waits": async () => {
     const root = `${CARD.path}/Music`;
     const hub = ownHub({ root });

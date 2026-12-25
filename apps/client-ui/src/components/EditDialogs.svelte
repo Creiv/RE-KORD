@@ -391,6 +391,11 @@
     }
   }
 
+  /** The question opens under what the dialog shows, and its buttons with it. */
+  function intoView(node: HTMLElement) {
+    node.scrollIntoView({ block: "nearest" });
+  }
+
   async function deleteAlbumFromDisk() {
     const a = session.selectedAlbum;
     if (!a || deleteBusy) return;
@@ -610,7 +615,7 @@
       </div>
     </div>
     {#if deleteAsk}
-      <div class="meta-danger" role="alert">
+      <div class="meta-danger" role="alert" use:intoView>
         <p class="meta-danger__text">{t("trackMeta.deleteWarn")}</p>
         <p class="meta-danger__path">{session.editTrack.rel_path}</p>
         <div class="meta-danger__actions">
@@ -726,11 +731,12 @@
       </div>
     {/if}
     {#if deleteAsk}
-      <div class="meta-danger" role="alert">
+      <div class="meta-danger" role="alert" use:intoView>
         <p class="meta-danger__text">
           {tp("albumMeta.deleteWarn", a.track_count)}
         </p>
-        <p class="meta-danger__path">{a.folder_key}</p>
+        <!-- In LITE an album is what the tags say: there may be no such folder. -->
+        {#if !edition.musicFolder}<p class="meta-danger__path">{a.folder_key}</p>{/if}
         <div class="meta-danger__actions">
           <Button variant="ghost" disabled={deleteBusy} onclick={() => (deleteAsk = false)}
             >{t("trackMeta.editCancel")}</Button

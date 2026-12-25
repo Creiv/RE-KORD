@@ -4,7 +4,7 @@
  * the shell tells when access or cards change, and the folder is looked up when the
  * app comes back in front.
  */
-import { api, ApiError } from "../api";
+import { api, ApiError, type ScanReport } from "../api";
 import { LITE_BRIDGE } from "../edition";
 import {
   NO_STORAGE,
@@ -37,6 +37,11 @@ class Storage {
   folder = $state<string | null>(null);
   /** The hub does not find it. */
   private missing = $state(false);
+  /**
+   * The last look somebody asked for did not find many tracks, or any at all
+   * (`empty`): the hub keeps them until it is told that they are really gone.
+   */
+  lost = $state.raw<{ tracks: number; empty: boolean } | null>(null);
   /** Something of the system is open because of us, and has not answered yet. */
   asking = $state<Asked | null>(null);
   /** The dialog to choose another music folder is open (`StorageNotice` holds it). */
@@ -130,6 +135,13 @@ class Storage {
     forgetTrackFiles();
     this.folder = music_root;
     this.missing = false;
+    this.lost = null;
+  }
+
+  noteScan(report: ScanReport | null) {
+    this.lost = report?.pruneSkipped
+      ? { tracks: report.missingTracks ?? 0, empty: report.scannedFiles === 0 }
+      : null;
   }
 
   async checkFolder(): Promise<void> {

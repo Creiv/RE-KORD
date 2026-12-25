@@ -478,6 +478,10 @@ export type ScanReport = {
   removedArtists: number;
   mode: string;
   music_root: string;
+  /** Tracks whose file was not found. */
+  missingTracks?: number;
+  /** Too many at once to forget them without asking: they are still in the library. */
+  pruneSkipped?: string;
 };
 
 export type LibraryLayoutConfig = {
