@@ -23,14 +23,16 @@ one version number covers the hub, the clients and the packages.
   the phone, without a cable.
 
 - **Docker: the hub can run as you.** `REKORD_UID` and `REKORD_GID` in `.env` say who the
-  hub runs as and whose its files are (uid 10001 as before when they are not set).
+  hub runs as and whose its files are (uid 10001 as before when they are not set). They take
+  the place of a `user:` line added to the compose file; with a rootless engine write 0 for
+  both.
 - **Restoring a backup asks first** in *Settings › System* too, as the admin panel does:
   it used to start as soon as the ZIP was picked, the wrong one included.
 
 - **Android: less work with the screen off.** The notification, the lock screen and the
   Bluetooth controls were rewritten in full, cover included, every five seconds of music
   only to move the position, which Android works out by itself. Now they are when something
-  they show changes.
+  they show changes, and the notification once more a moment later.
 
 ### Fixed
 
@@ -40,8 +42,9 @@ one version number covers the hub, the clients and the packages.
   the same files under another name or folder, also when a tag editor (Picard, beets)
   rewrote the tags on the way or the album went to another disk, and everything follows
   them: favourites, playlists, counts, moods, exclusions, the queue, typed details, the
-  "added" date and the libraries chosen for the other accounts. When two files cannot be
-  told apart they are treated as new, as before.
+  "added" date and the libraries chosen for the other accounts, which never see more than
+  before. Names may also go round (track 1 becomes 2 and 2 becomes 3, two albums that swap
+  names). When two files cannot be told apart they are treated as new, as before.
 - **Docker: the first start failed over and over on Linux.** Docker creates the missing
   `docker-data` folders as root, and the hub, which is not root, could not write in them. The
   compose file hands new, empty folders over before the hub starts; folders with something
@@ -50,8 +53,9 @@ one version number covers the hub, the clients and the packages.
 - **Restoring a backup older than the access key opened the hub to everyone** at the next
   restart, without a word. The key set on the hub now stays, whatever the backup has. The
   other way round, a hub without a key takes the one of a protected backup at once instead
-  of at some later restart, and says so. Settings that cannot be read back are ignored
-  instead of emptying the hub's.
+  of at some later restart, and says so. Remote administration also stays as it is on this
+  hub: it went off without a word. Settings that cannot be read back are ignored instead of
+  emptying the hub's.
 - **A refused restore left the other computer's settings behind**: when the music folder of
   the backup does not exist on this machine nothing is changed any more. And a restore on
   a hub that already had the library no longer says "0 tracks".
