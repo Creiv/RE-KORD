@@ -6,7 +6,7 @@
 import { mediaUrl } from "../config";
 import { isExternalPath } from "../externalItems";
 import { analyzeLibraryBuffer } from "./audioAnalysis";
-import { chartCacheKey } from "./cacheKey";
+import { chartCacheKey, type ChartTrack } from "./cacheKey";
 import {
   getCachedChart,
   readDiskChart,
@@ -23,7 +23,7 @@ export type AnalyzeStage = "fetch" | "decode" | "analyze" | "ready";
 export type AnalyzeProgress = (progress: number, stage: AnalyzeStage) => void;
 export type RhythmErrorCode = "fetch" | "decode" | "sparse" | "timeout";
 
-export type AnalyzableTrack = { rel_path: string; title?: string | null };
+export type AnalyzableTrack = ChartTrack & { title?: string | null };
 
 export class RhythmAnalyzeError extends Error {
   readonly code: RhythmErrorCode;
@@ -55,8 +55,8 @@ function mediaFetchUrl(relPath: string): string {
 export { getCachedBpm, readAllCachedBpm } from "./bpmCache";
 
 /** Memory-cached chart, synchronously (no disk lookup). */
-export function peekCachedChart(relPath: string): ChartSet | null {
-  return getCachedChart(chartCacheKey(relPath));
+export function peekCachedChart(track: ChartTrack): ChartSet | null {
+  return getCachedChart(chartCacheKey(track));
 }
 
 /* ── Worker plumbing ── */
@@ -178,7 +178,7 @@ export function prefetchRhythmChart(track: AnalyzableTrack): void {
   const relPath = track.rel_path;
   // Podcasts / live streams are not library tracks: never analysed.
   if (isExternalPath(relPath)) return;
-  if (peekCachedChart(relPath) || prefetchInFlight.has(relPath) || analyzeInFlight.has(relPath)) {
+  if (peekCachedChart(track) || prefetchInFlight.has(relPath) || analyzeInFlight.has(chartCacheKey(track))) {
     return;
   }
   prefetchInFlight.add(relPath);
@@ -199,14 +199,14 @@ export async function analyzeLibraryTrack(
 ): Promise<ChartSet> {
   const relPath = track.rel_path;
   if (isExternalPath(relPath)) throw new Error("not a library track");
-  const key = chartCacheKey(relPath);
+  const key = chartCacheKey(track);
   const cached = getCachedChart(key);
   if (cached) {
     onProgress?.(1, "ready");
     return cached;
   }
 
-  const inflight = analyzeInFlight.get(relPath);
+  const inflight = analyzeInFlight.get(key);
   if (inflight) return inflight;
 
   const run = (async (): Promise<ChartSet> => {
@@ -271,10 +271,10 @@ export async function analyzeLibraryTrack(
     }
   })();
 
-  analyzeInFlight.set(relPath, run);
+  analyzeInFlight.set(key, run);
   try {
     return await run;
   } finally {
-    analyzeInFlight.delete(relPath);
+    analyzeInFlight.delete(key);
   }
 }

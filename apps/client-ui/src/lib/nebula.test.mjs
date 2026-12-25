@@ -223,7 +223,7 @@ test("source: tag BPM wins over chart BPM, chart over the guess", async () => {
     { ...base, rel_path: "chart.mp3" },
     { ...base, rel_path: "none.mp3" },
   ];
-  const fromChart = (p) => (p === "chart.mp3" || p === "tag.mp3" ? 90 : null);
+  const fromChart = ({ rel_path: p }) => (p === "chart.mp3" || p === "tag.mp3" ? 90 : null);
   const inputs = nebulaInputsFromTracks(tracks, {}, fromChart);
   assert.deepEqual(inputs.map((i) => i.bpm), [128, 90, null]);
   assert.equal(estimateBpm(inputs[1]), 90);

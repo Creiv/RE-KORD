@@ -387,6 +387,24 @@ function chartSet(id) {
   return { baseSongId: id, title: id, duration: 60, charts: {} };
 }
 
+describe("chart cache", () => {
+  test("does not give a song the chart of the one that had its file name before", async () => {
+    const { peekCachedChart } = await import("./plectr/analyze.ts");
+    const { chartCacheKey } = await import("./plectr/cacheKey.ts");
+    const { setCachedChart } = await import("./plectr/chartCache.ts");
+    const { getCachedBpm } = await import("./plectr/bpmCache.ts");
+    const first = { rel_path: "A/01.mp3", duration_ms: 200_000 };
+    const set = { charts: { easy: { notes: [], stats: { bpm: 120 } } } };
+    setCachedChart(chartCacheKey(first), set);
+    assert.equal(peekCachedChart(first), set);
+    assert.equal(getCachedBpm(first), 120);
+    // The two files took each other's names.
+    const second = { rel_path: "A/01.mp3", duration_ms: 181_500 };
+    assert.equal(peekCachedChart(second), null);
+    assert.equal(getCachedBpm(second), undefined);
+  });
+});
+
 describe("ChartLoader", () => {
   test("restarts load after abort when the track changes (no stuck loading)", async () => {
     const calls = [];
@@ -421,7 +439,7 @@ describe("ChartLoader", () => {
     });
     const loader = new ChartLoader(
       {
-        peekCached: (relPath) => (relPath === "a.mp3" ? chartSet("a") : null),
+        peekCached: (track) => (track.rel_path === "a.mp3" ? chartSet("a") : null),
         analyze: () => bPromise,
       },
       () => {},
