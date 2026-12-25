@@ -22,6 +22,7 @@ English interface.
 - [Accounts and profiles](#accounts-and-profiles)
 - [Remote access](#remote-access)
 - [Backup and restore](#backup-and-restore)
+- [RE-KORD LITE](#re-kord-lite)
 - [The admin panel](#the-admin-panel)
 - [Troubleshooting](#troubleshooting)
 
@@ -33,6 +34,8 @@ English interface.
   [install.md](install.md)).
 - **Clients** are the RE-KORD desktop app, the Android app and any web browser. They all
   show the same interface and talk to the hub over your network.
+- **RE-KORD LITE** is an Android app that needs no hub: it plays the music stored on the
+  phone, for one person. See [RE-KORD LITE](#re-kord-lite).
 - **Accounts** (profiles) live on the hub. Each one has its own favorites, playlists,
   moods, statistics, theme and Plectr records. The music folder is shared.
 - **The admin panel** at `http://<hub>:7420/admin` manages the hub itself: music folder,
@@ -905,16 +908,44 @@ one is downloaded or restored, the hub's data folder needs that much free space.
 - **Restore**: admin panel **Backup › Restore from ZIP file…**, or *Settings › System ›
   "Restore…"*. The hub's settings, accounts and personal data are replaced; accounts are
   matched by name. Podcast sources are added to the ones already here. Legacy RE-KORD
-  backups are recognised automatically. The music folder must exist at the path recorded in
-  the backup; if it does not, nothing is changed. With Docker, or when `REKORD_MUSIC_ROOT` sets
-  the folder, that one is used instead. The access key set on this hub stays; a
+  backups are recognised automatically. The access key set on this hub stays; a
   hub without one takes the backup's, and asks for it.
+- **On another machine**: if the music folder of the backup does not exist there, the hub
+  keeps the one it has, and says so when it is done. Favorites, playlists, play counts and
+  moods find their songs even in other folders, as long as artist, album and title are the same.
+  Those of songs that are not there are kept for when they are. Choose the music folder
+  before restoring on a new hub: without one nothing is changed. With Docker, or when
+  `REKORD_MUSIC_ROOT` sets the folder, that one is always used.
 - **Theme files** exported from *Settings › Interface* are applied with **"Upload theme"**
   by any account; they change only that account's theme.
 
 Backup and restore run from the hub computer with the Default account, or anywhere with
 remote administration on. Moving from the legacy app is covered in
 [upgrading-from-legacy.md](upgrading-from-legacy.md).
+
+## RE-KORD LITE
+
+A separate Android app for the music **on the phone**: no computer and no accounts. The
+network is only used to look for lyrics, covers and album details.
+It can be installed next to the Client app.
+
+- **Access to the music.** With *All files access* you can also edit titles, lyrics and
+  covers, and delete files. Reading only is enough to listen; pictures kept in the folders
+  are then not visible, covers inside the files are.
+- **Folders.** Songs may be anywhere in the folder you choose: artists and albums come from
+  their tags. Folders already used by RE-KORD on a computer keep their own
+  [layout](supported-formats.md#library-layout).
+- **New songs** copied to the phone appear by themselves, at the latest when you come back
+  to the app.
+- **SD card taken out, or access taken back:** the library, favorites and playlists stay, and
+  the songs play again when they are back.
+- **Your data is in the app.** Uninstalling it deletes favorites, playlists and statistics:
+  make a backup first.
+- **Moving to or from a computer:** a backup made on either side can be restored on the
+  other, see [Backup and restore](#backup-and-restore). LITE shows the data of the Default
+  account and carries the others along in its own backups.
+- **WMA, AIFF and raw ALAC** need a converter that phones do not have: the songs are listed but
+  do not play.
 
 ## The admin panel
 

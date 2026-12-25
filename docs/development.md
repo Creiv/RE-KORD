@@ -158,6 +158,7 @@ pnpm android:build --install    # ... and install it on the connected device (ad
 pnpm android:dev                # tauri android dev on a device or emulator
 pnpm android:apk                # release, one APK per ABI (needs a keystore)
 pnpm pack:android               # release/android/RE-KORD-Client-<v>-android-arm64.apk
+pnpm pack:android:lite          # release/android/RE-KORD-LITE-<v>-android-arm64.apk
 ```
 
 `bash scripts/android-build.sh --help` lists all flags. Release signing uses
@@ -176,6 +177,7 @@ One command per platform and flavor. Packages land in `release/<platform>/` toge
 | `pnpm pack:win:server` | `RE-KORD-Server-<v>-windows-x64.zip` (portable folder with `RE-KORD Server.exe`) |
 | `pnpm pack:win:client` | `RE-KORD-Client-<v>-windows-x64.exe` (single portable executable) |
 | `pnpm pack:android` | `RE-KORD-Client-<v>-android-arm64.apk` |
+| `pnpm pack:android:lite` | `RE-KORD-LITE-<v>-android-arm64.apk` |
 | `pnpm pack:all` | All of the above |
 | `pnpm pack:macos` | On a Mac only: hub tarball and client `.dmg` (not part of the official release set) |
 

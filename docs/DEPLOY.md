@@ -48,7 +48,8 @@ The library root is either chosen in the admin panel (*Library › Music folder*
   with none saved, the variable's folder is saved too.
 - An empty variable is the same as none.
 - A [restore](API.md#backup--restore) puts its files in the variable's folder, whatever path
-  the backup was made with.
+  the backup was made with. Without the variable they go into the backup's folder, or into
+  the hub's own when the backup's does not exist here; the log says which.
 
 The Docker image sets `REKORD_MUSIC_ROOT=/music`, the path *inside the container*. To use
 another folder of the host, change what is mounted there (`REKORD_MUSIC_HOST`), not the

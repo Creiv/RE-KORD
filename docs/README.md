@@ -19,7 +19,7 @@
 | [Development](development.md) | Prerequisites, commands, tests, packaging, Android toolchain, release checklist |
 | [Architecture](architecture.md) | How the hub, client and shells fit together; data on disk |
 | [HTTP API](API.md) | `/api/v1` endpoints, permissions, CORS, transcode, downloads, backup format, error codes |
-| [Android](ANDROID.md) | The Android shell: pairing, background playback, Cast, signing |
+| [Android](ANDROID.md) | The Android shell: pairing, background playback, Cast, signing; RE-KORD LITE, the app with its own hub |
 | [Translations](TRANSLATIONS.md) | Where strings live, adding a language, German style guide |
 | [Module manifest](MODULES.md) | The reserved optional-module manifest |
 | [Changelog](../CHANGELOG.md) | Release history |

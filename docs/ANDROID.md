@@ -1,7 +1,9 @@
-# RE-KORD Android client
+# RE-KORD on Android
 
 The Android app is the **client shell** (Tauri 2) bundling `client-ui` locally.
-It does **not** load the server SPA in a WebView.
+It does **not** load the server SPA in a WebView. This page is about the Client, which needs a
+hub on the network; [RE-KORD LITE](#re-kord-lite), which plays the music on the phone itself,
+is the same app with a hub inside.
 
 ## Architecture
 
@@ -66,6 +68,7 @@ targets. Every check fails with what to install, before Gradle starts.
 ```bash
 pnpm pack:android               # release/android/RE-KORD-Client-<v>-android-arm64.apk
                                 # (optimized; your keystore if present, else the debug key)
+pnpm pack:android:lite          # RE-KORD-LITE-<v>-android-arm64.apk, see RE-KORD LITE below
 pnpm android:build              # debug APK, arm64, signed with the debug key
 pnpm android:build --install    # …and push it to the attached device via adb
 pnpm android:apk                # release, one APK per ABI (needs a keystore)
@@ -74,7 +77,7 @@ pnpm android:init               # toolchain check; regenerates gen/android if de
 ```
 
 `./scripts/android-build.sh --help` lists the flags (`--release`, `--debug`, `--apk`,
-`--aab`, `--split`, `--install`, `--targets aarch64,armv7,i686,x86_64`). Default is a
+`--aab`, `--split`, `--install`, `--targets aarch64,armv7,i686,x86_64`, `--app client|lite`). Default is a
 debug arm64 APK: arm64 is every phone in circulation, and each extra ABI is another
 Rust compile. Artifacts land in
 `apps/client-shell/src-tauri/gen/android/app/build/outputs/`.
@@ -126,6 +129,131 @@ installed". Uninstall the old RE-KORD first (`adb uninstall app.rekord.client`, 
 launcher). Nothing is lost that matters: favourites, playlists and preferences live on the
 hub; the phone only remembers the hub address and the chosen account, which the first
 launch asks again (or reads from the QR). From then on keep the same keystore forever.
+
+## RE-KORD LITE
+
+The same project builds a second app, **RE-KORD LITE** (`app.rekord.lite`): the player for the
+music on the phone, with no computer involved. It carries its own hub and installs next to
+the Client. Its launcher icon is the Client's in negative: white on dark blue.
+
+```bash
+pnpm pack:android:lite                      # release/android/RE-KORD-LITE-<v>-android-arm64.apk
+./scripts/android-build.sh --app lite       # debug; takes all the other options too
+```
+
+### One project, two apps
+
+`--app client|lite` sets `REKORD_ANDROID_APP` (default `client`), which
+`app/build.gradle.kts` reads. It is not a Gradle flavor because the Tauri CLI calls tasks by
+fixed names. What differs:
+
+| | Client | LITE |
+|---|---|---|
+| Sources, on top of `src/main` | `src/client` (Cast, camera) | `src/lite` (storage bridge, manifest, name, icon) |
+| Rust features of the shell | `scanner` (default) | `lite`, which implies `hub` |
+| Permissions of its own | camera | storage (below) |
+| Play Services | for Cast and the QR scanner | none |
+
+Namespace and Tauri identifier stay `app.rekord.client` in both: they decide the generated
+paths. `BuildConfig.LITE` tells the shared Kotlin which app it is in; what one of the two must
+not even contain has the same class name in both folders (`RekordEdition`, `RekordCast`).
+
+Unit tests, from `gen/android` after one build (which generates the plugin list Gradle wants):
+`REKORD_ANDROID_APP=lite ./gradlew :app:testUniversalDebugUnitTest -x rustBuildUniversalDebug`.
+Those of LITE alone are in `src/testLite`.
+
+### The hub inside the app
+
+`src-tauri/src/lite.rs` starts one hub per process (`rekord_core::lite_hub`), whatever happens
+to the activity: a WebView created again finds the same one. It listens on `127.0.0.1` on a
+port the system picks, and any other app of the phone could try that port, so it asks for an
+[access key](API.md#access-key): a random one at each start, kept in memory only. It is never in
+the settings, in a backup, in a log or on screen. `/admin` is not served.
+
+The page gets both from the Tauri command `lite_hub`:
+
+```js
+await invoke("lite_hub");                   // { base: "http://127.0.0.1:41234", accessKey: "…" }
+                                            // { error: { code, detail } } when it cannot start
+await invoke("lite_hub", { retry: true });  // after an error: start it again first
+```
+
+Codes: `disk_full`, `data_dir`, `database`, `port_in_use`, `hub_address`, `hub_config`,
+`access_key_config`, `hub_failed`. `GET /api/v1/health` says `"edition": "lite"`.
+
+- Data in `files/hub` of the app's private folder (with `hub.log`, 2 MB at most), temporary
+  files in `cache/hub`. Uninstalling the app deletes both: make a backup first.
+- Two worker threads, shared with Tauri. HTTPS (lyrics, covers, RSS) uses the root certificates
+  compiled into the app, not the phone's.
+- When the last activity is destroyed Tauri ends the process, and the hub stops first. When the
+  system kills the process nothing is lost: the database is in WAL mode.
+
+On this computer, without a phone:
+
+```bash
+cargo run -p rekord-core --example lite_hub -- --port 7450 /tmp/lite-data ~/Music
+```
+
+prints the same JSON among the log lines and runs until Ctrl-C.
+
+### Access to the music
+
+`window.RekordLiteNative` (`RekordLite.kt`) exists in LITE only, which is also how the page
+knows at once which app it is in.
+
+| Call | What it does |
+|---|---|
+| `state()` | JSON `{ access: "all"\|"listen"\|"none", sdk, roots: [{ path, label, removable }] }` |
+| `requestAllFiles()` | *All files access* in the system settings (Android 11+), the storage permission before |
+| `requestListen()` | the permission to read music only |
+| `pickFolder()` | the system's folder picker, opened on `Music` |
+
+Nothing waits: the answer is the DOM event `rekord:lite-storage`, whose `detail` is the same
+object, plus `picked: { path }` or `picked: { error }` after a choice (`cancelled`, `not_local`: a
+folder of an app or a cloud; `not_there`: a card that was taken out; `no_picker`). Every request gets one event, also
+when nothing changed. It also comes by itself when the app is back in front and access or
+storage changed. After two refusals Android stops showing the dialog: the request then opens the
+app's page in the system settings.
+
+- **All files** (`MANAGE_EXTERNAL_STORAGE`): Android has no other way to write lyrics, covers
+  and tags next to the music in any folder, or to delete files, without a dialog for each.
+- **Listen only** (`READ_MEDIA_AUDIO` on Android 13+, `READ_EXTERNAL_STORAGE` before): only audio
+  files are visible from Android 11 on; pictures in the folders are not, covers inside the files
+  are. Whatever needs to write in the music folder answers 403 `music_folder_read_only`.
+- From Android 11 the system picker refuses the top of the storage, `Download` and the top of an
+  SD card. Those are offered from `roots`, without the picker.
+
+The chosen folder is the hub's (`PUT /api/v1/library/path`): Kotlin keeps no copy.
+
+### A phone's folders
+
+Without a `.kord/library-layout.json` of its own, a folder is read by its tags: artist and album
+come from the files, wherever they are, with the folder and the file name as fallback (see
+[supported-formats.md](supported-formats.md#library-layout)). The folder `Android` at the top of
+the storage, where other apps keep their files, is left out.
+
+New files are found by the watcher, and by a cheap incremental look when the app comes back to
+the front, at most every five minutes. A scan that finds no files at all, after access was taken
+back or a card was removed, keeps the library.
+
+### Music from the car with the app closed
+
+As for the Client (`RekordStandby`, see
+[Play from the car](#play-from-the-car-with-the-app-in-the-background)), but there is no hub to
+ask when the app is closed: the process that the media button starts has no page and no Rust.
+So each track that the page leaves in `RekordMediaNative.queue` says where it is on the phone:
+
+```json
+{ "path": "Artist/Tracks/x.mp3", "file": "/storage/emulated/0/Music/x.mp3",
+  "cover": "/storage/emulated/0/Music/cover.jpg", "title": "…", "artist": "…", "album": "…",
+  "durationMs": 201000 }
+```
+
+`file` and `cover` come from `POST /api/v1/library/files`. `url` and `artwork` are not needed when
+these are there. Without a `cover` the one inside the file is used. A file that is not there,
+because the card is out, is skipped at once. The state in `RekordMediaNative.update` can say
+`artworkFile` for the same reason. No Wi-Fi lock is taken, and addresses of the hub are never
+kept: port and key change at each start.
 
 ## MediaSession / background playback
 
@@ -280,8 +408,8 @@ focus:
   minutes** of interruption.
 
 Transitions are logged (`interruption: PLAYING -> INTERRUPTED`, `interruption over (audio
-change): resuming`). Unit tests: `./gradlew :app:testUniversalDebugUnitTest` from
-`gen/android` (`InterruptionPolicyTest`).
+change): resuming`). Unit tests: `./gradlew :app:testUniversalDebugUnitTest -x rustBuildUniversalDebug`
+from `gen/android` (`InterruptionPolicyTest`).
 
 #### Screen off, network, car
 
