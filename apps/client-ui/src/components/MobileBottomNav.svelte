@@ -270,8 +270,10 @@
     padding: 0.15rem max(1rem, env(safe-area-inset-right, 0px))
       calc(1rem + env(safe-area-inset-bottom, 0px))
       max(1rem, env(safe-area-inset-left, 0px));
-    /* The sheet does not pass scrolling on to the page below. */
-    overscroll-behavior: contain;
+    display: flex;
+    flex-direction: column;
+    /* A phone on its side is shorter than the list. */
+    max-height: calc(var(--rk-app-vh) - env(safe-area-inset-top, 0px) - 0.5rem);
     animation: rk-sheet-rise 0.2s ease-out;
     outline: none;
   }
@@ -299,6 +301,10 @@
     display: grid;
     grid-template-columns: repeat(4, minmax(0, 1fr));
     gap: 0.45rem;
+    min-height: 0;
+    overflow-y: auto;
+    /* The sheet does not pass scrolling on to the page below. */
+    overscroll-behavior: contain;
   }
 
   .grid button {
@@ -332,6 +338,12 @@
     aspect-ratio: 1;
     align-content: center;
     padding-inline: 0;
+  }
+
+  @media (orientation: landscape) and (max-height: 500px) {
+    .grid button.square {
+      aspect-ratio: auto;
+    }
   }
 
   /* "Achievement" in a quarter of the narrowest phones. */
