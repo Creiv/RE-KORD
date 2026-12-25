@@ -79,7 +79,7 @@ they are removed in 6.0. The RE-KORD 5 clients use `/api/v1` only.
 | POST | `/api/v1/backup/kord-restore` | Restore ZIP (`multipart` field `file`; v2/v3; body limit 512 MiB) |
 | GET/POST/DELETE | `/api/v1/config` (+ youtube-cookies, discogs-token) | Hub settings / Studio integrations |
 | GET/POST | `/api/v1/fs/list`, `mkdir`, `search-dirs` | Local folders under music_root |
-| POST | `/api/v1/fs/delete-audio-relpaths` | Delete audio files (`{ "relPaths": [...] }`) → `{ deleted, skipped, affectedAlbums }`. Only plain audio files inside the library; a path that resolves elsewhere (`..`, symlink) or is already gone lands in `skipped` |
+| POST | `/api/v1/fs/delete-audio-relpaths` | Delete the files of these tracks (`{ "relPaths": [...] }`, loose tracks included) → `{ deleted, skipped, affectedAlbums }`, by the paths asked. Only plain audio files inside the library; a path that resolves elsewhere (`..`, symlink) or is already gone lands in `skipped` |
 | POST | `/api/v1/fs/delete-album-folder` | Delete an album folder whole (`{ "albumPath" }`, at least `Artist/Album` deep and holding audio) → `{ deleted, deletedFolder, affectedAlbums }` |
 | POST | `/api/v1/download` | yt-dlp NDJSON stream (`downloadId`, `url`, `downloadKind`, `outputDir`, `background`) — see [Downloads](#downloads) |
 | GET | `/api/v1/download/active` | Running and recently finished downloads (`progress`, `logTail`, `canCancel`, `done`); `?downloadId=…&stream=1` re-attaches an NDJSON stream |
