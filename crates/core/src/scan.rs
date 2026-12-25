@@ -5,8 +5,8 @@ use crate::embedded::tags::{EmbeddedPicture, EmbeddedTags, ReadRequest};
 use crate::embedded::EmbeddedOptions;
 use crate::layout::{self, is_audio_name, is_excluded_dir, LibraryLayout, LOOSE_ALBUM_FOLDER};
 use crate::moves::{
-    album_before, date_of, folder_of, match_same_file, match_same_length, match_same_song, FileId,
-    SongId, SONG_SLACK_MS,
+    album_before, date_of, folder_of, match_same_file, match_same_length, match_same_place,
+    match_same_song, FileId, SongId, SONG_SLACK_MS,
 };
 use anyhow::{bail, Context, Result};
 use std::collections::{HashMap, HashSet};
@@ -1059,6 +1059,7 @@ fn match_songs(
     on_disk: &HashMap<String, (i64, i64)>,
 ) -> Result<Vec<(usize, usize)>> {
     let mut pairs = match_same_song(olds, news);
+    pairs.extend(match_same_place(olds, news, &pairs));
     let mut homes: HashSet<(&str, &str)> = pairs
         .iter()
         .map(|&(o, n)| (olds[o].folder.as_str(), news[n].folder.as_str()))

@@ -11,7 +11,8 @@
 //! - same size, date and extension: the same file ([`match_same_file`]);
 //! - same title and length, when the tags were rewritten on the way
 //!   ([`match_same_song`]); or no other as long in the album and something else
-//!   that says so ([`match_same_length`], [`SongId::shares_a_sign`]).
+//!   that says so ([`match_same_length`], [`SongId::shares_a_sign`]); or a copy in
+//!   another format in its place ([`match_same_place`]).
 //!
 //! An ambiguous match is no match: the track is then new, as it always was.
 //!
@@ -276,6 +277,45 @@ pub fn match_same_song(vanished: &[SongId], appeared: &[SongId]) -> Vec<(usize, 
     pairs
 }
 
+/// The same among those that have no pair in `known`: a file of the same name, or with
+/// the same number, in the same folder and as long, but in another format. A better
+/// copy of a track whose title was typed here, and is in no tag.
+pub fn match_same_place(
+    vanished: &[SongId],
+    appeared: &[SongId],
+    known: &[(usize, usize)],
+) -> Vec<(usize, usize)> {
+    let (olds, news): (HashSet<usize>, HashSet<usize>) = known.iter().copied().unzip();
+    let mut groups: HashMap<&str, (Vec<usize>, Vec<usize>)> = HashMap::new();
+    for (i, s) in vanished.iter().enumerate() {
+        if s.duration_ms > 0 && !olds.contains(&i) {
+            groups.entry(folder_of(&s.rel)).or_default().0.push(i);
+        }
+    }
+    for (i, s) in appeared.iter().enumerate() {
+        if let Some(group) = groups.get_mut(folder_of(&s.rel)) {
+            group.1.extend((!news.contains(&i)).then_some(i));
+        }
+    }
+    let mut pairs: Vec<_> = groups
+        .values()
+        .flat_map(|(olds, news)| {
+            mutual_best(olds, news, |o, n| {
+                let (a, b) = (&vanished[o], &appeared[n]);
+                let same_name = a.stem() == b.stem();
+                let same_number = a.number.is_some() && a.number == b.number;
+                (extension(&a.rel) != extension(&b.rel)
+                    && (a.duration_ms - b.duration_ms).abs() <= SONG_SLACK_MS
+                    && a.same_artist(b)
+                    && (same_name || same_number))
+                    .then_some((same_name, same_number))
+            })
+        })
+        .collect();
+    pairs.sort_unstable();
+    pairs
+}
+
 /// The same among those that have no pair in `known`, whatever their titles (one
 /// was typed, the other corrected or made of the file name): the only two in the
 /// album with the very same length. That no track besides them has it, and that
@@ -319,6 +359,16 @@ pub fn match_same_length(
 pub struct Place {
     pub album: String,
     pub artist: String,
+}
+
+impl Place {
+    /// Where the folders are the library: `Artist/Album/…`.
+    pub fn by_path(rel: &str) -> Self {
+        Self {
+            album: crate::places::song_dir(rel).to_string(),
+            artist: rel.split('/').next().unwrap_or(rel).to_string(),
+        }
+    }
 }
 
 /// Paths are `rel_path`s; `from`: where the track was.
@@ -1083,8 +1133,19 @@ fn move_in_selection(
         !left
     });
     changed |= before != (sel.albums.len(), sel.artists.len());
+    show_where_they_are(sel, &shown, &left_artists, catalog) || changed
+}
 
-    for name in &left_artists {
+/// The rest of `shown` (path → where it was), song by song or by the names that hold
+/// nothing else. `left_artists`: chosen ones whose songs are under another name.
+fn show_where_they_are(
+    sel: &mut LibrarySelection,
+    shown: &HashMap<&str, &Place>,
+    left_artists: &[String],
+    catalog: &Catalog<'_>,
+) -> bool {
+    let had = sel.artists.len();
+    for name in left_artists {
         let ours = |t: &&str| shown.get(t).is_some_and(|from| from.artist == *name);
         let homes: HashSet<&str> = shown
             .iter()
@@ -1119,10 +1180,52 @@ fn move_in_selection(
             more_tracks.push(new.to_string());
         }
     }
-    changed |= !more_albums.is_empty() || !more_tracks.is_empty();
+    let changed = had < sel.artists.len() || !more_albums.is_empty() || !more_tracks.is_empty();
     sel.albums.extend(more_albums);
     sel.tracks.extend(more_tracks);
     changed
+}
+
+/// What an account chose in another library, in this one: it sees the songs it could
+/// see and never more. `songs`: those of the albums and artists it chose there, with
+/// their path here. A name nobody has here waits for the files that are missing; one
+/// that has none of those songs here is another's.
+pub(crate) fn choose_again(
+    sel: &mut LibrarySelection,
+    songs: &[(Place, Option<String>)],
+    catalog: &Catalog<'_>,
+) {
+    let shown: HashMap<&str, &Place> = songs
+        .iter()
+        .filter_map(|(from, here)| Some((here.as_deref()?, from)))
+        .collect();
+    let has_some = |name: &str, of: fn(&Place) -> &str, tracks: Option<&Vec<&str>>| {
+        let is_from = |t: &&str| shown.get(t).is_some_and(|from| of(from) == name);
+        tracks.is_some_and(|tracks| tracks.iter().any(is_from))
+    };
+    // `Some(true)`: all of them are here. `None`: nothing is known of that name.
+    let all_here = |name: &str, of: fn(&Place) -> &str| {
+        let its = songs.iter().filter(|(from, _)| of(from) == name);
+        its.map(|(_, here)| here.is_some()).reduce(|a, b| a && b)
+    };
+    sel.albums.retain(|key| {
+        let here = catalog.albums.get(key.as_str());
+        match all_here(key, |p| &p.album) {
+            None => true,
+            Some(all) => has_some(key, |p| &p.album, here) || (here.is_none() && !all),
+        }
+    });
+    let mut left_artists = Vec::new();
+    sel.artists.retain(|name| {
+        let here = catalog.artists.get(name.as_str());
+        let all = all_here(name, |p| &p.artist);
+        if all.is_none() || has_some(name, |p| &p.artist, here) {
+            return true;
+        }
+        left_artists.push(name.clone());
+        here.is_none() && all == Some(false)
+    });
+    show_where_they_are(sel, &shown, &left_artists, catalog);
 }
 
 /// `tracks` (old → new) come from a library in other folders, which says no
@@ -1138,10 +1241,7 @@ pub(crate) fn relocate_selection(
             .map(|(old, new)| MovedTrack {
                 old: old.clone(),
                 new: new.clone(),
-                from: Place {
-                    album: crate::places::song_dir(old).to_string(),
-                    artist: old.split('/').next().unwrap_or(old).to_string(),
-                },
+                from: Place::by_path(old),
                 taken: false,
             })
             .collect(),

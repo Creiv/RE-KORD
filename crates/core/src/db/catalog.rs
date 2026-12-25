@@ -8,6 +8,7 @@
 //! again (remounted drive, interrupted full rescan, restored backup).
 
 use super::{Db, UserLinkSnapshot};
+use crate::moves::Place;
 use anyhow::Result;
 use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 use std::collections::{HashMap, HashSet};
@@ -27,6 +28,25 @@ pub struct SongName {
     pub tag_artist: String,
     pub album: String,
     pub duration_ms: i64,
+    /// Album and artist an account chooses it by, where the path does not say them:
+    /// those that come from the tags.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub album_key: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub artist_key: String,
+}
+
+impl SongName {
+    pub fn place(&self) -> Place {
+        let by_path = Place::by_path(&self.rel_path);
+        let or = |key: &String, path: String| {
+            Some(key.clone()).filter(|k| !k.is_empty()).unwrap_or(path)
+        };
+        Place {
+            album: or(&self.album_key, by_path.album),
+            artist: or(&self.artist_key, by_path.artist),
+        }
+    }
 }
 
 /// Where a track is on disk.
@@ -1153,13 +1173,23 @@ impl Db {
     pub fn song_names(&self) -> Result<Vec<SongName>> {
         let conn = self.read();
         let mut stmt = conn.prepare(
-            "SELECT rel_path, title, artist_name, album_name, duration_ms, tag_artist FROM tracks",
+            "SELECT t.rel_path, t.title, t.artist_name, t.album_name, t.duration_ms, t.tag_artist,
+                    a.folder_key, a.artist_name
+             FROM tracks t LEFT JOIN albums a ON a.id = t.album_id",
         )?;
         let rows = stmt.query_map([], |r| {
             let artist: String = r.get(2)?;
             let in_tags: Option<String> = r.get(5)?;
+            let rel_path: String = r.get(0)?;
+            let by_path = Place::by_path(&rel_path);
+            let key = |at: usize, by_path: String| -> rusqlite::Result<String> {
+                let key: Option<String> = r.get(at)?;
+                Ok(key.filter(|key| *key != by_path).unwrap_or_default())
+            };
             Ok(SongName {
-                rel_path: r.get(0)?,
+                album_key: key(6, by_path.album)?,
+                artist_key: key(7, by_path.artist)?,
+                rel_path,
                 title: r.get(1)?,
                 tag_artist: in_tags.filter(|name| *name != artist).unwrap_or_default(),
                 artist,

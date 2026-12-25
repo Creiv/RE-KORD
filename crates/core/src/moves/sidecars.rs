@@ -151,9 +151,21 @@ pub(super) fn follow(
         if !dir.is_dir() {
             continue;
         }
+        let only_behind =
+            behind.contains(at) && folder.arrived.is_empty() && folder.left.is_empty();
+        let mut forgotten = false;
         let result = sidecar::mutate_tracks(&dir, |rows| {
             // Not before: what is typed meanwhile waits for this file.
             let known = db.curated_tracks_in(at)?;
+            // The songs were away for a scan, and the catalog has them as new: these
+            // rows are all there is of what was typed.
+            forgotten = only_behind
+                && !known.is_empty()
+                && known.values().all(|track| track.user | track.edited == 0)
+                && rows.iter().any(|(name, row)| is_typed(row, name));
+            if forgotten {
+                return Ok((false, ()));
+            }
             let mut now = folder.rows(at, rows, &known, &away);
             // A row of nobody may have come with the files, and be of one
             // that went elsewhere (now or before) or stayed where they were:
@@ -174,6 +186,9 @@ pub(super) fn follow(
             Ok((changed, ()))
         });
         out.note(root, &dir, result);
+        if forgotten {
+            out.behind.insert(at.to_string());
+        }
     }
     if db.grouped_by_tags() {
         homes::settle(db, root, moved, &folders, behind, &mut out)?;
@@ -275,6 +290,10 @@ fn track_row(row: Option<&Value>, was: &str, name: &str, track: &Curated) -> Opt
     Some(row)
 }
 
+fn is_typed(row: &Value, name: &str) -> bool {
+    curated_track_from_sidecar(row, name).is_some_and(|row| row.user_mask | row.removed_mask != 0)
+}
+
 fn stem(name: &str) -> &str {
     name.rsplit_once('.').map_or(name, |(stem, _)| stem)
 }
@@ -331,7 +350,11 @@ pub(super) fn complete(row: &mut Row, in_row: i64, known: &Curated) {
         if known.user & bit == 0 {
             // A title may have been the name of the file.
             let found = known.edited & bit != 0 && bit != field::TITLE && !row.contains_key(key);
+            // All that such a row holds is typed.
+            let found = found && row.get("userEdited") != Some(&json!(true));
             if let Some((_, value)) = value.filter(|(_, v)| found && !v.is_null()) {
+                // So is what a legacy one holds, until it says which.
+                sidecar::mark_user_edited(row, &[]);
                 row.insert(key.to_string(), value.clone());
             }
             continue;
@@ -422,7 +445,8 @@ fn follow_albums(
         files.iter().partition(|(_, places)| !places.is_empty());
     for (&folder, places) in arrivals.into_iter().chain(others) {
         let dir = root.join(folder);
-        if !dir.is_dir() {
+        // Nor where the rows of the songs are to stay as they are.
+        if !dir.is_dir() || out.behind.contains(folder) {
             continue;
         }
         let row = match db.curated_album(folder)? {

@@ -461,7 +461,8 @@ async fn an_album_with_a_retagged_file_left_in_it() {
 
 /// The hub is stopped right after a scan, and starts without one of the two disks.
 /// Few tracks are taken out of the catalog when they are not there: what was typed
-/// for them is then only in the sidecar, by the names of before, and is nobody's.
+/// for them is then only in the sidecar, by the names of before: it is not read for
+/// another song, nor erased.
 #[tokio::test]
 async fn the_sidecars_of_one_of_two_disks_wait_for_it() {
     for others in [0, 25] {
@@ -499,7 +500,10 @@ async fn the_sidecars_of_one_of_two_disks_wait_for_it() {
         now.retain(|t| t.starts_with("ArtB/One"));
         if others == 0 {
             assert_eq!(now, ["ArtB/One/01.wav = 01", "ArtB/One/02.wav = 02"]);
-            assert_eq!(sidecar(&hub.root, "ArtB/One"), json!({}));
+            assert_eq!(
+                sidecar(&hub.root, "ArtB/One"),
+                json!({ "01.wav": "First", "02.wav": "Second" })
+            );
         } else {
             assert_eq!(now, ["ArtB/One/01.wav = Second", "ArtB/One/02.wav = First"]);
             assert_eq!(

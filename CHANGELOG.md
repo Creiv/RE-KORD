@@ -139,9 +139,16 @@ migrates. Only scripts written for the RE-KORD 4 API have to change (see *Change
   folders too, by artist, album, title and length, also when a folder got another name
   after the backup; those of songs that are not here wait for them. Another song that has
   the same path here (every phone has a `Download/01.mp3`) no longer takes the hearts, the
-  plays and the typed titles of the one in the backup. A music
+  plays and the typed titles of the one in the backup, nor another album in a folder with
+  the same name (`Greatest Hits`) its label and its cover. A person who may see only some
+  albums sees those same ones after a restore, wherever they are. A music
   folder that cannot be written no longer stops a restore half way, and a restore on a hub
   that already had the library no longer says "0 tracks".
+- **Albums left out of the shuffle became other albums** when a backup was restored on a new
+  hub: the backup now says which they are. One made with an earlier version does not, and
+  they are to be chosen again there.
+- **Setting up RE-KORD again from a backup** erased, next to the music, the titles and labels
+  typed after that backup was made. The hub now looks at the library first and keeps them.
 - **A music folder that can only be read** is now named as the reason when an edit, a cover,
   lyrics or a deletion cannot be saved, instead of a generic error. And when files in it get
   other names, a title typed for one is no longer given to the file that has its old name.

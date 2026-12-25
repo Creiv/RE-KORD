@@ -194,13 +194,15 @@ struct AlbumMove<'a> {
 /// Tracks whose files are `gone` altogether do not hold it back, as long as
 /// they are not most of it, nor do those that came to its folder in this scan.
 /// One whose tracks went into other albums leaves the folder to who is there now.
-/// `earlier`: what was found before in the same scan.
+/// `earlier`: what was found before in the same scan. `log`: every move, lately, by
+/// path: the files of an album can take more than one scan to go.
 fn move_albums(
     conn: &Connection,
     left: &BTreeMap<i64, HashMap<&str, usize>>,
     moved: &HashSet<i64>,
     scene: &MoveScene<'_>,
     earlier: &[MovedTrack],
+    log: &[(String, String)],
 ) -> Result<Vec<(String, String)>> {
     let gone = &scene.gone;
     // Where those that were found first come from.
@@ -263,6 +265,11 @@ fn move_albums(
     // A row made for the new folder a moment ago has no tracks left, those of the
     // same album that were found first, or files that are new; one whose files have
     // all gone or moved is of an album that was.
+    let came_before: HashMap<&str, &str> = log
+        .iter()
+        .map(|(old, new)| (new.as_str(), crate::places::song_dir(old)))
+        .collect();
+    let mut typed = conn.prepare("SELECT user_fields != 0 FROM albums WHERE id = ?1")?;
     let mut holder = conn.prepare("SELECT id FROM albums WHERE folder_key = ?1")?;
     loop {
         let leaving: HashSet<i64> = going.iter().map(|a| a.id).collect();
@@ -278,10 +285,13 @@ fn move_albums(
                 blocked.insert(a.id);
                 continue;
             }
+            // Unless somebody has typed something for it meanwhile.
+            let has_own: bool = typed.query_row(params![there], |r| r.get(0))?;
             let mut rows = tracks.query(params![there])?;
             while let Some(r) = rows.next()? {
                 let rel = r.get_ref(1)?.as_str()?;
-                let is_ours = found_first.get(rel) == Some(&a.old_key.as_str());
+                let is_ours = found_first.get(rel) == Some(&a.old_key.as_str())
+                    || (!has_own && came_before.get(rel) == Some(&a.old_key.as_str()));
                 let is_new = scene.new.contains(rel);
                 if !moved.contains(&r.get(0)?) && !gone.contains(rel) && !is_ours && !is_new {
                     blocked.insert(a.id);
@@ -461,7 +471,7 @@ impl Db {
         for (id, mv) in &moving {
             arrive(&tx, *id, mv)?;
         }
-        let albums = move_albums(&tx, &left, &ids, scene, &earlier.tracks)?;
+        let albums = move_albums(&tx, &left, &ids, scene, &earlier.tracks, &log)?;
         let count = done.len() as u64;
         let news: Vec<(String, String)> = done
             .iter()
@@ -590,6 +600,12 @@ impl Db {
             }
         }
         Ok(out)
+    }
+
+    /// Paths of files that were seen to move, lately.
+    pub(crate) fn paths_moved_from(&self) -> Result<HashSet<String>> {
+        let log: Vec<(String, String)> = read_meta(&self.read(), MOVED_KEY)?;
+        Ok(log.into_iter().map(|(old, _)| old).collect())
     }
 
     pub fn set_moves_followed(&self, followed: &HashMap<String, usize>) -> Result<()> {

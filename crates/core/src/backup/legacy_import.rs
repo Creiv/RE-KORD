@@ -398,7 +398,15 @@ pub fn import_sidecar_metadata(db: &Db, music_root: &Path) -> Result<(u32, u32)>
 
 /// Same, reading only the sidecars inside `folders` of the library, or these files.
 pub fn import_sidecars_in(db: &Db, music_root: &Path, folders: &[PathBuf]) -> Result<(u32, u32)> {
-    fill_from_sidecars(db, &read_sidecars(db, music_root, folders)?)
+    let behind = db.sidecars_behind()?;
+    fill_from_sidecars(db, &read_sidecars(db, music_root, folders, &behind)?)
+}
+
+/// Those a restore has just written: whatever the hub could not write there before,
+/// they are right.
+pub(super) fn import_brought_sidecars(db: &Db, root: &Path, files: &[PathBuf]) -> Result<()> {
+    fill_from_sidecars(db, &read_sidecars(db, root, files, &BTreeSet::new())?)?;
+    Ok(())
 }
 
 fn fill_from_sidecars(db: &Db, found: &SidecarMeta) -> Result<(u32, u32)> {
@@ -419,7 +427,13 @@ struct SidecarMeta {
     tracks: Vec<(String, CuratedTrackMeta)>,
 }
 
-fn read_sidecars(db: &Db, music_root: &Path, folders: &[PathBuf]) -> Result<SidecarMeta> {
+/// `behind`: folders whose rows go by the names of before.
+fn read_sidecars(
+    db: &Db,
+    music_root: &Path,
+    folders: &[PathBuf],
+    behind: &BTreeSet<String>,
+) -> Result<SidecarMeta> {
     let mut albums: Vec<(String, CuratedAlbumMeta)> = Vec::new();
     let mut tracks: Vec<(String, CuratedTrackMeta)> = Vec::new();
     // By tags a folder is an album's when it is alone in it; the others have
@@ -430,8 +444,15 @@ fn read_sidecars(db: &Db, music_root: &Path, folders: &[PathBuf]) -> Result<Side
     } else {
         Default::default()
     };
-    // Their rows go by the names of before.
-    let behind = db.sidecars_behind()?;
+    let places = if by_tags {
+        db.track_places()?
+    } else {
+        Vec::new()
+    };
+    let alone: HashMap<&str, &str> = crate::places::album_folders(&places)
+        .into_iter()
+        .filter_map(|(album, dir)| Some((dir?, album)))
+        .collect();
     let folders = made_up.keys().chain(folders);
     let wanted = |e: &walkdir::DirEntry| {
         !matches!(
@@ -472,9 +493,9 @@ fn read_sidecars(db: &Db, music_root: &Path, folders: &[PathBuf]) -> Result<Side
         }
         let folder_key = match made_up.get(parent) {
             Some(key) => key.clone(),
-            None if by_tags && is_album => match db.album_alone_in(&folder_rel) {
-                Ok(Some(key)) => key,
-                _ => continue,
+            None if by_tags && is_album => match alone.get(folder_rel.as_str()) {
+                Some(key) => key.to_string(),
+                None => continue,
             },
             None => folder_rel.clone(),
         };
@@ -738,8 +759,21 @@ fn import_legacy_db_except(
 /// (fill what is still uncurated; what a person typed or emptied there wins
 /// over legacy too). Used by restore and the manual sync.
 pub fn sync_restored_library_metadata(db: &Db, music_root: &Path) -> Result<(u32, u32)> {
+    sync_restored_metadata(db, music_root, false)
+}
+
+/// `aside`: what the backup brought is not in the music folder, which cannot be written.
+pub(super) fn sync_restored_metadata(
+    db: &Db,
+    music_root: &Path,
+    aside: bool,
+) -> Result<(u32, u32)> {
     let legacy_db = music_root.join(".kord").join("rekord.db");
-    let sidecars = read_sidecars(db, music_root, &[music_root.to_path_buf()])?;
+    let behind = match aside {
+        true => BTreeSet::new(),
+        false => db.sidecars_behind()?,
+    };
+    let sidecars = read_sidecars(db, music_root, &[music_root.to_path_buf()], &behind)?;
     let (mut albums, mut tracks) = import_legacy_db_except(db, &legacy_db, &sidecars)?;
     let (a2, t2) = fill_from_sidecars(db, &sidecars)?;
     albums += a2;

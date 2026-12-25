@@ -3,6 +3,7 @@
 use super::*;
 use crate::metadata::sidecar;
 use crate::sync::LockRecover;
+use std::collections::HashMap;
 
 pub(super) fn collect_library_sidecars(music_root: &Path) -> Vec<(PathBuf, String)> {
     let mut out = Vec::new();
@@ -159,6 +160,12 @@ fn write_backup<W: Write + Seek>(state: &AppState, out: W) -> Result<W> {
         serde_json::to_string_pretty(&default_pl)?.as_bytes(),
     )?;
 
+    let album_keys: HashMap<i64, String> = state
+        .db
+        .list_albums()?
+        .into_iter()
+        .map(|album| (album.id, album.folder_key))
+        .collect();
     for acc in &accounts_snap {
         let fav = state.db.export_favorite_rel_paths(&acc.id)?;
         let pls = state.db.export_playlists_backup(&acc.id)?;
@@ -184,6 +191,15 @@ fn write_backup<W: Write + Seek>(state: &AppState, out: W) -> Result<W> {
             &format!("hub/accounts/{}/user-state.json", acc.id),
             serde_json::to_string_pretty(&ustate)?.as_bytes(),
         )?;
+        if !ustate.excluded_album_ids.is_empty() {
+            let ids = ustate.excluded_album_ids.iter();
+            let keys: Vec<&String> = ids.filter_map(|id| album_keys.get(id)).collect();
+            add_bytes(
+                &mut zip,
+                &format!("hub/accounts/{}/{EXCLUDED_ALBUMS_FILE}", acc.id),
+                serde_json::to_string_pretty(&keys)?.as_bytes(),
+            )?;
+        }
         if let Some(theme_bg) = user_state::find_theme_bg_path(&data_dir, &acc.id) {
             let file_name = theme_bg
                 .file_name()

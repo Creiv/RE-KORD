@@ -71,15 +71,24 @@ impl Compared {
             .to_string()
     }
 
-    /// Folders with songs of the backup and of this library under the same names,
-    /// none of them the same song.
+    /// Folders with songs both in the backup and in this library, none of them the
+    /// same song.
     pub fn folders_of_others(&self) -> HashSet<String> {
+        let mut ours: HashMap<&str, Vec<&SongPlace>> = HashMap::new();
+        for (rel, song) in &self.ours {
+            let folder = crate::places::song_dir(rel);
+            ours.entry(folder).or_default().push(song);
+        }
         let mut same: HashMap<&str, bool> = HashMap::new();
         for (rel, theirs) in &self.theirs {
-            if let Some(ours) = self.ours.get(rel) {
-                let folder = same.entry(crate::places::song_dir(rel)).or_default();
-                *folder |= !theirs.is_another(ours);
-            }
+            let folder = crate::places::song_dir(rel);
+            let Some(ours) = ours.get(folder) else {
+                continue;
+            };
+            let as_it_was = |ours: &&SongPlace| ours.rel == *rel && !theirs.is_another(ours);
+            let renamed = |ours: &&SongPlace| theirs.is_same_song(ours) && theirs.lasts_as(ours);
+            let found = same.entry(folder).or_default();
+            *found = *found || ours.iter().any(|song| as_it_was(song) || renamed(song));
         }
         let others = same.into_iter().filter(|(_, same)| !same);
         others.map(|(folder, _)| folder.to_string()).collect()

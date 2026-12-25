@@ -2,7 +2,9 @@
 
 use super::*;
 use crate::metadata::sidecar;
+use crate::moves::{MovedFiles, Place};
 use crate::relocate::{Compared, Relocated};
+use crate::selection::LibrarySelection;
 use crate::sync::LockRecover;
 use serde_json::Map;
 use std::collections::{BTreeSet, HashMap};
@@ -13,6 +15,9 @@ struct AccountRestoreBundle {
     playlists: Vec<PlaylistBackup>,
     selection: Option<selection::LibrarySelection>,
     user_state: Option<UserStateV1>,
+    /// Albums left out of the shuffle, by key: the state has the numbers they had in
+    /// the catalog of the backup. `None`: an old one, that does not say.
+    excluded_albums: Option<Vec<String>>,
     theme_bg: Option<PathBuf>,
 }
 
@@ -105,6 +110,9 @@ fn merge_account_bundle(
     }
     if patch.user_state.is_some() {
         entry.user_state = patch.user_state.take();
+    }
+    if patch.excluded_albums.is_some() {
+        entry.excluded_albums = patch.excluded_albums.take();
     }
     if patch.theme_bg.is_some() {
         entry.theme_bg = patch.theme_bg.take();
@@ -450,6 +458,51 @@ impl AccountRestoreBundle {
     }
 }
 
+/// Out of the way meanwhile: the names of here go round without them.
+const ASIDE: &str = "\u{1}/";
+
+/// What an account chose in the library of the backup, by the songs it could see there.
+struct Chosen {
+    /// What it may see.
+    selection: Option<LibrarySelection>,
+    /// The albums it left out of the shuffle.
+    excluded: Option<LibrarySelection>,
+    rounds: Vec<MovedFiles>,
+}
+
+impl Chosen {
+    fn take(db: &Db, id: &str, bundle: &mut AccountRestoreBundle) -> Self {
+        let excluded = bundle
+            .excluded_albums
+            .take()
+            .map(|albums| LibrarySelection {
+                albums,
+                ..Default::default()
+            });
+        Self {
+            selection: bundle.selection.take_if(|sel| !sel.include_all),
+            excluded,
+            rounds: crate::moves::rounds_to_follow(db, id),
+        }
+    }
+
+    fn all(&self) -> impl Iterator<Item = &LibrarySelection> {
+        self.selection.iter().chain(&self.excluded)
+    }
+}
+
+/// The songs of the backup that are in an album or of an artist chosen in it.
+fn songs_of<'a>(
+    sel: &'a LibrarySelection,
+    songs: &'a [(&'a str, Place)],
+) -> impl Iterator<Item = &'a (&'a str, Place)> {
+    let albums: HashSet<&str> = sel.albums.iter().map(String::as_str).collect();
+    let artists: HashSet<&str> = sel.artists.iter().map(String::as_str).collect();
+    songs.iter().filter(move |(_, place)| {
+        albums.contains(place.album.as_str()) || artists.contains(place.artist.as_str())
+    })
+}
+
 /// What the accounts of the backup say, by the paths of now. A song that was here
 /// under that path follows what this hub saw move; any other is looked for by what
 /// it is, even where its path is there and is another song. One that is not here
@@ -461,54 +514,57 @@ fn relink(
     accounts: &mut BTreeMap<String, AccountRestoreBundle>,
     other_folders: bool,
 ) -> Result<u32> {
-    // Out of the way meanwhile: the names of here go round without them.
-    const ASIDE: &str = "\u{1}/";
     let not_ours =
         |rel: &str| before.is_theirs(rel) && (!before.is_ours(rel) || before.is_another(rel));
-    let mut selected: Vec<Vec<String>> = Vec::new();
-    for bundle in accounts.values_mut() {
+    let mut chosen: Vec<Chosen> = Vec::new();
+    for (id, bundle) in accounts.iter_mut() {
+        if before.knows_theirs() {
+            chosen.push(Chosen::take(db, id, bundle));
+        }
         let aside: HashMap<String, String> = bundle
             .paths()
             .filter(|rel| not_ours(rel))
             .map(|rel| (rel.to_string(), format!("{ASIDE}{rel}")))
             .collect();
         bundle.rename(&aside, &[]);
-        let tracks = bundle.selection.as_mut().map(|sel| &mut sel.tracks);
-        selected.push(tracks.map_or_else(Vec::new, |tracks| {
-            let (aside, ours) = std::mem::take(tracks)
-                .into_iter()
-                .partition(|rel| not_ours(rel));
-            *tracks = ours;
-            aside
-        }));
     }
     follow_in_bundles(db, accounts)?;
 
     let now = Compared::new(songs, db.song_names()?);
+    let theirs: Vec<(&str, Place)> = songs
+        .iter()
+        .map(|song| (song.rel_path.as_str(), song.place()))
+        .collect();
+    let seen_to_move = db.paths_moved_from()?;
     let mut wanted: HashSet<&str> = HashSet::new();
-    for (bundle, selected) in accounts.values().zip(&selected) {
-        wanted.extend(selected.iter().map(String::as_str));
+    for bundle in accounts.values() {
         for rel in bundle.paths() {
             match rel.strip_prefix(ASIDE) {
                 Some(rel) => wanted.insert(rel),
+                None if now.is_ours(rel) => false,
                 // An old backup does not say what it was: in the folder it comes
                 // from, a path that is not here waits for its file.
-                None if now.is_ours(rel) || !(other_folders || now.is_theirs(rel)) => false,
-                None => wanted.insert(rel),
+                None => {
+                    (other_folders || now.is_theirs(rel) || seen_to_move.contains(rel))
+                        && wanted.insert(rel)
+                }
             };
         }
-        // Whoever chose an album has not said its songs.
+        // Whoever chose an album has not said its songs, and neither has an old
+        // backup: those that this hub saw leave it.
         if let Some(sel) = bundle.selection.as_ref().filter(|sel| !sel.include_all) {
-            let chosen = |song: &&SongName| {
-                let artist = song.rel_path.split('/').next().unwrap_or_default();
-                let folder = crate::places::song_dir(&song.rel_path);
-                sel.albums.iter().any(|a| a == folder) || sel.artists.iter().any(|a| a == artist)
-            };
-            wanted.extend(songs.iter().filter(chosen).map(|s| s.rel_path.as_str()));
+            wanted.extend(seen_to_move.iter().map(String::as_str).filter(|rel| {
+                let from = Place::by_path(rel);
+                sel.albums.contains(&from.album) || sel.artists.contains(&from.artist)
+            }));
         }
     }
+    for sel in chosen.iter().flat_map(Chosen::all) {
+        let single = sel.tracks.iter().map(String::as_str);
+        wanted.extend(single.chain(songs_of(sel, &theirs).map(|(rel, _)| *rel)));
+    }
     let found = Relocated::find(db, songs, wanted)?;
-    for (bundle, selected) in accounts.values_mut().zip(selected) {
+    for bundle in accounts.values_mut() {
         let mut tracks: HashMap<String, String> = HashMap::new();
         let mut lost: Vec<String> = Vec::new();
         for path in bundle.paths() {
@@ -533,16 +589,51 @@ fn relink(
         let mut seen = HashSet::new();
         bundle.favorites.retain(|rel| seen.insert(rel.clone()));
         if let Some(sel) = bundle.selection.as_mut().filter(|sel| !sel.include_all) {
-            let (here, mut others): (Vec<String>, Vec<String>) = std::mem::take(&mut sel.tracks)
-                .into_iter()
-                .partition(|rel| now.is_ours(rel));
-            others.extend(selected);
-            others.retain(|rel| found.get(rel).is_some() || !now.is_another(rel));
-            sel.tracks = others;
             found.in_selection(sel);
-            let more = here.into_iter().filter(|rel| !sel.tracks.contains(rel));
-            let more: Vec<String> = more.collect();
-            sel.tracks.extend(more);
+        }
+    }
+
+    let places = db.track_places()?;
+    let catalog = crate::moves::Catalog::new(&places);
+    for (bundle, chosen) in accounts.values_mut().zip(chosen) {
+        let moved = crate::moves::paths_now(&chosen.rounds);
+        let here = |rel: &str| -> Option<String> {
+            let seen = moved.get(rel).filter(|_| !not_ours(rel));
+            if let Some(new) = seen {
+                return new.map(str::to_string);
+            }
+            let as_it_was = now.is_ours(rel) && !now.is_another(rel);
+            as_it_was
+                .then_some(rel)
+                .or(found.get(rel).map(String::as_str))
+                .map(str::to_string)
+        };
+        let again = |mut sel: LibrarySelection| {
+            let songs: Vec<(Place, Option<String>)> = songs_of(&sel, &theirs)
+                .map(|(rel, place)| (place.clone(), here(rel)))
+                .collect();
+            let single = sel.tracks.iter().filter_map(|rel| match here(rel) {
+                None if now.is_another(rel) => None,
+                None => Some(rel.clone()),
+                new => new,
+            });
+            let mut seen = HashSet::new();
+            sel.tracks = single.filter(|rel| seen.insert(rel.clone())).collect();
+            crate::moves::choose_again(&mut sel, &songs, &catalog);
+            sel
+        };
+        if let Some(sel) = chosen.selection {
+            bundle.selection = Some(again(sel));
+        }
+        if let (Some(sel), Some(state)) = (chosen.excluded, &mut bundle.user_state) {
+            let sel = again(sel);
+            // Some of an album whose others are here with songs of another one.
+            let more = sel.tracks.into_iter();
+            let more: Vec<String> = more
+                .filter(|rel| !state.excluded_rel_paths.contains(rel))
+                .collect();
+            state.excluded_rel_paths.extend(more);
+            bundle.excluded_albums = Some(sel.albums);
         }
     }
     Ok(found.count() as u32)
@@ -672,7 +763,9 @@ impl Unpack {
         }
         let details = Details::of(rel);
         let folder = crate::moves::folder_of(rel);
-        if details == Some(Details::Album) && self.others.contains(folder) {
+        let of_the_album =
+            details == Some(Details::Album) || (is_image(rel) && !rel.starts_with(".kord/"));
+        if of_the_album && self.others.contains(crate::places::without_disc(folder)) {
             self.skipped += 1;
             return Ok(());
         }
@@ -719,7 +812,12 @@ impl Unpack {
             for (name, row) in there {
                 let rel = path(&name);
                 let not_theirs = !self.songs.is_theirs(&rel) || self.songs.is_another(&rel);
-                if self.songs.knows_theirs() && self.songs.is_ours(&rel) && not_theirs {
+                // Not in the catalog yet, on a hub that is just being set up.
+                let is_here = || dir.is_some_and(|dir| dir.join(&name).is_file());
+                if self.songs.knows_theirs()
+                    && not_theirs
+                    && (self.songs.is_ours(&rel) || is_here())
+                {
                     rows.entry(name).or_insert(row);
                 }
             }
@@ -794,6 +892,26 @@ pub async fn restore_backup_zip(
     zip_bytes: impl AsRef<[u8]>,
 ) -> Result<RestoreReport> {
     restore_backup(state, Cursor::new(zip_bytes.as_ref())).await
+}
+
+/// A scan of the whole library by who holds the `lease`, which comes back at its end:
+/// nobody else scans even if the request is given up meanwhile.
+async fn scan_held<L: Send + 'static>(
+    state: &AppState,
+    music_root: &Path,
+    lease: L,
+) -> Result<(L, scan::ScanReport)> {
+    let (db, root) = (state.db.clone(), music_root.to_path_buf());
+    let opts = scan::ScanOptions {
+        embedded: state.embedded_options(),
+        edition: state.edition,
+        ..Default::default()
+    };
+    let scan = move || (lease, scan::scan_library_opts(&db, &root, opts));
+    match tokio::task::spawn_blocking(scan).await {
+        Ok((lease, report)) => Ok((lease, report?)),
+        Err(e) => bail!("scan join error: {e}"),
+    }
 }
 
 /// Restore a backup ZIP (next v3 or legacy v2), read from `zip` as it goes.
@@ -961,6 +1079,19 @@ pub async fn restore_backup(state: &AppState, zip: impl Read + Seek) -> Result<R
     // Only now: the backup's own log has just replaced this hub's.
     own_settings.log(&data_dir);
 
+    // A hub that is being set up again, on a library that may have changed since the
+    // backup: it has to know the songs there are before anything is compared with them.
+    let was_empty = state.db.count_tracks()? == 0;
+    let set_up = was_empty && !songs.is_empty();
+    let lease = if set_up {
+        info!(root = %music_root.display(), "restore: first look at the library");
+        scan_held(state, &music_root, lease).await?.0
+    } else {
+        // The rows next to the music may still go by the names of before.
+        crate::moves::follow_moves(&state.db, &data_dir, Some(&music_root));
+        lease
+    };
+
     let before = Compared::new(&songs, state.db.song_names()?);
     let mut unpack = Unpack::new(state, &music_root, moved, before)?;
     let zip_names = zip_names(&archive);
@@ -1033,6 +1164,11 @@ pub async fn restore_backup(state: &AppState, zip: impl Read + Seek) -> Result<R
             "library-selection.json" => {
                 if let Some(raw) = read_zip_string(&mut archive, name)? {
                     patch.selection = serde_json::from_str(&raw).ok();
+                }
+            }
+            EXCLUDED_ALBUMS_FILE => {
+                if let Some(raw) = read_zip_string(&mut archive, name)? {
+                    patch.excluded_albums = serde_json::from_str(&raw).ok();
                 }
             }
             "user-state.json" => {
@@ -1255,29 +1391,13 @@ pub async fn restore_backup(state: &AppState, zip: impl Read + Seek) -> Result<R
         .iter()
         .map(|rel| unpack.root().join(rel))
         .collect();
-    if let Err(e) = import_sidecars_in(&state.db, unpack.root(), &brought) {
+    if let Err(e) = import_brought_sidecars(&state.db, unpack.root(), &brought) {
         warn!(error = %e, "restore: sidecars not read before the scan");
     }
 
     // Full library scan then re-link favorites/playlists
     info!(root = %music_root.display(), "restore: scanning library");
-    let db = state.db.clone();
-    let root = music_root.clone();
-    let scan_opts = scan::ScanOptions {
-        embedded: state.embedded_options(),
-        edition: state.edition,
-        ..Default::default()
-    };
-    let scan_result = tokio::task::spawn_blocking(move || {
-        let report = scan::scan_library_opts(&db, &root, scan_opts);
-        (lease, report)
-    })
-    .await;
-    let (_lease, report) = match scan_result {
-        Ok((lease, Ok(r))) => (lease, r),
-        Ok((_, Err(e))) => return Err(e),
-        Err(e) => bail!("scan join error: {e}"),
-    };
+    let (_lease, report) = scan_held(state, &music_root, lease).await?;
 
     if let Err(e) = unpack.look_again(&Compared::new(&songs, state.db.song_names()?)) {
         warn!(error = %e, "restore: sidecars not looked at after the scan");
@@ -1287,7 +1407,7 @@ pub async fn restore_backup(state: &AppState, zip: impl Read + Seek) -> Result<R
     // Next scans into its own hub DB — merge those fields after indexing paths.
     crate::moves::follow_in_sidecars(&state.db, &music_root);
     let (album_meta_merged, track_meta_merged) =
-        match sync_restored_library_metadata(&state.db, unpack.root()) {
+        match sync_restored_metadata(&state.db, unpack.root(), unpack.aside.is_some()) {
             Ok(v) => v,
             Err(e) => {
                 warn!(error = %e, "restore: metadata sync failed");
@@ -1300,7 +1420,7 @@ pub async fn restore_backup(state: &AppState, zip: impl Read + Seek) -> Result<R
     );
     // The songs this hub already had were read as its own settings said. The accounts
     // are still to come: a failure here must not cost them.
-    if own_settings.read_again && report.unchanged > 0 {
+    if own_settings.read_again && report.unchanged > 0 && !set_up {
         if let Err(e) = crate::embedded::backfill::request_reread(state, false) {
             warn!(error = %e, "restore: the tags are not read again");
         }
@@ -1347,6 +1467,13 @@ pub async fn restore_backup(state: &AppState, zip: impl Read + Seek) -> Result<R
             let _ = selection::write_library_selection(&data_dir, acc_id, sel);
         }
         if let Some(mut ustate) = bundle.user_state.clone() {
+            if let Some(keys) = &bundle.excluded_albums {
+                let ids = keys.iter().filter_map(|key| album_folder_to_id.get(key));
+                ustate.excluded_album_ids = ids.copied().collect();
+            } else if was_empty || other_folders {
+                // The numbers of another catalog.
+                ustate.excluded_album_ids.clear();
+            }
             remap_legacy_excluded_albums(&mut ustate, &album_folder_to_id);
             if let Err(e) = user_state::update_user_state(&data_dir, acc_id, None, |s| *s = ustate)
             {

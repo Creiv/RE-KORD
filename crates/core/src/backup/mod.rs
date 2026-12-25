@@ -42,6 +42,9 @@ const THEME_EXPORT_JSON: &str = "rekord-theme.json";
 /// Podcast sources (addresses, names, episode counts), since 6.0.
 const PODCASTS_ENTRY: &str = "hub/podcasts.json";
 
+/// Next to the state of an account: the albums it leaves out of the shuffle, by key.
+const EXCLUDED_ALBUMS_FILE: &str = "excluded-albums.json";
+
 const LIBRARY_SIDECAR_NAMES: &[&str] = &[
     "kord-albuminfo.json",
     "wpp-albuminfo.json",
