@@ -5,7 +5,8 @@
 //! cargo run -p rekord-core --example lite_hub -- <data folder> [music folder]
 //! ```
 //!
-//! It prints one JSON line, the answer the app's `lite_hub` command gives, and runs
+//! It prints one JSON line, the answer the app's `lite_hub` command gives (among the
+//! log lines it is the one that starts with `{`), and runs
 //! until Ctrl-C, SIGTERM or the end of the standard input with `--until-eof`.
 //! `--port <n>` keeps the same port at every start (the app never does).
 

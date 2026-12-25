@@ -77,7 +77,7 @@ set `REKORD_MUSIC_ROOT: ""` in `docker-compose.yml`.
 | `THEAUDIODB_API_KEY` | public test key | TheAudioDB key |
 | `REKORD_SKIP_LEGACY_IMPORT` | | `1` disables the automatic one-time import of a legacy `.kord` folder |
 | `REKORD_SKIP_LEGACY_CONFIG_IMPORT` | | `1` disables the one-time import of legacy credentials (Discogs token, YouTube cookies) |
-| `RUST_LOG` | `info,tower_http=info` | Log filter |
+| `RUST_LOG` | `info,tower_http=info,lofty=error` | Log filter |
 
 ### External tools
 
