@@ -1,4 +1,5 @@
 import { withAccessKeyQuery } from "./accessKey";
+import { edition } from "./edition";
 import { externalMediaPath, isExternalPath } from "./externalItems";
 
 const STORAGE_KEY = "rekord.serverBaseUrl";
@@ -13,6 +14,8 @@ let cachedBase: string | undefined;
 function readStoredBase(): string {
   const fromEnv = (import.meta.env?.VITE_SERVER_URL as string | undefined)?.trim();
   if (fromEnv) return fromEnv.replace(/\/$/, "");
+  // The hub inside the app has a new port at every start (`lib/lite/ownHub`).
+  if (!edition.remoteHub) return "";
   try {
     return (localStorage.getItem(STORAGE_KEY) || "").replace(/\/$/, "");
   } catch {
@@ -29,6 +32,7 @@ export function getServerBaseUrl(): string {
 export function setServerBaseUrl(url: string) {
   const cleaned = url.trim().replace(/\/$/, "");
   cachedBase = cleaned;
+  if (!edition.remoteHub) return;
   try {
     localStorage.setItem(STORAGE_KEY, cleaned);
   } catch {
@@ -38,6 +42,7 @@ export function setServerBaseUrl(url: string) {
 
 if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
   window.addEventListener("storage", (event: StorageEvent) => {
+    if (!edition.remoteHub) return;
     if (event.key == null || event.key === STORAGE_KEY) cachedBase = undefined;
   });
 }
@@ -69,7 +74,7 @@ const PROBE_MIME: Record<string, string> = {
   alac: "audio/mp4; codecs=alac",
 };
 
-/** Tracks that failed as "format not supported": played transcoded from now on. */
+/** Tracks that failed as "format not supported": from now on played transcoded, where there is who does it. */
 const transcodeRelPaths = new Set<string>();
 let probeEl: HTMLAudioElement | null = null;
 
@@ -83,6 +88,16 @@ function engineCannotPlay(relPath: string): boolean {
   } catch {
     return false;
   }
+}
+
+/**
+ * This device cannot play the file and nobody converts it: worth saying before
+ * somebody tries. A format hidden in a common container (ALAC in an `.m4a`)
+ * only shows when it is tried.
+ */
+export function isUnplayableHere(relPath: string): boolean {
+  if (edition.transcode || isExternalPath(relPath)) return false;
+  return transcodeRelPaths.has(relPath) || engineCannotPlay(relPath);
 }
 
 function encodeRelPath(relPath: string): string {
@@ -115,7 +130,7 @@ export function mediaUrl(relPath: string): string {
     const path = externalMediaPath(relPath);
     return path ? apiUrl(path) : "";
   }
-  if (transcodeRelPaths.has(relPath) || engineCannotPlay(relPath)) {
+  if (edition.transcode && (transcodeRelPaths.has(relPath) || engineCannotPlay(relPath))) {
     return apiUrl(`/api/v1/transcode/${encodeRelPath(relPath)}?format=flac`);
   }
   return directMediaUrl(relPath);

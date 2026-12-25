@@ -108,10 +108,11 @@ describe("locale tables", () => {
     }
   }
 
+  // RE-KORD LITE lays its own table over the others (see the tests below).
   test("no key is defined in two tables", () => {
     const owner = new Map();
     const dupes = [];
-    for (const table of TABLES) {
+    for (const table of TABLES.filter((t) => t.name !== "lite")) {
       for (const key of Object.keys(table.it)) {
         const prev = owner.get(key);
         if (prev) dupes.push(`${key} (${prev} + ${table.name})`);
@@ -119,6 +120,82 @@ describe("locale tables", () => {
       }
     }
     assert.deepEqual(dupes, []);
+  });
+});
+
+/* ── RE-KORD LITE: a phone, its music, and nobody to connect to ── */
+
+/** What the person in front of LITE must not read, in each language. */
+const NOT_IN_LITE = {
+  it: /\bhub\b|\bserver\b|\baccount\b|\bret[ei]\b|localhost|tunnel|yt-dlp|Studio › (Scopri|Download)/i,
+  en: /\bhubs?\b|\bservers?\b|\baccounts?\b|\bnetworks?\b|localhost|tunnel|yt-dlp|Studio › (Discover|Download)/i,
+  de: /\bhubs?\b|server|\bkont(o|os|en)\b|\baccounts?\b|netz(werk)?\b|netzwerk|localhost|tunnel|yt-dlp|Studio › (Discover|Entdecken|Download)/i,
+};
+
+/**
+ * Texts of what LITE does not have (`lib/edition.ts`): a view that starts to show
+ * one there needs its own words in `locales/lite`, not a line here.
+ */
+const NOT_SHOWN_IN_LITE = [
+  // Account and Network tabs, YouTube cookies, activity log, `.kord` folder.
+  /^settings\.(tab|panel)\.(account|network|server)$/,
+  /^settings\.(account|youtubeCookies|network|remote|changeHub|activityLog)/,
+  /^settings\.(hubStatus|openHubPanel|hubPanelHint|machineOpsHubOnly|defaultAccountOnly)$/,
+  /^settings\.(libraryPath|libraryHint|integrationsReadOnly)$/,
+  /^core\.settings\.(hubAddress|libraryHint|ytdlp\w*)$/,
+  /^core\.(account|import)\./,
+  /^toast\.accountFromTab$/,
+  // The hub inside lets its page do everything; it has one account and one key.
+  /^core\.api\.(accountRejected|forbidden\w+)$/,
+  /^core\.api\.errorCode\.(forbidden_|cross_origin|invalid_account|account_|cannot_delete_default|last_account|access_key_)/,
+  /^core\.api\.errorCode\.(cookies_|discogs_token_locked|ytdlp_|cloudflared_|tunnel_)/,
+  /^(accessKey|cast|hub\.activity|hub\.kind|platform\.update)\./,
+  /^connect\.(?!embeddedHub)/,
+  // Empty library: LITE has its own words (`lite.home`).
+  /^dashboard\.emptyBody(Hub|Selection)$/,
+  // Studio › Library and Download.
+  /^studio\.(dl|ytdlp|catalog|access)\./,
+  /^studio\.err\.(forbidden|ytdlp|urlHost|noAudioFormat|ageRestricted|signIn|youtubeSearch|discoverFeed|postprocess)/,
+];
+
+describe("what RE-KORD LITE says", () => {
+  const lite = TABLES.find((t) => t.name === "lite");
+  const others = TABLES.filter((t) => t.name !== "lite");
+  const everywhere = new Map();
+  for (const table of others) for (const key of Object.keys(table.it)) everywhere.set(key, table);
+
+  test("its table has its own keys, and others' to say another way", () => {
+    const unknown = Object.keys(lite.it).filter((k) => !k.startsWith("lite.") && !everywhere.has(k));
+    assert.deepEqual(unknown, [], "overrides of keys that no longer exist");
+    const misplaced = [...everywhere.keys()].filter((k) => k.startsWith("lite."));
+    assert.deepEqual(misplaced, [], "lite.* keys belong in locales/lite");
+  });
+
+  test("what it says another way takes the same {{placeholders}}", () => {
+    for (const [key, text] of Object.entries(lite.it)) {
+      const original = everywhere.get(key)?.it[key];
+      if (original == null) continue;
+      const known = new Set(placeholders(original));
+      const extra = placeholders(text).filter((p) => !known.has(p));
+      assert.deepEqual(extra, [], `${key}: nobody fills these`);
+    }
+  });
+
+  test("no hub, server, account or network, in any language", () => {
+    const wrong = [];
+    const shown = [...everywhere.keys()].filter(
+      (k) => !(k in lite.it) && !NOT_SHOWN_IN_LITE.some((rx) => rx.test(k)),
+    );
+    for (const lang of LANGS) {
+      for (const key of shown) {
+        const text = everywhere.get(key)[lang][key] ?? "";
+        if (NOT_IN_LITE[lang].test(text)) wrong.push(`${lang} ${key}: ${text}`);
+      }
+      for (const [key, text] of Object.entries(lite[lang])) {
+        if (NOT_IN_LITE[lang].test(text)) wrong.push(`lite/${lang} ${key}: ${text}`);
+      }
+    }
+    assert.deepEqual(wrong, []);
   });
 });
 
