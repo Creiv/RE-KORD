@@ -239,7 +239,7 @@ impl<'a> Folder<'a> {
 /// `row`: where the track's should be, under the name `was`.
 fn track_row(row: Option<&Value>, was: &str, name: &str, track: &Curated) -> Option<Row> {
     let Some(row) = row.and_then(Value::as_object) else {
-        return (track.user != 0).then(|| from_catalog(track)).flatten();
+        return from_catalog(track);
     };
     let mut row = row.clone();
     if was != name {
@@ -426,9 +426,7 @@ fn album_row<'a>(
     folder: &str,
     album: &Curated,
 ) -> Option<Row> {
-    let mut any = false;
     for (at, row) in rows.filter(|(_, row)| !row.is_empty()) {
-        any = true;
         let mut row = row.clone();
         if at != folder {
             forget_name_as_title(&mut row, at.rsplit('/').next().unwrap_or(at));
@@ -445,9 +443,7 @@ fn album_row<'a>(
             return Some(row);
         }
     }
-    (any || album.user != 0)
-        .then(|| from_catalog(album))
-        .flatten()
+    from_catalog(album)
 }
 
 pub(super) fn put_album(dir: &Path, row: Option<Row>) -> Result<()> {

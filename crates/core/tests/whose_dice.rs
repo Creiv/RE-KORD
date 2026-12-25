@@ -92,6 +92,9 @@ struct World {
     labels: BTreeMap<String, String>,
     made: usize,
     gone: Vec<String>,
+    /// Paths of deleted songs: another file with that name takes over what is kept for
+    /// the one that may come back.
+    left: Vec<String>,
     log: Vec<String>,
 }
 
@@ -129,7 +132,10 @@ impl World {
             let rel = format!("{folder}/{name}")
                 .trim_start_matches('/')
                 .to_string();
-            if !self.songs.contains_key(&rel) && !self.hub.root.join(&rel).exists() {
+            if !self.songs.contains_key(&rel)
+                && !self.left.contains(&rel)
+                && !self.hub.root.join(&rel).exists()
+            {
                 return rel;
             }
         }
@@ -405,6 +411,7 @@ async fn thrown_around(seed: u64, with_come_and_go: bool, with_folders: bool) {
         labels: BTreeMap::new(),
         made: 0,
         gone: Vec::new(),
+        left: Vec::new(),
         log: Vec::new(),
     };
     for _ in 0..4 + w.dice.roll(5) {
@@ -444,6 +451,7 @@ async fn thrown_around(seed: u64, with_come_and_go: bool, with_folders: bool) {
                 let is = w.songs.remove(&rel).unwrap();
                 std::fs::remove_file(w.hub.root.join(&rel)).unwrap();
                 w.log.push(format!("deleted {rel}"));
+                w.left.push(rel);
                 if !w.songs.values().any(|s| s.album == is.album) {
                     w.labels.remove(&is.album);
                     w.gone.push(is.album);

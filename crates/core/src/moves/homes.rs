@@ -79,6 +79,22 @@ pub(super) fn settle(
             None => Vec::new(),
         }
     };
+    // The file of an album that has no songs any more is still its own.
+    for album in lived.iter().flat_map(BTreeMap::keys) {
+        if now.contains_key(album.as_str()) || moved.albums.contains_key(album.as_str()) {
+            continue;
+        }
+        let there = |place: &PathBuf| sidecar::album_read_path(&root.join(place)).is_file();
+        if let Some(place) = places(album).into_iter().find(there) {
+            let made_up = place == home(album, "");
+            let folder = if made_up {
+                String::new()
+            } else {
+                place.to_string_lossy().into_owned()
+            };
+            next.insert(album.clone(), folder);
+        }
+    }
     let changed: BTreeSet<&str> = folders.keys().map(|dir| without_disc(dir)).collect();
     let mut concerned: BTreeSet<&str> = songs
         .iter()
@@ -197,7 +213,7 @@ pub(super) fn settle(
         }
     }
 
-    let homes: HashSet<PathBuf> = next.iter().map(|(a, folder)| home(a, folder)).collect();
+    let homes: HashSet<PathBuf> = now.keys().map(|album| home(album, &next[*album])).collect();
     // Those that leave come last: stopped in between, a file is there twice.
     let mut to_empty: BTreeSet<&PathBuf> = BTreeSet::new();
     let mut stuck: BTreeSet<&PathBuf> = BTreeSet::new();
@@ -212,18 +228,18 @@ pub(super) fn settle(
                     || (!owner.is_empty() && !one.lived.contains(&one.home)))
         });
         // Its album is not here now: it waits elsewhere.
-        let away = owner.iter().find(|album| !next.contains_key(**album));
+        let away = owner.iter().find(|album| !now.contains_key(**album));
         if let (Some(row), Some(album), false) = (of_others, away, taken.contains(&one.home)) {
             let dir = root.join(home(album, ""));
-            if !out.note(root, &dir, put_album(&dir, Some(row.clone()))) {
+            if out.note(root, &dir, put_album(&dir, Some(row.clone()))) {
+                next.insert(album.to_string(), String::new());
+            } else {
                 stuck.insert(&one.home);
             }
         }
-        let had_one = one.lived.iter().any(|place| files.contains_key(place));
         let row = match &one.found {
             Some((_, row)) => Some(row.clone()),
-            None if had_one || one.album.user != 0 => from_catalog(&one.album),
-            None => None,
+            None => from_catalog(&one.album),
         };
         let known = one.album.user != 0 || one.album.edited != 0;
         let leaving = one.lived.iter().chain(from);
