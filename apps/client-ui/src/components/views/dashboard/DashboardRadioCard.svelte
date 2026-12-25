@@ -68,7 +68,7 @@
     const uniqueAlbum: Track[] = [];
     const rest: Track[] = [];
     for (const tr of pool) {
-      if (seen.has(tr.id) || player.isTrackExcluded(tr)) continue;
+      if (seen.has(tr.id) || player.isLeftOut(tr)) continue;
       seen.add(tr.id);
       const key = tr.album_id ?? `t:${tr.id}`;
       if (!seenAlbum.has(key)) {

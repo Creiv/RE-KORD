@@ -2236,6 +2236,11 @@ class PlayerController {
     return false;
   }
 
+  /** Not to be picked by chance: excluded by the person, or a format this device cannot play. */
+  isLeftOut(track: Track) {
+    return this.isTrackExcluded(track) || isUnplayableHere(track.rel_path);
+  }
+
   isAlbumExcluded(albumId: number) {
     return this.excludedAlbumIds.has(albumId);
   }
@@ -2851,14 +2856,14 @@ class PlayerController {
   filterShufflePool(tracks: Track[], seed: Track | null = null) {
     if (seed && this.isTrackExcluded(seed)) return [...tracks];
     return tracks.filter(
-      (t) => (seed != null && t.rel_path === seed.rel_path) || !this.isTrackExcluded(t),
+      (t) => (seed != null && t.rel_path === seed.rel_path) || !this.isLeftOut(t),
     );
   }
 
   private exclusionOpts(respectExclusions = true) {
     return {
       respectExclusions,
-      isExcluded: (t: Track) => this.isTrackExcluded(t),
+      isExcluded: (t: Track) => this.isLeftOut(t),
     };
   }
 

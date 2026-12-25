@@ -100,6 +100,12 @@ export function isUnplayableHere(relPath: string): boolean {
   return transcodeRelPaths.has(relPath) || engineCannotPlay(relPath);
 }
 
+/** Its name for people: an `.m4a` that does not play holds ALAC. */
+export function formatName(relPath: string): string {
+  const ext = relPath.slice(relPath.lastIndexOf(".") + 1).toUpperCase();
+  return ext === "M4A" || ext === "MP4" ? "ALAC" : ext === "AIF" ? "AIFF" : ext;
+}
+
 function encodeRelPath(relPath: string): string {
   return relPath
     .split("/")

@@ -11,6 +11,7 @@
   import TrackList from "../components/TrackList.svelte";
   import UiIcon from "../components/icons/UiIcon.svelte";
   import DashboardNebulaCard from "../components/nebula/DashboardNebulaCard.svelte";
+  import { edition } from "../lib/edition";
   import { features } from "../lib/features.svelte";
   import DashboardMixCard from "../components/views/dashboard/DashboardMixCard.svelte";
   import DashboardQualityCard from "../components/views/dashboard/DashboardQualityCard.svelte";
@@ -262,7 +263,10 @@
     </div>
   {/if}
 
-  {#if emptyLibrary}
+  {#if emptyLibrary && edition.musicFolder}
+    {#await import("../components/lite/EmptyHome.svelte") then home}<home.default />{/await}
+    {@render podcastsCard()}
+  {:else if emptyLibrary}
     <Panel class="session-card dashboard-session-card dashboard-empty-card">
       <EmptyState
         title={t("dashboard.emptyTitle")}

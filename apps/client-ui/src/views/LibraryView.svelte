@@ -25,7 +25,9 @@
   import { player } from "../lib/player";
   import { prefsRevision } from "../lib/prefsRevision.svelte";
   import { session, type LibraryBrowse } from "../lib/session.svelte";
+  import { edition } from "../lib/edition";
   import { features } from "../lib/features.svelte";
+  import { phoneStorage } from "../lib/lite/storage.svelte";
   import { describeError, toasts } from "../lib/toasts.svelte";
   import {
     NO_GENRE_KEY,
@@ -556,15 +558,22 @@
             <EmptyState title={t("library.emptyArtists")} body={t("library.emptyArtistsBody")}>
               {#snippet icon()}<UiIcon name="person" />{/snippet}
               {#snippet action()}
-                <Button
-                  onclick={() => {
-                    session.studioPane = "catalog";
-                    session.navigate("studio");
-                  }}
-                >
-                  <UiIcon name="sparkle" />
-                  {t("dashboard.emptyChooseLibrary")}
-                </Button>
+                {#if edition.musicFolder}
+                  <Button variant="secondary" onclick={() => (phoneStorage.choosing = true)}>
+                    <UiIcon name="folder" />
+                    {t("lite.home.chooseFolder")}
+                  </Button>
+                {:else}
+                  <Button
+                    onclick={() => {
+                      session.studioPane = "catalog";
+                      session.navigate("studio");
+                    }}
+                  >
+                    <UiIcon name="sparkle" />
+                    {t("dashboard.emptyChooseLibrary")}
+                  </Button>
+                {/if}
               {/snippet}
             </EmptyState>
           {/snippet}
