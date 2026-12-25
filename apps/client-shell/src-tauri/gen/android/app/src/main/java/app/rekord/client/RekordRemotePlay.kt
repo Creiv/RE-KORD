@@ -126,7 +126,7 @@ object NowPlayingStore {
         KEY_TITLE to state.title,
         KEY_ARTIST to state.artist,
         KEY_ALBUM to state.album,
-        KEY_ARTWORK to (state.artworkUrl ?: ""),
+        KEY_ARTWORK to (state.artworkUrl?.takeIf { CoverArt.lasts(it) } ?: ""),
         KEY_DURATION to state.durationMs.toString(),
         KEY_POSITION to state.positionMs.toString(),
         KEY_SAVED_AT to savedAtMs.toString(),

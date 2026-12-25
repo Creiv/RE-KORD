@@ -28,5 +28,19 @@ class StandbyOrderTest {
     fun aTunnelIsWaitedOutABadFileIsNot() {
         val waits = (1..5).map { StandbyOrder.retryDelayMs(it) }
         assertEquals(listOf(1_000L, 3_000L, 8_000L, 20_000L, null), waits)
+        assertNull("a file does not come back by waiting", StandbyOrder.retryDelayMs(1, file = true))
+    }
+
+    @Test
+    fun aCardTakenOutIsPassedOver() {
+        val onCard = setOf(1, 2, 3)
+        fun after(index: Int, repeat: String, gone: Set<Int> = onCard) =
+            StandbyOrder.nextThere(index, 5, repeat) { it !in gone }
+        assertEquals(4, after(1, "all"))
+        assertEquals(0, after(4, "all"))
+        assertEquals("over, not back to the start", null, after(4, "off"))
+        assertEquals("one track on repeat does not hold the music", 4, after(1, "one"))
+        assertNull("nothing left", after(0, "all", gone = (0..4).toSet()))
+        assertNull(StandbyOrder.nextThere(0, 0, "all") { true })
     }
 }

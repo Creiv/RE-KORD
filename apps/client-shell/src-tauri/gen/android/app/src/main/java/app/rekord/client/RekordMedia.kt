@@ -137,6 +137,7 @@ data class NowPlaying(
     val title: String,
     val artist: String,
     val album: String,
+    /** An address on the hub, or the path of a file on this device ([CoverArt]). */
     val artworkUrl: String?,
     val playing: Boolean,
     val durationMs: Long,
@@ -160,7 +161,9 @@ data class NowPlaying(
                     title = title,
                     artist = o.optString("artist").trim(),
                     album = o.optString("album").trim(),
-                    artworkUrl = o.optString("artworkUrl").trim().ifEmpty { null },
+                    // RE-KORD LITE gives the file: no port and no key in what is kept.
+                    artworkUrl = o.optString("artworkFile").trim().ifEmpty { o.optString("artworkUrl").trim() }
+                        .ifEmpty { null },
                     playing = o.optBoolean("playing", false),
                     durationMs = o.optLong("durationMs", 0L).coerceAtLeast(0L),
                     positionMs = o.optLong("positionMs", 0L).coerceAtLeast(0L),
@@ -168,7 +171,7 @@ data class NowPlaying(
                     pauseReason = o.optString("pauseReason").trim(),
                 )
             } catch (e: Exception) {
-                RekordLog.w("unreadable state: ${e.message}")
+                RekordLog.w("unreadable state: ${e.javaClass.simpleName}")
                 null
             }
         }

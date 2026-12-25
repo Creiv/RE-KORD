@@ -11,7 +11,6 @@ import android.content.IntentFilter
 import android.content.pm.ApplicationInfo
 import android.content.pm.ServiceInfo
 import android.graphics.Bitmap
-import android.graphics.BitmapFactory
 import android.media.AudioAttributes
 import android.media.AudioManager
 import android.media.AudioPlaybackConfiguration
@@ -41,8 +40,6 @@ import androidx.media.VolumeProviderCompat
 import androidx.media.session.MediaButtonReceiver
 import java.io.FileDescriptor
 import java.io.PrintWriter
-import java.net.HttpURLConnection
-import java.net.URL
 import java.util.concurrent.Executors
 
 /**
@@ -337,7 +334,8 @@ class RekordMediaService : MediaBrowserServiceCompat() {
         // HIGH_PERF is what keeps the radio out of power save with the screen off
         // (LOW_LATENCY only applies while the app is in front with the screen on).
         @Suppress("DEPRECATION")
-        wifiLock = wifi?.createWifiLock(WifiManager.WIFI_MODE_FULL_HIGH_PERF, "Rekord:Playback")?.apply {
+        // RE-KORD LITE plays files of this device: the radio may sleep.
+        wifiLock = wifi?.takeUnless { BuildConfig.LITE }?.createWifiLock(WifiManager.WIFI_MODE_FULL_HIGH_PERF, "Rekord:Playback")?.apply {
             setReferenceCounted(false)
         }
     }
@@ -1166,8 +1164,8 @@ class RekordMediaService : MediaBrowserServiceCompat() {
     }
 
     /**
-     * The cover art comes from the hub over HTTP: it is downloaded once per URL and
-     * redrawn when ready, without blocking the notification.
+     * The cover art comes from the hub over HTTP, or from a file ([CoverArt]): it is
+     * loaded once and redrawn when ready, without blocking the notification.
      */
     private fun requestArt(url: String?) {
         if (url == null) {
@@ -1181,7 +1179,7 @@ class RekordMediaService : MediaBrowserServiceCompat() {
         art = null
         thumb = null
         artLoader.execute {
-            val bitmap = downloadArt(url)
+            val bitmap = CoverArt.load(url)
             // If the track changed in the meantime, this cover art is no longer needed.
             if (bitmap == null || url != artUrl) return@execute
             main.post {
@@ -1195,24 +1193,6 @@ class RekordMediaService : MediaBrowserServiceCompat() {
                 latest?.let { render(it) }
                 notifyChildrenChanged(ROOT_ID)
             }
-        }
-    }
-
-    private fun downloadArt(url: String): Bitmap? {
-        var connection: HttpURLConnection? = null
-        return try {
-            connection = (URL(url).openConnection() as HttpURLConnection).apply {
-                connectTimeout = 5_000
-                readTimeout = 5_000
-                instanceFollowRedirects = true
-            }
-            if (connection.responseCode !in 200..299) return null
-            connection.inputStream.use { BitmapFactory.decodeStream(it) }
-        } catch (e: Exception) {
-            RekordLog.w("cover art not downloaded: ${e.message}")
-            null
-        } finally {
-            connection?.disconnect()
         }
     }
 

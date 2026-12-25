@@ -11,10 +11,15 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 
-/** One track of the queue the page left with the shell, ready to be streamed. */
+/**
+ * One track of the queue the page left with the shell, ready to play: from the hub
+ * ([url]) or, in RE-KORD LITE, from its [file] on this device, which needs neither a
+ * hub nor the network. At least one of the two is there; the file wins.
+ */
 data class StandbyTrack(
     val path: String,
-    val url: String,
+    val url: String?,
+    val file: String?,
     val title: String,
     val artist: String,
     val album: String,
@@ -33,6 +38,19 @@ object StandbyOrder {
         else -> 0
     }
 
+    /**
+     * [next] among the tracks that [there] can still be played: with a card taken out
+     * all of its tracks are passed over at once. Null = none left.
+     */
+    fun nextThere(index: Int, size: Int, repeat: String, there: (Int) -> Boolean): Int? {
+        var at = index
+        repeat(size) {
+            at = next(at, size, repeat, skipped = true) ?: return null
+            if (there(at)) return at
+        }
+        return null
+    }
+
     /** "Previous" restarts a track that has been playing for a while, as in the app. */
     fun previous(index: Int, size: Int, repeat: String, positionMs: Long): Int = when {
         positionMs > RESTART_AFTER_MS || size <= 0 -> index
@@ -41,12 +59,16 @@ object StandbyOrder {
         else -> size - 1
     }
 
-    /** Wait before trying a track again after a network error; null = give the track up. */
-    fun retryDelayMs(failures: Int): Long? = when (failures) {
-        1 -> 1_000L
-        2 -> 3_000L
-        3 -> 8_000L
-        4 -> 20_000L
+    /**
+     * Wait before trying a track again after a network error; null = give the track up.
+     * A file on this device that cannot be read now cannot be read in a second either.
+     */
+    fun retryDelayMs(failures: Int, file: Boolean = false): Long? = when {
+        file -> null
+        failures == 1 -> 1_000L
+        failures == 2 -> 3_000L
+        failures == 3 -> 8_000L
+        failures == 4 -> 20_000L
         else -> null
     }
 
@@ -123,7 +145,7 @@ class RekordStandby(private val context: Context, private val onState: (NowPlayi
                 for (i in 0 until counted.length()) played.add(counted.getString(i))
             }
         } catch (e: Exception) {
-            RekordLog.w("standby: queue not readable: ${e.message}")
+            RekordLog.w("standby: queue not readable: ${e.javaClass.simpleName}")
             tracks = emptyList()
         }
     }
@@ -143,7 +165,8 @@ class RekordStandby(private val context: Context, private val onState: (NowPlayi
             startAtMs = 0L
             file(context).writeText(json)
         } catch (e: Exception) {
-            RekordLog.w("standby: queue refused: ${e.message}")
+            // Without the message: it quotes the queue, and its addresses carry the key.
+            RekordLog.w("standby: queue refused: ${e.javaClass.simpleName}")
         }
     }
 
@@ -153,13 +176,14 @@ class RekordStandby(private val context: Context, private val onState: (NowPlayi
             val t = list.getJSONObject(i)
             StandbyTrack(
                 path = t.getString("path"),
-                url = t.getString("url"),
+                url = t.optString("url").ifEmpty { null },
+                file = t.optString("file").ifEmpty { null },
                 title = t.optString("title"),
                 artist = t.optString("artist"),
                 album = t.optString("album"),
-                artworkUrl = t.optString("artwork").ifEmpty { null },
+                artworkUrl = t.optString("cover").ifEmpty { t.optString("artwork") }.ifEmpty { null },
                 durationMs = t.optLong("durationMs"),
-            )
+            ).also { require(it.url != null || it.file != null) { "track $i has no address and no file" } }
         }
         repeat = o.optString("repeat", "all")
         index = o.optInt("index").coerceIn(0, maxOf(0, tracks.size - 1))
@@ -225,7 +249,7 @@ class RekordStandby(private val context: Context, private val onState: (NowPlayi
 
     /** The network is back: a track that was waiting to retry does it now. */
     fun onNetwork() {
-        if (active && wantsPlay && !prepared) {
+        if (active && wantsPlay && !prepared && tracks[index].file == null) {
             main.removeCallbacks(retry)
             failures = 0
             open(play = true)
@@ -343,10 +367,11 @@ class RekordStandby(private val context: Context, private val onState: (NowPlayi
                 if (player === p) failed("error $what/$extra")
                 true
             }
-            p.setDataSource(track.url)
+            p.setDataSource(track.file ?: track.url)
             p.prepareAsync()
         } catch (e: Exception) {
-            failed("${e.javaClass.simpleName}: ${e.message}")
+            // Without the message: it may name the address, and the address the key.
+            failed(e.javaClass.simpleName)
         }
     }
 
@@ -355,14 +380,16 @@ class RekordStandby(private val context: Context, private val onState: (NowPlayi
         closePlayer()
         startAtMs = at
         failures += 1
-        val wait = StandbyOrder.retryDelayMs(failures)
+        val wait = StandbyOrder.retryDelayMs(failures, file = tracks[index].file != null)
         if (wait != null) {
             RekordLog.i("standby: $why at ${at / 1000}s, trying again in ${wait / 1000}s")
             main.postDelayed(retry, wait)
             return
         }
         givenUp += 1
-        val to = StandbyOrder.next(index, tracks.size, repeat, skipped = true)
+        val to = StandbyOrder.nextThere(index, tracks.size, repeat) { i ->
+            tracks[i].file?.let { File(it).canRead() } ?: true
+        }
         if (givenUp >= MAX_GIVEN_UP || to == null) {
             RekordLog.w("standby: $why, nothing plays: giving up")
             pause("error")
