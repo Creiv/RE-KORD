@@ -48,6 +48,7 @@ const CODE_KEYS: Record<string, string> = {
   upstream_error: "studio.err.upstream",
   network_error: "studio.err.network",
   // Permissions
+  music_folder_read_only: "core.api.errorCode.music_folder_read_only",
   forbidden_remote: "studio.err.forbiddenRemote",
   forbidden_default_account: "studio.err.forbiddenDefault",
   default_account_required: "studio.err.forbiddenDefault",
