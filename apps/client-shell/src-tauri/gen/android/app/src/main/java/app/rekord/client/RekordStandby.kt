@@ -7,6 +7,7 @@ import android.media.AudioManager
 import android.media.MediaPlayer
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -77,6 +78,45 @@ object StandbyOrder {
 }
 
 /**
+ * Tells a file that plays from one that only says so. Some phones announce a decoder
+ * for Apple Lossless that never starts: MediaPlayer reports neither sound nor error,
+ * and the position stands still or moves by fits and starts. Plain Kotlin, covered by
+ * `StandbyStallTest`.
+ */
+class StandbyStall {
+    private var sinceMs = 0L
+    private var fromMs = 0L
+    private var slow = 0
+
+    /** Something is wrong, and it takes another look to say so. */
+    val suspect: Boolean
+        get() = slow > 0
+
+    /** Playing from here: a start, or a seek. */
+    fun from(nowMs: Long, positionMs: Long) {
+        sinceMs = nowMs
+        fromMs = positionMs
+        slow = 0
+    }
+
+    /** Asked every now and then while the track should be playing. */
+    fun stuck(nowMs: Long, positionMs: Long): Boolean {
+        val elapsed = nowMs - sinceMs
+        if (elapsed < WINDOW_MS) return false
+        val moved = positionMs - fromMs
+        sinceMs = nowMs
+        fromMs = positionMs
+        // Twice in a row: a car that is slow to connect holds a good song for a while too.
+        slow = if (moved * 10 < elapsed * 8) slow + 1 else 0
+        return slow >= 2
+    }
+
+    companion object {
+        const val WINDOW_MS = 5_000L
+    }
+}
+
+/**
  * Plays the queue when there is no page to do it.
  *
  * The app's player lives in the page, and the page lives in the activity. Phones close
@@ -110,6 +150,9 @@ class RekordStandby(private val context: Context, private val onState: (NowPlayi
     /** Paused by a short interruption (a call, the navigator): resumes by itself. */
     private var pausedByFocus = false
     private val played = LinkedHashSet<String>()
+    private val stall = StandbyStall()
+    /** Files that this device turned out not to decode. */
+    private val undecodable = HashSet<String>()
     /** Queue received while handing over: the page's, for after it has taken over. */
     private var next: String? = null
 
@@ -131,6 +174,7 @@ class RekordStandby(private val context: Context, private val onState: (NowPlayi
         get() = available && (active || prefs.getBoolean(KEY_USED, false))
 
     private val retry = Runnable { open(play = true) }
+    private val check = Runnable { tick() }
     private val handoverTimeout = Runnable {
         if (handingOver) RekordLog.w("standby: the page did not take over, going on here")
         handingOver = false
@@ -209,7 +253,7 @@ class RekordStandby(private val context: Context, private val onState: (NowPlayi
         if (p != null && prepared) {
             if (!takeFocus()) return
             wantsPlay = true
-            p.start()
+            start(p, p.currentPosition.toLong())
             report()
         } else {
             open(play = true)
@@ -245,6 +289,7 @@ class RekordStandby(private val context: Context, private val onState: (NowPlayi
     fun seek(ms: Long) {
         if (!active) return
         if (prepared) player?.seekTo(ms.toInt()) else startAtMs = ms
+        stall.from(SystemClock.elapsedRealtime(), ms)
         report(ms)
     }
 
@@ -260,6 +305,14 @@ class RekordStandby(private val context: Context, private val onState: (NowPlayi
     /** Every few seconds while playing: position for the session, progress on disk. */
     fun tick() {
         if (!active) return
+        val track = tracks[index]
+        val playing = wantsPlay && prepared && track.file != null
+        if (playing && stall.stuck(SystemClock.elapsedRealtime(), positionMs())) {
+            undecodable.add(track.path)
+            failed("the position does not move")
+            return
+        }
+        if (playing && stall.suspect) lookAgain()
         count()
         report()
         keep()
@@ -354,7 +407,7 @@ class RekordStandby(private val context: Context, private val onState: (NowPlayi
                 failures = 0
                 givenUp = 0
                 if (startAtMs > 0L) p.seekTo(startAtMs.toInt())
-                if (wantsPlay) p.start()
+                if (wantsPlay) start(p, startAtMs)
                 report(startAtMs)
                 startAtMs = 0L
             }
@@ -362,6 +415,7 @@ class RekordStandby(private val context: Context, private val onState: (NowPlayi
                 if (player !== p) return@setOnCompletionListener
                 played.add(track.path)
                 val to = StandbyOrder.next(index, tracks.size, repeat, skipped = false)
+                    ?.let { if (playable(it)) it else StandbyOrder.nextThere(index, tracks.size, repeat, ::playable) }
                 if (to == null) finish() else go(to)
             }
             p.setOnErrorListener { _, what, extra ->
@@ -382,6 +436,18 @@ class RekordStandby(private val context: Context, private val onState: (NowPlayi
         }
     }
 
+    private fun start(p: MediaPlayer, at: Long) {
+        p.start()
+        stall.from(SystemClock.elapsedRealtime(), at)
+        lookAgain()
+    }
+
+    /** Before the next beat of the service: a file that makes no sound is a silence. */
+    private fun lookAgain() {
+        main.removeCallbacks(check)
+        main.postDelayed(check, StandbyStall.WINDOW_MS)
+    }
+
     private fun failed(why: String) {
         val at = if (prepared) positionMs() else startAtMs
         closePlayer()
@@ -394,9 +460,7 @@ class RekordStandby(private val context: Context, private val onState: (NowPlayi
             return
         }
         givenUp += 1
-        val to = StandbyOrder.nextThere(index, tracks.size, repeat) { i ->
-            tracks[i].file?.let { File(it).canRead() } ?: true
-        }
+        val to = StandbyOrder.nextThere(index, tracks.size, repeat, ::playable)
         if (givenUp >= MAX_GIVEN_UP || to == null) {
             RekordLog.w("standby: $why, nothing plays: giving up")
             pause("error")
@@ -406,8 +470,14 @@ class RekordStandby(private val context: Context, private val onState: (NowPlayi
         go(to)
     }
 
+    private fun playable(i: Int): Boolean {
+        val track = tracks[i]
+        return track.path !in undecodable && (track.file == null || File(track.file).canRead())
+    }
+
     private fun closePlayer() {
         prepared = false
+        main.removeCallbacks(check)
         val p = player ?: return
         player = null
         try {
