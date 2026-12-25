@@ -121,6 +121,23 @@ migrates. Only scripts written for the RE-KORD 4 API have to change (see *Change
   libraries chosen for the other accounts, which never see more than before. Names may also
   go round (track 1 becomes 2 and 2 becomes 3, two albums that swap names). When
   two files cannot be told apart they are treated as new, as before.
+- **What you typed for a song could end up on another one after files were renamed**: two
+  names swapped, an album renumbered, two discs put in one folder. Titles, lyrics, genres and
+  the details of the album now follow the files, and so do the `kord-trackinfo.json` and
+  `kord-albuminfo.json` files next to the music, also when the hub was off or in the middle
+  of a scan. Favourites, counts and moods of a song you deleted no longer pass to the one
+  renamed over it.
+- **A better copy of a song keeps what was the song's**: hearts, playlists, plays and typed
+  details stay when an mp3 is replaced by a flac in the same folder, also if its title was
+  typed in RE-KORD. A new song is no longer taken for a deleted one of the same length.
+- **Plectr records could end up on the wrong song after a rename**, or come back after a
+  reset, and Plectr could play a song with the notes of another one. The records on the hub
+  are the ones that count, and a device adds only the games the hub has not received. With
+  RE-KORD open in two tabs, one no longer deletes a record just made in the other.
+- **The track editor open during a rename could save to, or delete, the other song.** It now
+  stays on the song it was opened for.
+- **Recently played songs no longer come back** under their old names, or after you cleared
+  the list, when you had listened away from the hub.
 - **Docker: the first start failed over and over on Linux.** Docker creates the missing
   `docker-data` folders as root, and the hub, which is not root, could not write in them. The
   compose file hands new, empty folders over before the hub starts; folders with something
@@ -150,8 +167,9 @@ migrates. Only scripts written for the RE-KORD 4 API have to change (see *Change
 - **Setting up RE-KORD again from a backup** erased, next to the music, the titles and labels
   typed after that backup was made. The hub now looks at the library first and keeps them.
 - **A music folder that can only be read** is now named as the reason when an edit, a cover,
-  lyrics or a deletion cannot be saved, instead of a generic error. And when files in it get
-  other names, a title typed for one is no longer given to the file that has its old name.
+  lyrics or a deletion cannot be saved, instead of a generic error. When files in it get
+  other names, or their disk is not connected, what was typed waits until it can be written
+  again, and a backup made meanwhile has the right names.
 - **Lyrics, genres, dates and labels you emptied came back.** An empty box in the track or
   album editor was taken for "nothing to say": the old value stayed, or the next scan
   brought it back from the file. What you empty now stays empty, also after a scan, a
