@@ -232,3 +232,81 @@ async fn a_selection_edit_asks_for_one_full_reload() {
     let cursor = after["revision"].as_str().unwrap();
     assert_eq!(changes(&hub, &id, Some(cursor)).await["full"], false);
 }
+
+/// Pages, totals and counters of an account's own library, in library order.
+#[tokio::test]
+async fn pages_and_artists_follow_the_selection() {
+    let hub = Hub::new("sel-pages");
+    for rel in [
+        "Beta/One/1.mp3",
+        "Beta/One/2.mp3",
+        "Beta/Two/1.mp3",
+        "Beta/loose.mp3",
+        "alpha/Solo/1.mp3",
+        "alpha/Solo/2.mp3",
+        "Gamma/Hidden/1.mp3",
+    ] {
+        hub.file(rel, rel.as_bytes());
+    }
+    scan(&hub).await;
+    let kid = guest(
+        &hub,
+        LibrarySelection {
+            artists: vec!["Beta".into()],
+            tracks: vec!["alpha/Solo/2.mp3".into()],
+            ..Default::default()
+        },
+    );
+    let mut seen = Vec::new();
+    for offset in [0, 2, 4] {
+        let uri = format!("/api/v1/library/tracks-page?accountId={kid}&limit=2&offset={offset}");
+        let page = get(&hub, &uri).await;
+        assert_eq!(page["total"], 5);
+        for t in page["items"].as_array().unwrap() {
+            seen.push(t["rel_path"].as_str().unwrap().to_string());
+        }
+    }
+    let expected = [
+        "alpha/Solo/2.mp3",
+        "Beta/One/1.mp3",
+        "Beta/One/2.mp3",
+        "Beta/Tracks/loose.mp3",
+        "Beta/Two/1.mp3",
+    ];
+    assert_eq!(seen, expected);
+    let index = get(&hub, &format!("/api/v1/library?accountId={kid}")).await;
+    assert_eq!(index.as_array().unwrap().len(), 5);
+
+    let row = |a: &Value| {
+        (
+            a["name"].as_str().unwrap().to_string(),
+            a["album_count"].as_i64().unwrap(),
+            a["track_count"].as_i64().unwrap(),
+        )
+    };
+    let artists = |v: Value| v.as_array().unwrap().iter().map(row).collect::<Vec<_>>();
+    let mine = get(&hub, &format!("/api/v1/library/artists?accountId={kid}")).await;
+    let rows = [("alpha".to_string(), 0, 1), ("Beta".to_string(), 3, 4)];
+    assert_eq!(artists(mine), rows);
+    let all = get(&hub, "/api/v1/library/artists").await;
+    let ids: Vec<i64> = all
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|a| a["id"].as_i64().unwrap())
+        .collect();
+    let names: Vec<_> = artists(all).into_iter().map(|a| a.0).collect();
+    assert_eq!(names, ["alpha", "Beta", "Gamma"]);
+    let one = |id: i64| format!("/api/v1/library/artists/{id}?accountId={kid}");
+    assert_eq!(row(&get(&hub, &one(ids[0])).await), rows[0]);
+    let hidden = hub.send(req(Method::GET, &one(ids[2])).build()).await;
+    assert_eq!(hidden.status, StatusCode::NOT_FOUND);
+
+    let none = rekord_core::accounts::create_account(&hub.data, "None")
+        .unwrap()
+        .created_account_id
+        .unwrap();
+    write_library_selection(&hub.data, &none, &LibrarySelection::default()).unwrap();
+    let nobody = get(&hub, &format!("/api/v1/library/artists?accountId={none}")).await;
+    assert_eq!(nobody, json!([]));
+}

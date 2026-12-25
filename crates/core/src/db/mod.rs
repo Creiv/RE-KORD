@@ -841,11 +841,16 @@ impl Db {
         Ok(rows.filter_map(|r| r.ok()).collect())
     }
 
-    /// Library order (artist, album, track number, title), for the API.
+    /// Library order: artist, album, disc, track number, title. The id keeps
+    /// equal tracks in the same place from one page to the next.
+    const LIBRARY_ORDER: &'static str =
+        "t.artist_name COLLATE NOCASE, t.album_name COLLATE NOCASE, \
+         t.disc_number, t.track_number, t.title COLLATE NOCASE, t.id";
+
+    /// In library order, for the API.
     pub fn list_library_tracks(&self, limit: i64, offset: i64) -> Result<Vec<LibraryTrack>> {
         self.query_library_tracks(
-            "ORDER BY t.artist_name COLLATE NOCASE, t.album_name COLLATE NOCASE, \
-             t.disc_number, t.track_number, t.title COLLATE NOCASE LIMIT ?1 OFFSET ?2",
+            &format!("ORDER BY {} LIMIT ?1 OFFSET ?2", Self::LIBRARY_ORDER),
             params![limit, offset],
         )
     }

@@ -15,6 +15,7 @@ pub struct TrackKey {
     pub id: i64,
     pub rel_path: String,
     pub album_id: Option<i64>,
+    pub artist_name: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -38,11 +39,23 @@ impl Db {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
+    /// Keys of every track, in library order.
+    pub fn track_keys(&self) -> Result<Vec<TrackKey>> {
+        let conn = self.read();
+        let mut stmt = conn.prepare(&format!(
+            "SELECT t.id, t.rel_path, t.album_id, t.artist_name FROM tracks t ORDER BY {}",
+            Self::LIBRARY_ORDER
+        ))?;
+        let rows = stmt.query_map([], map_track_key)?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
     /// Keys of the tracks changed since `since`, oldest change first.
     pub fn track_keys_changed_since(&self, since: &str) -> Result<Vec<TrackKey>> {
         let conn = self.read();
         let mut stmt = conn.prepare(
-            "SELECT id, rel_path, album_id FROM tracks WHERE updated_at > ?1 ORDER BY updated_at",
+            "SELECT id, rel_path, album_id, artist_name FROM tracks
+             WHERE updated_at > ?1 ORDER BY updated_at",
         )?;
         let rows = stmt.query_map(params![since], map_track_key)?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
@@ -78,5 +91,6 @@ fn map_track_key(r: &rusqlite::Row<'_>) -> rusqlite::Result<TrackKey> {
         id: r.get(0)?,
         rel_path: r.get(1)?,
         album_id: r.get(2)?,
+        artist_name: r.get(3)?,
     })
 }

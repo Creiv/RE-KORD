@@ -2,10 +2,10 @@
 //! Persisted under `data_dir/accounts/{id}/library-selection.json`.
 
 use crate::accounts::{self, DEFAULT_ACCOUNT_ID};
-use crate::db::{Album, AlbumKey, Artist, Track};
+use crate::db::{Album, Artist, Db, Track};
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::Path;
 
@@ -237,22 +237,26 @@ pub struct SelectionScope {
 }
 
 impl SelectionScope {
-    pub fn new(sel: LibrarySelection, albums: &[AlbumKey]) -> Self {
+    pub fn load(db: &Db, sel: LibrarySelection) -> Result<Self> {
         let mode = get_selection_filter_mode(&sel);
         let artists: HashSet<String> = sel.artists.into_iter().collect();
         let folders: HashSet<String> = sel.albums.into_iter().collect();
-        let album_ids = albums
+        let keys = match mode {
+            SelectionFilterMode::Filter => db.album_keys()?,
+            _ => Vec::new(),
+        };
+        let album_ids = keys
             .iter()
             .filter(|a| folders.contains(&a.folder_key) || artists.contains(&a.artist_name))
             .map(|a| a.id)
             .collect();
-        Self {
+        Ok(Self {
             mode,
             album_ids,
             artists,
             albums: folders,
             tracks: sel.tracks.into_iter().collect(),
-        }
+        })
     }
 
     /// Same rule as [`filter_tracks`].
@@ -265,6 +269,34 @@ impl SelectionScope {
                     || album_id.is_some_and(|id| self.album_ids.contains(&id))
             }
         }
+    }
+
+    /// The artists with something in the selection, in the order given, counting
+    /// only the albums and tracks in it.
+    pub fn visible_artists(&self, db: &Db, artists: Vec<Artist>) -> Result<Vec<Artist>> {
+        match self.mode {
+            SelectionFilterMode::All => return Ok(artists),
+            SelectionFilterMode::Empty => return Ok(Vec::new()),
+            SelectionFilterMode::Filter => {}
+        }
+        let mut counts: HashMap<String, (i64, i64)> = HashMap::new();
+        for al in db.album_keys()? {
+            if self.album_ids.contains(&al.id) {
+                counts.entry(al.artist_name).or_default().0 += 1;
+            }
+        }
+        for t in db.track_keys()? {
+            if self.has_track(&t.rel_path, t.album_id) {
+                counts.entry(t.artist_name).or_default().1 += 1;
+            }
+        }
+        Ok(artists
+            .into_iter()
+            .filter_map(|mut a| {
+                (a.album_count, a.track_count) = *counts.get(&a.name)?;
+                Some(a)
+            })
+            .collect())
     }
 
     /// Whether a track that is no longer indexed was in the selection. Its
@@ -531,45 +563,4 @@ pub fn selection_stats(
         .flat_map(|t| t.genres.iter().map(|g| crate::db::text::genre_key(g)))
         .collect::<HashSet<_>>()
         .len() as i64;
-}
-
-pub fn filter_artists<T: AsRef<Track>>(
-    artists: Vec<Artist>,
-    albums: &[Album],
-    tracks: &[T],
-    sel: &LibrarySelection,
-) -> Vec<Artist> {
-    match get_selection_filter_mode(sel) {
-        SelectionFilterMode::All => artists,
-        SelectionFilterMode::Empty => Vec::new(),
-        SelectionFilterMode::Filter => {
-            let artist_set: HashSet<&str> = sel.artists.iter().map(|s| s.as_str()).collect();
-            let album_artist_names: HashSet<&str> =
-                albums.iter().map(|a| a.artist_name.as_str()).collect();
-            let track_artist_names: HashSet<&str> = tracks
-                .iter()
-                .map(|t| t.as_ref().artist_name.as_str())
-                .collect();
-            artists
-                .into_iter()
-                .filter(|a| {
-                    artist_set.contains(a.name.as_str())
-                        || album_artist_names.contains(a.name.as_str())
-                        || track_artist_names.contains(a.name.as_str())
-                })
-                .map(|mut a| {
-                    // Recount from filtered albums/tracks for accurate UI badges.
-                    let ac = albums.iter().filter(|al| al.artist_name == a.name).count() as i64;
-                    let tc = tracks
-                        .iter()
-                        .filter(|t| t.as_ref().artist_name == a.name)
-                        .count() as i64;
-                    a.album_count = ac;
-                    a.track_count = tc;
-                    a
-                })
-                .filter(|a| a.album_count > 0 || a.track_count > 0)
-                .collect()
-        }
-    }
 }
