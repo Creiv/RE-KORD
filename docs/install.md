@@ -20,8 +20,9 @@ For a machine without a desktop (NAS, home server, VPS), use the
 [headless Linux package](#linux-headless-hub-with-systemd) or [Docker](#docker).
 
 Downloads: [GitHub Releases](https://github.com/Creiv/RE-KORD/releases) and
-[re-kord.com](https://re-kord.com). Every release has a `SHA256SUMS` file; check your
-download with `sha256sum -c SHA256SUMS --ignore-missing`.
+[re-kord.com](https://re-kord.com). Every release has a checksum file for each platform
+(`SHA256SUMS-linux`, `SHA256SUMS-windows`, `SHA256SUMS-android`); check your download with
+`sha256sum -c SHA256SUMS-linux --ignore-missing`.
 
 - [Linux](#linux)
 - [Windows](#windows)
@@ -58,7 +59,7 @@ old `libwayland-client` that shadows the system one. From 5.4 the AppImage leave
 library out. For a 5.3 AppImage, extract it and remove the library:
 
 ```bash
-./RE-KORD-Server-6.0.0-linux-x64.AppImage --appimage-extract
+./RE-KORD-Server-5.3.0-linux-x64.AppImage --appimage-extract
 rm squashfs-root/usr/lib/libwayland-client.so.0
 ./squashfs-root/AppRun
 ```
@@ -187,7 +188,7 @@ two apps can be on the same phone: see the [user guide](user-guide.md#re-kord-li
 
 A ready-made image for amd64 and arm64 is published on the GitHub Container Registry at
 every release: `ghcr.io/creiv/re-kord` (tags `latest`, the version such as `6.0.0`, and the
-release tag such as `v5.1`). The `docker-compose.yml` uses it, so that file is all you need:
+release tag such as `v6.0`). The `docker-compose.yml` uses it, so that file is all you need:
 
 ```bash
 mkdir rekord && cd rekord

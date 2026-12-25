@@ -166,8 +166,9 @@ pnpm pack:android:lite          # release/android/RE-KORD-LITE-<v>-android-arm64
 ```
 
 `bash scripts/android-build.sh --help` lists all flags. Release signing uses
-`gen/android/keystore.properties`; without it, `pack:android` signs with the debug key.
-See [ANDROID.md](ANDROID.md#signing-a-release-apk).
+`gen/android/keystore.properties`; without it the APK is signed with the SDK debug key.
+`pack:android` accepts only the key of the published packages, `pack:android:lite` any key but
+the debug one. See [ANDROID.md](ANDROID.md#signing-a-release-apk).
 
 ## Packaging
 
@@ -186,7 +187,7 @@ One command per platform and flavor. Packages land in `release/<platform>/` toge
 | `pnpm pack:macos` | On a Mac only: hub tarball and client `.dmg` (not part of the official release set) |
 
 The underlying script is `scripts/pack.sh <linux|windows|android|all> [server|client|all]`
-(`bash scripts/pack.sh --help`). Append options directly, without a `--` separator
+(`bash scripts/pack.sh --help`), or `scripts/pack.sh android [client|lite]`. Append options directly, without a `--` separator
 (`pnpm pack:linux:server --no-tools`):
 
 - `--no-tools`: server packages without yt-dlp, qjs, cloudflared and ffmpeg (the hub then
@@ -252,14 +253,17 @@ The hub reports `version`, `apiVersion` and `minClientVersion` in `/api/v1/healt
    - Windows Server zip and Client exe on a clean Windows 10/11.
    - Android APK on a device: connect by QR, background playback with the screen off,
      notification controls, Cast to a Chromecast.
+   - RE-KORD LITE on a device: first start with full access and with *Listen only*, a folder on
+     the memory card, *Play* from a headset with the app closed, a backup and its restore.
    - Desktop client against a hub on another LAN machine over plain HTTP, to rule out
      mixed-content blocking (see [upgrading-from-legacy.md](upgrading-from-legacy.md#known-issue-desktop-apps-and-plain-http-hubs)).
    - Web client from another LAN machine at `http://<lan-ip>:7420` (not a secure context:
      `crypto.randomUUID` and other HTTPS-only APIs are missing): play a track and start a
      Studio download.
    - `docker compose up -d --build`, health check green.
-6. Verify the release signing key (`apksigner verify --print-certs`) is the same as the
-   previous release.
+6. The packaging checks that the APKs have the key of the previous release. The first time
+   RE-KORD LITE is released, write the fingerprint it prints as `LITE_SIGNER` in
+   `scripts/pack.sh`.
 7. Tag the release, create the GitHub release, and upload the files from `release/*/`
-   together with each `SHA256SUMS`.
+   together with each `SHA256SUMS`, renamed `SHA256SUMS-<platform>`.
 8. Update the download links on [re-kord.com](https://re-kord.com).

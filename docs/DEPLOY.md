@@ -48,8 +48,9 @@ The library root is either chosen in the admin panel (*Library › Music folder*
   with none saved, the variable's folder is saved too.
 - An empty variable is the same as none.
 - A [restore](API.md#backup--restore) puts its files in the variable's folder, whatever path
-  the backup was made with. Without the variable they go into the backup's folder, or into
-  the hub's own when the backup's does not exist here; the log says which.
+  the backup was made with. Without the variable they go into the backup's folder if it
+  exists here, otherwise into the hub's own; when both are here, into the one that has more
+  of the backup's songs. The log says when the hub's was kept.
 
 The Docker image sets `REKORD_MUSIC_ROOT=/music`, the path *inside the container*. To use
 another folder of the host, change what is mounted there (`REKORD_MUSIC_HOST`), not the
@@ -286,7 +287,7 @@ The hub can ask every client for a shared key (model and trade-offs in
 
 The simplest way is the admin panel: **Network › Access key › "Generate"**, then **"Set the
 key"**. The panel keeps the key in that browser; every other device asks for it on its next
-request (scan the panel's QR with *include access key* on, or type it). Only the key's
+request (scan the panel's QR with *Include the access key in the QR* on, or type it). Only the key's
 SHA-256 digest is saved (`settings.json` → `access_key_sha256`), and it survives restarts
 and backups. Setting, replacing and removing it are machine operations.
 
@@ -323,8 +324,8 @@ each other out. The proxy needs no forwarding header for this.
 The embedded hub of the desktop server flavor does not start either, and the connect screen
 reports the error. Rotate the key by changing it and restarting: every client asks again.
 
-Clients ask for the key on first connection (or scan the admin panel's QR with *include
-access key* turned on). In Docker, machine operations from the host need the header:
+Clients ask for the key on first connection (or scan the admin panel's QR with
+*Include the access key in the QR* turned on). In Docker, machine operations from the host need the header:
 `docker exec rekord curl -H "X-Rekord-Access-Key: <key>" -X POST http://127.0.0.1:7420/api/v1/library/scan`.
 
 ### HTTPS is mandatory remotely

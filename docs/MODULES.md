@@ -25,7 +25,7 @@ RE-KORD has a small extension point for optional modules. One shipping module us
 
 ## Manifest modules
 
-### Status in 5.0
+### Status
 
 Plectr, Sonic Nebula, Studio and themes are **built into the client** and always
 available. The module flags described below do **not** turn them on or off.

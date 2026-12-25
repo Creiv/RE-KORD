@@ -62,7 +62,8 @@ adds [RE-KORD LITE](#re-kord-lite), the Android app for the music on the phone.
 - Synced **LRC lyrics** with one-click **Auto LRC** and a karaoke mode.
 - Eight visualizers, including **DiscoWall**; sleep timer with a 30-second fade-out.
 - **Google Cast** from the Android app and from Chrome; lock-screen, notification and
-  headset controls, and native media controls (MPRIS) on Linux.
+  headset controls, and native media controls (MPRIS) on Linux. On Android, *Play* from the
+  car or a headset works also with the app closed.
 - **Instant playlist** from genres and moods, with live track counts.
 - **Podcasts & news** (optional module): RSS feeds, radio news such as RTL 102.5's
   *Giornale Orario* and live radio, in the same player, with resume and "listened" marks.
@@ -81,7 +82,7 @@ adds [RE-KORD LITE](#re-kord-lite), the Android app for the music on the phone.
 **Studio**
 - **Discover** new releases from artists you own, with 30-second previews.
 - **Download** from YouTube Music, SoundCloud or Bandcamp with the bundled, self-updating
-  yt-dlp and its JavaScript engine (QuickJS, or Deno/Node.js if installed): files arrive
+  yt-dlp and the JavaScript engine it needs (QuickJS, included): files arrive
   with tags and a square cover, "In library" badges flag what you already have, and
   YouTube cookies unlock age-restricted songs.
 - **Metadata** from Discogs, MusicBrainz, iTunes, Deezer and TheAudioDB; title cleanup;
@@ -248,7 +249,7 @@ flowchart LR
 | `apps/server` | `rekord-server`, the standalone hub binary |
 | `apps/client-ui` | The client (Svelte 5, TypeScript, Vite) |
 | `apps/server-ui` | The admin panel at `/admin` |
-| `apps/client-shell` | Tauri 2 shell: desktop client, RE-KORD Server, Android |
+| `apps/client-shell` | Tauri 2 shell: desktop client, RE-KORD Server, Android, RE-KORD LITE |
 | `packages/ui` | Shared design system |
 | `scripts/` | Packaging, Android build, tool fetchers, systemd files |
 

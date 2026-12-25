@@ -67,7 +67,7 @@ targets. Every check fails with what to install, before Gradle starts.
 
 ```bash
 pnpm pack:android               # release/android/RE-KORD-Client-<v>-android-arm64.apk
-                                # (optimized; your keystore if present, else the debug key)
+                                # (optimized; stops if the key is not the published one)
 pnpm pack:android:lite          # RE-KORD-LITE-<v>-android-arm64.apk, see RE-KORD LITE below
 pnpm android:build              # debug APK, arm64, signed with the debug key
 pnpm android:build --install    # …and push it to the attached device via adb
@@ -98,9 +98,8 @@ into `gen/` and the exception would never be read). We patch that project, and
   Android's default (`usesCleartextTraffic=false` outside debug) would leave the release
   APK unable to reach any hub.
 - **Release signing** from `gen/android/keystore.properties`, absent from git. If the
-  file is missing the release is signed with the SDK debug key: still optimized and
-  installable (like the legacy APK), but not publishable, and moving to the real key later
-  means uninstalling once.
+  file is missing the release is signed with the debug key of the SDK on that computer: still
+  optimized and installable, but on a phone it cannot update an app signed with another key.
 
 The Tauri-generated pieces stay out of git thanks to the `.gitignore` files inside
 `gen/android` (`jniLibs/**/*.so`, `assets/tauri.conf.json`, `tauri.build.gradle.kts`,
@@ -109,7 +108,13 @@ every build, so a fresh clone builds without running `android init`.
 
 ## Signing a release APK
 
-One keystore, kept forever: updates only install over the same key.
+One key, kept forever: updates only install over the same key.
+
+The Client published on GitHub since 5.1 is signed with the SDK debug key of the maintainer's
+computer (`~/.android/debug.keystore`, always that file whatever the environment of the build).
+`scripts/pack.sh` has its fingerprint (`CLIENT_SIGNER`) and `pack:android` stops when the APK
+has another one: phones would refuse the update. For a build of your own set
+`REKORD_ANDROID_SIGNER` to the fingerprint of your key, or to `any`, and create the key with:
 
 ```bash
 cd apps/client-shell/src-tauri/gen/android
@@ -136,13 +141,12 @@ release signed with the SDK debug key; for a trial set `REKORD_ANDROID_SIGNER=an
 
 ### Coming from the legacy APK: uninstall first
 
-The legacy (Capacitor) APKs were distributed **signed with the debug key**. Android only
-installs an update over an app signed with the *same* key, so the first RE-KORD 5 release APK
-(signed with `rekord.jks`) is refused with `INSTALL_FAILED_UPDATE_INCOMPATIBLE` / "App not
-installed". Uninstall the old RE-KORD first (`adb uninstall app.rekord.client`, or from the
-launcher). Nothing is lost that matters: favourites, playlists and preferences live on the
+The legacy (Capacitor) APKs were signed with **another key**. Android only installs an update
+over an app signed with the *same* key, so today's APK is refused with
+`INSTALL_FAILED_UPDATE_INCOMPATIBLE` / "App not installed". Uninstall the old RE-KORD first
+(`adb uninstall app.rekord.client`, or from the launcher). Nothing is lost that matters: favourites, playlists and preferences live on the
 hub; the phone only remembers the hub address and the chosen account, which the first
-launch asks again (or reads from the QR). From then on keep the same keystore forever.
+launch asks again (or reads from the QR).
 
 ## RE-KORD LITE
 
@@ -338,7 +342,9 @@ The Kotlin side lives in `gen/android`, all of it in versioned files:
   lock screen on desktop. Each command resumes the WebView first, because a paused track in
   the background leaves it suspended and `play` would reach a sleeping player.
 - `RekordMediaService.kt` — foreground service (`mediaPlayback`) holding a
-  `MediaSessionCompat`. It has **no player**: the audio stays in the WebView. It exists for
+  `MediaSessionCompat`. The audio stays in the WebView; the service plays by itself only when
+  there is no page (`RekordStandby`, see
+  [Play from the car](#play-from-the-car-with-the-app-in-the-background)). It exists for
   the two things a page cannot do, keep the process alive with the screen off and own a
   system media session, from which the notification, the lock-screen controls and the
   headset button come. Artwork is the cached 256 thumbnail, fetched on a worker thread and
@@ -652,8 +658,9 @@ Without a queue on disk (nothing ever played) the old path remains: the notifica
 Android Auto only lists apps installed from the Play Store unless *Unknown sources* is
 enabled in Android Auto's developer settings.
 
-Checked on an emulator (Android 15, x86_64 debug build with the pause grace shortened to
-one minute, screen off, `dumpsys deviceidle force-idle`), PLAY sent with
+Checked on an emulator for 5.4 (Android 15, x86_64 debug build with the pause grace shortened
+to one minute, screen off, `dumpsys deviceidle force-idle`), before there was a standby player
+to take over when the process is gone. PLAY sent with
 `adb shell cmd media_session dispatch play` (the same path as a Bluetooth key):
 
 - paused past the grace, out of the foreground, WebView paused: foreground and locks at
@@ -827,8 +834,8 @@ WebView resume in `MainActivity.onPause` is the place to look.
 
 ## Notes
 
-- Verified locally: universal release APK 15 MB, the same size as before the scanner and the
-  media notification: the scanner plugin reaches ML Kit through Play Services instead of
+- The release APK of the Client for arm64 is 10 MB (14.4 MB in 5.4), the one of LITE, with the
+  hub inside, about 20: the scanner plugin reaches ML Kit through Play Services instead of
   bundling the model, and `androidx.media` is a handful of classes. The flip side is
   that scanning needs Play Services on the phone; without it the QR button fails and the
   address has to be typed, which the first-launch screen allows anyway. `R8` keeps the
