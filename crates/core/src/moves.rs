@@ -46,11 +46,28 @@ const MAX_ALIKE: usize = 200;
 /// them each account (or [`SIDECARS`]) that did has.
 pub(crate) const PENDING_KEY: &str = "pending_moves";
 pub(crate) const FOLLOWED_KEY: &str = "pending_moves_followed";
+/// Folders whose sidecar could not be written ([`sidecars::Followed::behind`]).
+pub(crate) const BEHIND_KEY: &str = "sidecars_behind";
 /// `library_meta` key: where the files went, for the clients that were closed
 /// meanwhile (see [`remember`]).
 pub(crate) const MOVED_KEY: &str = "moved_files";
 /// A library of this size can be moved as a whole and still be remembered.
 const MAX_REMEMBERED: usize = 20_000;
+
+/// The date written for a file whose row is to be read again: no file has it, and
+/// what the file was is still known. `-1`: its date is not.
+pub(crate) fn stale(mtime: i64) -> i64 {
+    -2 - mtime.max(-1)
+}
+
+/// The date of a file, also when it is a [`stale`] one.
+pub(crate) fn date_of(mtime: i64) -> i64 {
+    if mtime < -1 {
+        -2 - mtime
+    } else {
+        mtime
+    }
+}
 
 /// A file as the catalog last saw it, or as it is on disk now.
 #[derive(Debug, Clone)]
@@ -70,6 +87,7 @@ pub struct SongId {
     pub tag_artist: Option<String>,
     pub mb_recording_id: Option<String>,
     pub tag_album: Option<String>,
+    pub number: Option<i64>,
     /// `folder_key` of its album.
     pub folder: String,
 }
@@ -87,7 +105,6 @@ fn path_affinity(a: &str, b: &str) -> (usize, usize) {
     let same = |x: &mut dyn Iterator<Item = (&str, &str)>| x.take_while(|(p, q)| p == q).count();
     (
         same(&mut a.rsplit('/').zip(b.rsplit('/'))),
-    pub number: Option<i64>,
         same(&mut a.split('/').zip(b.split('/'))),
     )
 }
@@ -182,23 +199,6 @@ impl SongId {
         let tag = |s: &Self| s.tag_album.as_deref().map(fold).filter(|t| !t.is_empty());
         folder(self) == folder(other) || (tag(self).is_some() && tag(self) == tag(other))
     }
-}
-
-/// `(vanished, appeared)` indexes of rows that are the same song: same title,
-/// artist and length, or the same MusicBrainz recording. A length that is only
-/// close needs the same album too: "Track 01" of another one is another song.
-pub fn match_same_song(vanished: &[SongId], appeared: &[SongId]) -> Vec<(usize, usize)> {
-    let key = |s: &SongId| fold(&s.title);
-    let mut groups: HashMap<String, (Vec<usize>, Vec<usize>)> = HashMap::new();
-    for (i, s) in vanished
-        .iter()
-        .enumerate()
-        .filter(|(_, s)| s.duration_ms > 0)
-    {
-        groups.entry(key(s)).or_default().0.push(i);
-    }
-    groups.remove("");
-    for (i, s) in appeared.iter().enumerate() {
 
     /// What it is called, without the number: by its title and by its file.
     fn names(&self) -> Vec<String> {
@@ -229,6 +229,23 @@ pub fn match_same_song(vanished: &[SongId], appeared: &[SongId]) -> Vec<(usize, 
                 .iter()
                 .any(|a| theirs.iter().any(|b| meet(a, b)))
     }
+}
+
+/// `(vanished, appeared)` indexes of rows that are the same song: same title,
+/// artist and length, or the same MusicBrainz recording. A length that is only
+/// close needs the same album too: "Track 01" of another one is another song.
+pub fn match_same_song(vanished: &[SongId], appeared: &[SongId]) -> Vec<(usize, usize)> {
+    let key = |s: &SongId| fold(&s.title);
+    let mut groups: HashMap<String, (Vec<usize>, Vec<usize>)> = HashMap::new();
+    for (i, s) in vanished
+        .iter()
+        .enumerate()
+        .filter(|(_, s)| s.duration_ms > 0)
+    {
+        groups.entry(key(s)).or_default().0.push(i);
+    }
+    groups.remove("");
+    for (i, s) in appeared.iter().enumerate() {
         if let Some(group) = groups.get_mut(&key(s)) {
             group.1.push(i);
         }

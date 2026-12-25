@@ -3,13 +3,13 @@
 use super::keys::{track_key, TrackKey};
 use super::{field, Db};
 use crate::moves::{
-    album_before, remember, renamed_folders, MovedFiles, MovedTrack, Place, SongId, FOLLOWED_KEY,
-    MOVED_KEY, PENDING_KEY,
+    album_before, remember, renamed_folders, stale, MovedFiles, MovedTrack, Place, SongId,
+    BEHIND_KEY, FOLLOWED_KEY, MOVED_KEY, PENDING_KEY,
 };
 use anyhow::Result;
 use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 use std::cmp::Reverse;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::Path;
 
 /// One file found again under another path.
@@ -20,6 +20,9 @@ pub struct TrackMove<'a> {
     pub new_path: &'a Path,
     /// `folder_key` of the album it is in now.
     pub new_folder: &'a str,
+    /// Size and date of the file that is there.
+    pub size: i64,
+    pub mtime: i64,
     /// Another file was at the new path, and has gone: what is kept under it
     /// is not this one's.
     pub taken: bool,
@@ -33,6 +36,8 @@ pub struct MoveScene<'a> {
     /// Files of the catalog that are nowhere, also when there is another one at
     /// their path.
     pub gone: HashSet<&'a str>,
+    /// Files that are nobody the catalog knew.
+    pub new: HashSet<&'a str>,
     /// Folders the moved files were in: not there any more.
     pub gone_folders: HashSet<&'a str>,
     /// Folders they were in or are in now: with a file they had before.
@@ -163,11 +168,11 @@ fn arrive(conn: &Connection, id: i64, mv: &TrackMove<'_>) -> Result<()> {
         "UPDATE tracks SET file_path = ?2 WHERE id = ?1",
         params![id, mv.new_path.to_string_lossy().as_ref()],
     )?;
-    // -1: read again by the index pass that follows (the title may come from
-    // the file name), without counting as changed on disk.
+    // Read again by the index pass that follows (the title may come from the file
+    // name), without counting as changed on disk.
     conn.execute(
-        "UPDATE files SET mtime = -1 WHERE rel_path = ?1",
-        params![new],
+        "UPDATE files SET size = ?2, mtime = ?3 WHERE rel_path = ?1",
+        params![new, mv.size, stale(mv.mtime)],
     )?;
     conn.execute(
         "DELETE FROM track_tombstones WHERE rel_path = ?1",
@@ -186,18 +191,34 @@ struct AlbumMove<'a> {
 /// An album all of whose tracks went to a folder of its own keeps its row:
 /// typed values, "added" date and the accounts' exclusions, which go by id.
 /// Tracks whose files are `gone` altogether do not hold it back, as long as
-/// they are not most of it. `earlier`: what was found before in the same scan.
+/// they are not most of it, nor do those that came to its folder in this scan.
+/// One whose tracks went into other albums leaves the folder to who is there now.
+/// `earlier`: what was found before in the same scan.
 fn move_albums(
     conn: &Connection,
     left: &BTreeMap<i64, HashMap<&str, usize>>,
     moved: &HashSet<i64>,
-    gone: &HashSet<&str>,
+    scene: &MoveScene<'_>,
     earlier: &[MovedTrack],
 ) -> Result<Vec<(String, String)>> {
+    let gone = &scene.gone;
+    // Where those that were found first come from.
+    let found_first: HashMap<&str, &str> = earlier
+        .iter()
+        .map(|t| (t.new.as_str(), t.from.album.as_str()))
+        .collect();
+    let is_newcomer = |rel: &str, album: &str| {
+        let from = found_first.get(rel);
+        scene.new.contains(rel) || from.is_some_and(|from| *from != album)
+    };
     let mut tracks = conn.prepare("SELECT id, rel_path FROM tracks WHERE album_id = ?1")?;
     let mut key = conn.prepare("SELECT folder_key FROM albums WHERE id = ?1")?;
     let mut going: Vec<AlbumMove<'_>> = Vec::new();
+    let mut emptied: Vec<(i64, String)> = Vec::new();
     for (&id, folders) in left {
+        let key: Option<String> = key.query_row(params![id], |r| r.get(0)).optional()?;
+        let Some(key) = key else { continue };
+        let old_key = own_key(&key).to_string();
         let arrived: usize = folders.values().sum();
         let mut lost = 0;
         let mut stay = false;
@@ -206,27 +227,28 @@ fn move_albums(
             if moved.contains(&r.get(0)?) {
                 continue;
             }
-            match gone.contains(r.get_ref(1)?.as_str()?) {
-                true => lost += 1,
-                false => stay = true,
+            let rel = r.get_ref(1)?.as_str()?;
+            if gone.contains(rel) {
+                lost += 1;
+            } else if !is_newcomer(rel, &old_key) {
+                stay = true;
             }
         }
         if stay || lost > arrived {
             continue;
         }
-        let old_key: Option<String> = key
-            .query_row(params![id], |r| {
-                Ok(own_key(r.get_ref(0)?.as_str()?).to_string())
-            })
-            .optional()?;
         // Where most of them are; its own folder before another.
-        let at_home = |folder: &str| old_key.as_deref() == Some(folder);
+        let at_home = |folder: &str| old_key == folder;
         let main = folders
             .iter()
             .max_by_key(|(folder, n)| (**n, at_home(folder), Reverse(**folder)))
             .map(|(folder, _)| *folder);
-        if let (Some(folder), Some(old_key)) = (main, old_key) {
-            if old_key != folder && !going.iter().any(|a| a.folder == folder) {
+        if !folders.contains_key(old_key.as_str()) {
+            emptied.push((id, old_key.clone()));
+        }
+        // Or back to its own, if a file of it is found there after all.
+        if let Some(folder) = main {
+            if key != folder && !going.iter().any(|a| a.folder == folder) {
                 going.push(AlbumMove {
                     id,
                     old_key,
@@ -237,13 +259,9 @@ fn move_albums(
     }
     // Not into a folder that has an album of its own, unless that one leaves:
     // one whose tracks got other names in there does not.
-    // A row made for the new folder a moment ago has no tracks left, or those of
-    // the same album that were found first; one whose files have all gone or
-    // moved is of an album that was.
-    let found_first: HashMap<&str, &str> = earlier
-        .iter()
-        .map(|t| (t.new.as_str(), t.from.album.as_str()))
-        .collect();
+    // A row made for the new folder a moment ago has no tracks left, those of the
+    // same album that were found first, or files that are new; one whose files have
+    // all gone or moved is of an album that was.
     let mut holder = conn.prepare("SELECT id FROM albums WHERE folder_key = ?1")?;
     loop {
         let leaving: HashSet<i64> = going.iter().map(|a| a.id).collect();
@@ -263,7 +281,8 @@ fn move_albums(
             while let Some(r) = rows.next()? {
                 let rel = r.get_ref(1)?.as_str()?;
                 let is_ours = found_first.get(rel) == Some(&a.old_key.as_str());
-                if !moved.contains(&r.get(0)?) && !gone.contains(rel) && !is_ours {
+                let is_new = scene.new.contains(rel);
+                if !moved.contains(&r.get(0)?) && !gone.contains(rel) && !is_ours && !is_new {
                     blocked.insert(a.id);
                     break;
                 }
@@ -303,8 +322,17 @@ fn move_albums(
         }
         rename.execute(params![a.id, a.folder])?;
     }
+    for (id, key) in &emptied {
+        if !going.iter().any(|a| a.id == *id) {
+            conn.execute(
+                "UPDATE albums SET folder_key = ?2 WHERE id = ?1 AND folder_key = ?3",
+                params![id, aside(*id, key), key],
+            )?;
+        }
+    }
     Ok(going
         .into_iter()
+        .filter(|a| a.old_key != a.folder)
         .map(|a| (a.old_key, a.folder.to_string()))
         .collect())
 }
@@ -432,7 +460,7 @@ impl Db {
         for (id, mv) in &moving {
             arrive(&tx, *id, mv)?;
         }
-        let albums = move_albums(&tx, &left, &ids, &scene.gone, &earlier.tracks)?;
+        let albums = move_albums(&tx, &left, &ids, scene, &earlier.tracks)?;
         let count = done.len() as u64;
         let news: Vec<(String, String)> = done
             .iter()
