@@ -149,6 +149,48 @@ test("a catalog of one page asked for the previous account is dropped too", asyn
   assert.ok(session.catalogTracks.every((t) => t.artist_name === "NEW"));
 });
 
+test("the page open when the library changes under it does not stay on what is gone", async () => {
+  const known = hub.extra;
+  let albums = [];
+  const row = (id, folder, name = folder) => ({ ...album(id), name, folder_key: folder, track_count: 1 });
+  hub.extra = (method, path) => {
+    if (path === "/api/v1/library/albums") return albums;
+    if (path === "/api/v1/library/artists") {
+      return albums.length ? [{ ...artist(1), name: albums[0].folder_key.split("/")[0] }] : [];
+    }
+    const m = /\/library\/albums\/(\d+)\/tracks$/.exec(path);
+    if (!m) return known(method, path);
+    const count = albums.find((a) => a.id === Number(m[1]))?.track_count ?? 0;
+    return Array.from({ length: count }, (_, i) => ({ ...song(i + 1), album_id: Number(m[1]) }));
+  };
+  const now = async (...list) => {
+    albums = list;
+    void session.refreshAll();
+    await tick(1000);
+    return [session.libraryLevel, session.selectedArtist?.id, session.selectedAlbum?.name, session.tracks.length];
+  };
+  const [one, two] = [row(1, "Old/One"), row(2, "Old/Two")];
+  await now(one, two);
+  void session.openArtist(session.artists[0]);
+  void session.openAlbum(one);
+  await tick(500);
+  assert.deepEqual(await now(one, two), ["album", 1, "Old/One", 1]);
+  assert.deepEqual(await now({ ...one, name: "Uno", track_count: 3 }, two), ["album", 1, "Uno", 3], "edited, with more tracks");
+  assert.deepEqual(await now(two), ["artist", 1, undefined, 0]);
+  assert.deepEqual(session.albums.map((a) => a.id).filter((id) => id === 1), []);
+  // Another music folder: the ids start again from 1.
+  void session.openAlbum(two);
+  await tick(500);
+  assert.deepEqual(await now(row(1, "New/A"), row(2, "New/B")), ["artists", undefined, undefined, 0]);
+  // Opened from outside the account's selection: in no list, before or after.
+  void session.openAlbum(row(50, "Else/Where"));
+  await tick(500);
+  assert.equal((await now(row(1, "New/A")))[0], "album");
+  hub.extra = known;
+  void session.backLibrary();
+  await tick(500);
+});
+
 test("a catalog delta asked for the previous account is dropped", async () => {
   hub.delay = (path) => (path.includes("library/changes?since") ? 200 : 0);
   const handle = hub.handle;

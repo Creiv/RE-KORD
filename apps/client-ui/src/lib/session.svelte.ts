@@ -110,6 +110,14 @@ function networkGone(): boolean {
   return typeof navigator !== "undefined" && navigator.onLine === false && !hubIsOnThisDevice();
 }
 
+/**
+ * The same artist or album in two lists: ids start again from 1 with the library of
+ * another music folder, and a name alone changes when it is edited.
+ */
+function sameEntry<T extends { id: number; name: string; folder_key?: string }>(a: T, b: T): boolean {
+  return a.id === b.id && (a.name === b.name || (a.folder_key != null && a.folder_key === b.folder_key));
+}
+
 /** Resume events arrive in bursts (visibilitychange + pageshow + online). */
 const RECOVERY_DEBOUNCE_MS = 450;
 /** Below this, a foreground return reuses what the UI already has. */
@@ -1964,7 +1972,47 @@ class ClientSession {
   }
 
   async loadArtists() {
-    await this.shared("artists", () => api.artists(), (v) => (this.artists = v));
+    await this.shared("artists", () => api.artists(), (v) => {
+      const open = this.selectedArtist;
+      const gone = open && this.artists.some((a) => a.id === open.id) && !v.some((a) => sameEntry(a, open));
+      this.artists = v;
+      if (!gone) return;
+      this.selectedArtist = null;
+      this.selectedAlbum = null;
+      this.albums = [];
+      this.tracks = [];
+      if (this.libraryLevel !== "search") this.libraryLevel = "artists";
+    });
+  }
+
+  /**
+   * The page open now follows a new album list: an album that is not in the library
+   * any more (deleted, another music folder) gives way to its artist, one with more
+   * or fewer tracks reads them again. An album opened from outside this account's
+   * selection was in neither list, and stays.
+   */
+  private followAlbums(prev: Map<number, Album>, now: Album[]) {
+    const lost = (a: Album) => prev.has(a.id) && !now.some((b) => sameEntry(b, a));
+    if (this.albums.some(lost)) this.albums = this.albums.filter((a) => !lost(a));
+    const open = this.selectedAlbum;
+    if (!open) return;
+    if (lost(open)) {
+      this.selectedAlbum = null;
+      this.tracks = [];
+      if (this.libraryLevel !== "album") return;
+      this.libraryLevel = this.selectedArtist ? "artist" : "artists";
+      return;
+    }
+    const count = now.find((a) => a.id === open.id)?.track_count;
+    if (this.libraryLevel !== "album" || count == null || count === prev.get(open.id)?.track_count) return;
+    const stillHere = this.libraryPage();
+    void this.quiet(
+      api.albumTracks(open.id).then((tracks) => {
+        if (!stillHere()) return;
+        open.track_count = count;
+        this.tracks = tracks.slice();
+      }),
+    );
   }
 
   async loadAllAlbums() {
@@ -1984,6 +2032,7 @@ class ClientSession {
               old.name !== a.name)
           );
         });
+        this.followAlbums(prev, v);
         // Track covers of albums known to have none are not requested.
         noteAlbumCovers(v);
         this.allAlbums = v;
