@@ -131,8 +131,11 @@ inside `gen/android`.
 ./scripts/android-lite-key.sh    # once: asks for a password, writes ~/rekord-keys/rekord-lite.jks
 ```
 
-Keep a copy of that file and its password elsewhere. `pack:android:lite` refuses to package a
-release signed with the SDK debug key; for a trial set `REKORD_ANDROID_SIGNER=any`.
+Keep a copy of that file and its password elsewhere. In another clone, or on another computer
+once the key is copied there, the same command finds it, asks for its password and writes
+`keystore-lite.properties` only. The folder is `~/rekord-keys`, or the one in `REKORD_KEYS`.
+`pack:android:lite` refuses to package a release signed with an SDK debug key; for a trial set
+`REKORD_ANDROID_SIGNER=any`.
 
 ### Coming from the legacy APK: uninstall first
 
