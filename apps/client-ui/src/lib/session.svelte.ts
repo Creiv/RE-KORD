@@ -1565,7 +1565,6 @@ class ClientSession {
     };
   }
 
-  /** Quiet user-state pull when the last one is older than `gapMs`. */
   /** Somebody saved this account's state: read it again, unless it was this client. */
   private async onUserStateSaved(accountId: unknown, revision: unknown) {
     const account = () => getSelectedAccountId() || "default";
@@ -1579,6 +1578,7 @@ class ClientSession {
     this.pullIfStale(0);
   }
 
+  /** Quiet user-state pull when the last one is older than `gapMs`. */
   private pullIfStale(gapMs: number) {
     if (typeof document !== "undefined" && document.visibilityState !== "visible") return;
     if (this.hubDown || this.refreshing || this.switchTask) return;
