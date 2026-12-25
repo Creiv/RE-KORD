@@ -389,6 +389,15 @@ pub fn import_sidecar_metadata(db: &Db, music_root: &Path) -> Result<(u32, u32)>
 pub fn import_sidecars_in(db: &Db, music_root: &Path, folders: &[PathBuf]) -> Result<(u32, u32)> {
     let mut albums: Vec<(String, CuratedAlbumMeta)> = Vec::new();
     let mut tracks: Vec<(String, CuratedTrackMeta)> = Vec::new();
+    // By tags a folder is an album's when it is alone in it; the others have
+    // one made for them inside `.kord`.
+    let by_tags = db.grouped_by_tags();
+    let made_up = if by_tags {
+        crate::places::own_homes_of(db, music_root)?
+    } else {
+        Default::default()
+    };
+    let folders = made_up.keys().chain(folders);
     let wanted = |e: &walkdir::DirEntry| {
         !matches!(
             e.file_name().to_str(),
@@ -396,7 +405,6 @@ pub fn import_sidecars_in(db: &Db, music_root: &Path, folders: &[PathBuf]) -> Re
         )
     };
     for entry in folders
-        .iter()
         .filter(|dir| dir.is_dir())
         .flat_map(|dir| WalkDir::new(dir).into_iter().filter_entry(wanted))
         .filter_map(|e| e.ok())
@@ -415,7 +423,15 @@ pub fn import_sidecars_in(db: &Db, music_root: &Path, folders: &[PathBuf]) -> Re
         let Ok(folder_rel) = parent.strip_prefix(music_root) else {
             continue;
         };
-        let folder_key = folder_rel.to_string_lossy().replace('\\', "/");
+        let folder_rel = folder_rel.to_string_lossy().replace('\\', "/");
+        let folder_key = match made_up.get(parent) {
+            Some(key) => key.clone(),
+            None if by_tags && is_album => match db.album_alone_in(&folder_rel) {
+                Ok(Some(key)) => key,
+                _ => continue,
+            },
+            None => folder_rel.clone(),
+        };
         let Ok(raw) = fs::read_to_string(abs) else {
             continue;
         };
@@ -431,8 +447,14 @@ pub fn import_sidecars_in(db: &Db, music_root: &Path, folders: &[PathBuf]) -> Re
                 let Some(meta) = curated_track_from_sidecar(meta_v, file_name) else {
                     continue;
                 };
-                let Ok(Some(rel_path)) = db.resolve_track_rel_in_album(&folder_key, file_name)
-                else {
+                let found = if by_tags {
+                    let rel = format!("{folder_rel}/{file_name}");
+                    let rel = rel.trim_start_matches('/').to_string();
+                    db.track_id_by_rel(&rel).map(|id| id.map(|_| rel))
+                } else {
+                    db.resolve_track_rel_in_album(&folder_key, file_name)
+                };
+                let Ok(Some(rel_path)) = found else {
                     continue;
                 };
                 tracks.push((rel_path, meta));

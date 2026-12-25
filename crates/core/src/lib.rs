@@ -30,6 +30,7 @@ pub mod net;
 pub mod origin;
 pub mod path_util;
 pub mod perm;
+pub(crate) mod places;
 pub mod podcasts;
 pub mod power;
 pub mod remote_access;

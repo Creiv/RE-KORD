@@ -93,6 +93,7 @@ pub fn routes() -> Router<AppState> {
         )
         .route("/api/v1/library/watch", get(get_watch).put(set_watch))
         .route("/api/v1/library/thumbnails", post(run_thumbnail_backfill))
+        .route("/api/v1/library/files", post(track_files))
         .route(
             "/api/v1/library/embedded",
             get(get_embedded).put(set_embedded),

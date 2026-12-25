@@ -33,6 +33,7 @@ fn album_items_always_go_to_kord_albuminfo() {
     .unwrap();
     let b = save_entity_info(
         &root,
+        None,
         EntityInfoSaveRequest {
             artist: "Caparezza".into(),
             album: Some("Exuvia".into()),
@@ -59,11 +60,12 @@ fn ids_are_stable_and_items_editable() {
         r#"{"info":{"lang":"it","text":"Salmo è un rapper."}}"#,
     )
     .unwrap();
-    let a = get_entity_info(&root, "Salmo", None).unwrap();
+    let a = get_entity_info(&root, None, "Salmo", None).unwrap();
     assert_eq!(a.items[0].id, item_content_id("it", "Salmo è un rapper."));
     let id = a.items[0].id.clone();
     let b = save_entity_info(
         &root,
+        None,
         EntityInfoSaveRequest {
             artist: "Salmo".into(),
             edit: vec![EntityInfoEdit {
@@ -94,7 +96,7 @@ fn traversal_and_unknown_folders_are_refused() {
         ("kord", None),
     ] {
         assert!(
-            get_entity_info(&root, artist, album).is_err(),
+            get_entity_info(&root, None, artist, album).is_err(),
             "{artist} {album:?}"
         );
     }
@@ -117,6 +119,7 @@ async fn batch_save_reports_per_album_counts() {
     assert_eq!(selected.len(), 1);
     let res = batch_save_entity_info(
         &root,
+        None,
         "Salmo",
         vec![
             BatchSaveRow {

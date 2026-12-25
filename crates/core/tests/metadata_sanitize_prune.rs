@@ -69,7 +69,7 @@ fn sanitize_preview_is_sorted_and_skips_user_titles() {
 
 #[test]
 fn prune_keeps_fetched_numbers_and_drops_orphans() {
-    let (base, root, _db) = setup();
+    let (base, root, db) = setup();
     let dir = root.join("Eagles/Desperado");
     fs::write(
         dir.join("kord-trackinfo.json"),
@@ -86,7 +86,7 @@ fn prune_keeps_fetched_numbers_and_drops_orphans() {
         json!({"expectedTrackCount": 11, "source": "musicbrainz"}).to_string(),
     )
     .unwrap();
-    let v = prune_album_library_metadata(&root, "Eagles/Desperado").unwrap();
+    let v = prune_album_library_metadata(&root, &db, "Eagles/Desperado").unwrap();
     assert_eq!(v["removed"], json!(["gone.mp3"]));
     assert_eq!(v["trackOrderingFieldsCleared"], 1);
     assert_eq!(v["expectedTracksCleared"], false);

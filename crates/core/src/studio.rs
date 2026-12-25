@@ -570,6 +570,29 @@ fn album_folders_of(rel_paths: &[String]) -> Vec<String> {
     out
 }
 
+/// [`album_folders_of`], or the albums of the catalog when they come from the
+/// tags. Before the rows are gone.
+fn affected_albums(state: &AppState, rel_paths: &[String]) -> Vec<String> {
+    if !state.db.grouped_by_tags() {
+        return album_folders_of(rel_paths);
+    }
+    let mut out: Vec<String> = Vec::new();
+    for rel in rel_paths {
+        if let Ok(Some(key)) = state.db.album_key_of_track(rel) {
+            if !out.contains(&key) {
+                out.push(key);
+            }
+        }
+    }
+    out
+}
+
+/// Nothing can be written in the music folder: what to answer to who tried.
+fn read_only_folder() -> Response {
+    let e = crate::metadata::error::MetaError::music_folder_read_only();
+    err_detail(StatusCode::FORBIDDEN, e.code, e.message)
+}
+
 /// Rows of tracks that no longer exist, plus albums and artists left empty.
 /// The `tracks` delete trigger writes the tombstones the delta sync reads, so
 /// other clients drop the same tracks without a rescan.
@@ -606,11 +629,16 @@ async fn fs_delete_audio_rel_paths(
         Ok(r) => r,
         Err(e) => return err_detail(StatusCode::INTERNAL_SERVER_ERROR, "delete_failed", e),
     };
+    if report.read_only && report.deleted.is_empty() {
+        return read_only_folder();
+    }
+    let affected = affected_albums(&state, &report.deleted);
     forget_deleted_tracks(&state, &report.deleted);
     ok(json!({
         "deleted": report.deleted,
         "skipped": report.skipped,
-        "affectedAlbums": album_folders_of(&report.deleted),
+        "readOnly": report.read_only,
+        "affectedAlbums": affected,
     }))
     .into_response()
 }
@@ -634,8 +662,22 @@ async fn fs_delete_album(
         Err(e) => return e,
     };
     let album_path = body.album_path;
-    let removed = match blocking(move || studio_fs::delete_album_folder(&root, &album_path)).await {
+    let db = state.db.clone();
+    let delete = move || {
+        if db.grouped_by_tags() {
+            studio_fs::delete_tagged_album(&db, &root, &album_path)
+        } else {
+            studio_fs::delete_album_folder(&root, &album_path)
+        }
+    };
+    let removed = match blocking(delete).await {
         Ok(r) => r,
+        Err(e)
+            if e.downcast_ref()
+                .is_some_and(crate::metadata::error::is_read_only) =>
+        {
+            return read_only_folder();
+        }
         Err(e) => return err_detail(StatusCode::BAD_REQUEST, "delete_album_failed", e),
     };
     // Per rel path first: nested discs live in their own album rows, which the
@@ -643,7 +685,10 @@ async fn fs_delete_album(
     for rel in &removed.deleted {
         let _ = state.db.delete_track_by_rel(rel);
     }
-    let _ = state.db.delete_album_by_folder(&removed.folder);
+    // By tags a file that could not be deleted keeps its album.
+    if !state.db.grouped_by_tags() {
+        let _ = state.db.delete_album_by_folder(&removed.folder);
+    }
     let _ = state.db.prune_empty_albums();
     let _ = state.db.prune_empty_artists();
     ok(json!({
@@ -1666,7 +1711,8 @@ async fn track_info_prune_orphans(
         Ok(p) => p,
         Err(r) => return r,
     };
-    match blocking(move || metadata::prune_album_library_metadata(&root, &path)).await {
+    let db = state.db.clone();
+    match blocking(move || metadata::prune_album_library_metadata(&root, &db, &path)).await {
         Ok(v) => ok(v).into_response(),
         Err(e) => meta_err(e, "prune_failed", StatusCode::BAD_REQUEST),
     }
@@ -1816,6 +1862,7 @@ async fn entity_info_search(
     let root = state.config.lock_or_recover().music_root.clone();
     match entity_info::search_entity_info(
         root.as_deref(),
+        Some(&state.db),
         &opts,
         body.folder_artist.as_deref(),
         body.folder_album.as_deref().or(body.album.as_deref()),
@@ -1840,7 +1887,7 @@ async fn entity_info_save(
         Err(e) => return e,
     };
     // Untrusted `imageUrl`: public hosts only, streamed with a size cap.
-    match entity_info::save_entity_info_full(&root, body).await {
+    match entity_info::save_entity_info_full(&root, Some(&state.db), body).await {
         Ok(bundle) => ok(bundle).into_response(),
         Err(e) => meta_err(e, "entity_info_save_failed", StatusCode::BAD_REQUEST),
     }
@@ -1993,7 +2040,9 @@ async fn entity_info_batch_save(
         Ok(r) => r,
         Err(e) => return e,
     };
-    match entity_info::batch_save_entity_info(&root, &body.artist, body.rows).await {
+    let saved =
+        entity_info::batch_save_entity_info(&root, Some(&state.db), &body.artist, body.rows).await;
+    match saved {
         Ok(results) => ok(json!({ "results": results })).into_response(),
         Err(e) => meta_err(e, "entity_info_save_failed", StatusCode::BAD_REQUEST),
     }

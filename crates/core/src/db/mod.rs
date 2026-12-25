@@ -23,7 +23,7 @@ pub mod text;
 mod user_data;
 
 pub(crate) use catalog::cover_version_of;
-pub use catalog::{CatalogBatch, Mp3SeekHeaderRow, PruneOutcome, TrackRow};
+pub use catalog::{CatalogBatch, Mp3SeekHeaderRow, PruneOutcome, TagNames, TrackFiles, TrackRow};
 pub use curated::{CuratedAlbumMeta, CuratedTrackMeta, CuratedWrite};
 pub use embedded::{PendingCoverAlbum, PendingTrack};
 pub use genres::{count_genres, GenreCount};

@@ -118,6 +118,13 @@ impl MetaError {
     pub fn missing_artist_or_title() -> Self {
         Self::new("missing_artist_or_title", 400, "Missing artist or title")
     }
+    pub fn music_folder_read_only() -> Self {
+        Self::new(
+            "music_folder_read_only",
+            403,
+            "the music folder cannot be written",
+        )
+    }
     pub fn invalid_request(detail: impl Into<String>) -> Self {
         Self::new("invalid_request", 400, detail)
     }
@@ -147,6 +154,7 @@ pub const ALL_CODES: &[&str] = &[
     "upstream_timeout",
     "missing_artist_or_title",
     "invalid_request",
+    "music_folder_read_only",
     "internal_error",
 ];
 
@@ -200,6 +208,15 @@ pub fn from_reqwest(source: &str, e: &reqwest::Error) -> MetaError {
     }
 }
 
+/// The system does not let this hub write there: permissions, a disk mounted
+/// read-only, a phone that only gave access to listen.
+pub fn is_read_only(e: &std::io::Error) -> bool {
+    matches!(
+        e.kind(),
+        std::io::ErrorKind::PermissionDenied | std::io::ErrorKind::ReadOnlyFilesystem
+    )
+}
+
 /// `(status, code, message)` for any error returned by the metadata,
 /// artwork and entity-info functions.
 pub fn classify(e: &anyhow::Error) -> (u16, &'static str, String) {
@@ -215,6 +232,13 @@ pub fn classify(e: &anyhow::Error) -> (u16, &'static str, String) {
                 _ => (502, "upstream_unavailable"),
             };
             return (status, code, se.to_string());
+        }
+        if cause
+            .downcast_ref::<std::io::Error>()
+            .is_some_and(is_read_only)
+        {
+            let m = MetaError::music_folder_read_only();
+            return (m.status, m.code, format!("{}: {e:#}", m.message));
         }
         if let Some(r) = cause.downcast_ref::<reqwest::Error>() {
             let m = from_reqwest("upstream", r);
@@ -255,6 +279,10 @@ mod tests {
         assert_eq!((status, code), (400, "query_too_short"));
         let (status, code, _) = classify(&anyhow::anyhow!("album not found"));
         assert_eq!((status, code), (404, "album_not_found"));
+        let denied = std::io::Error::from(std::io::ErrorKind::PermissionDenied);
+        let e = anyhow::Error::new(denied).context("write cover.jpg");
+        let (status, code, _) = classify(&e);
+        assert_eq!((status, code), (403, "music_folder_read_only"));
         for c in ALL_CODES {
             assert!(c.chars().all(|x| x.is_ascii_lowercase() || x == '_'));
         }

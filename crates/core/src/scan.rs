@@ -1,5 +1,6 @@
 use crate::cover::find_cover_in_dir;
 use crate::db::{Db, TrackMove, TrackRow};
+use crate::edition::Edition;
 use crate::embedded::tags::{EmbeddedPicture, EmbeddedTags, ReadRequest};
 use crate::embedded::EmbeddedOptions;
 use crate::layout::{self, is_audio_name, is_excluded_dir, LibraryLayout, LOOSE_ALBUM_FOLDER};
@@ -11,8 +12,10 @@ use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 use tracing::{info, warn};
 
+mod by_tags;
 mod check;
 
+pub(crate) use by_tags::is_common_folder;
 pub use check::finds_changes;
 
 const LOOSE_ALBUM: &str = LOOSE_ALBUM_FOLDER;
@@ -86,6 +89,8 @@ pub struct ScanOptions {
     pub trigger: ScanTrigger,
     /// Embedded tags and covers (default: tags on, no cover store).
     pub embedded: EmbeddedOptions,
+    /// Whose hub this is: it decides how a folder without a layout is read.
+    pub edition: Edition,
 }
 
 #[derive(Debug, Clone, serde::Serialize)]
@@ -143,16 +148,29 @@ pub fn scan_library_opts(db: &Db, music_root: &Path, opts: ScanOptions) -> Resul
     let root = music_root
         .canonicalize()
         .with_context(|| format!("canonicalize {}", music_root.display()))?;
-    let layout = layout::load_layout(&root);
-
-    // An unreadable root (permissions, a NAS that dropped) must never look
-    // like an empty library: that would prune everything.
-    let collected = collect_groups(&root, &layout)?;
+    let layout = layout::layout_for(&root, opts.edition);
+    // Without the tags there are only folders.
+    let by_tags = opts.edition.groups_by_tags(&layout) && opts.embedded.enabled;
 
     // Full scans re-read every file, but still need the previous states to
     // tell a real change ("recently updated") from a forced re-read.
     let mut known_files = db.file_states()?;
     let force_reread = mode == ScanMode::Full;
+
+    // An unreadable root (permissions, a NAS that dropped) must never look
+    // like an empty library: that would prune everything.
+    let mut reads: HashMap<String, RawRead> = HashMap::new();
+    let collected = if by_tags {
+        let unchanged = if force_reread {
+            &HashMap::new()
+        } else {
+            &known_files
+        };
+        let read = |path: &Path| read_audio(path, true, false);
+        by_tags::collect(db, &root, &layout, unchanged, Some(&read), &mut reads)?
+    } else {
+        collect_groups(&root, &layout)?
+    };
 
     let mut stats = Stats::default();
     let mut seen: HashSet<String> = HashSet::new();
@@ -171,6 +189,7 @@ pub fn scan_library_opts(db: &Db, music_root: &Path, opts: ScanOptions) -> Resul
             force_reread,
             &legacy_art,
             &opts.embedded,
+            &mut reads,
             &mut seen,
             &mut stats,
         ) {
@@ -202,7 +221,10 @@ pub fn scan_library_opts(db: &Db, music_root: &Path, opts: ScanOptions) -> Resul
         if root_changed && scanned_files > 0 {
             return Ok(());
         }
-        prune_guard(mode, trigger, scanned_files, indexed, missing)
+        // On a phone an empty folder is one that cannot be read any more, or a
+        // card that is out: nobody there means "forget everything".
+        let sure = mode == ScanMode::Full && !(opts.edition.is_lite() && scanned_files == 0);
+        prune_guard(sure, trigger, scanned_files, indexed, missing)
     })?;
     let removed_tracks = outcome.removed;
     let mut removed_albums = 0u64;
@@ -238,6 +260,7 @@ pub fn scan_library_opts(db: &Db, music_root: &Path, opts: ScanOptions) -> Resul
         db.set_meta("music_root", &root.to_string_lossy())?;
     }
     db.set_meta("schema_scan", "folder-first-v4")?;
+    db.set_grouped_by_tags(by_tags)?;
     db.set_meta("last_scan_mode", mode.as_str())?;
     let index_epoch = db.bump_index_epoch()?;
     crate::events::publish("library", serde_json::json!({ "indexEpoch": index_epoch }));
@@ -257,6 +280,7 @@ pub fn scan_library_opts(db: &Db, music_root: &Path, opts: ScanOptions) -> Resul
         mode = mode.as_str(),
         trigger = trigger.as_str(),
         layout = layout.preferred_layout.as_str(),
+        by_tags,
         "library scan complete"
     );
 
@@ -390,6 +414,7 @@ pub fn scan_folders(
                 false,
                 &legacy_art,
                 embedded,
+                &mut HashMap::new(),
                 &mut seen,
                 &mut stats,
             ) {
@@ -726,6 +751,7 @@ impl<'a> Moves<'a> {
                 false,
                 legacy_art,
                 embedded,
+                &mut HashMap::new(),
                 &mut HashSet::new(),
                 &mut again,
             )?;
@@ -798,13 +824,14 @@ fn legacy_artwork_map(root: &Path) -> HashMap<String, PathBuf> {
 
 /// Decide whether `missing` of `indexed` tracks may be deleted.
 fn prune_guard(
-    mode: ScanMode,
+    // A full rescan: the person said so.
+    sure: bool,
     trigger: ScanTrigger,
     scanned_files: u64,
     indexed: u64,
     missing: u64,
 ) -> std::result::Result<(), String> {
-    if mode == ScanMode::Full || missing == 0 {
+    if sure || missing == 0 {
         return Ok(());
     }
     if scanned_files == 0 {
@@ -1180,6 +1207,8 @@ fn index_group(
     force_reread: bool,
     legacy_art: &HashMap<String, PathBuf>,
     embedded: &EmbeddedOptions,
+    // Files already read to know their album (taken out when used).
+    reads: &mut HashMap<String, RawRead>,
     seen: &mut HashSet<String>,
     stats: &mut Stats,
 ) -> Result<()> {
@@ -1235,13 +1264,20 @@ fn index_group(
             .and_then(|s| s.to_str())
             .unwrap_or("Unknown")
             .to_string();
-        // The picture comes with the same read, for the first few files of
-        // an album that needs one.
-        let want_picture = cover_store.is_some() && hunt.wants_more();
-        let mut meta = read_audio_meta(path, &file_stem, &group.artist, read_tags, want_picture);
-        if want_picture {
-            hunt.offer(rel, meta.picture.take());
-        }
+        let read = match reads.remove(rel) {
+            Some(read) => read,
+            None => {
+                // The picture comes with the same read, for the first few files
+                // of an album that needs one.
+                let want_picture = cover_store.is_some() && hunt.wants_more();
+                let mut read = read_audio(path, read_tags, want_picture);
+                if want_picture {
+                    hunt.offer(rel, read.picture.take());
+                }
+                read
+            }
+        };
+        let meta = read.resolve(&file_stem, &group.artist);
         work.push((
             path,
             rel,
@@ -1451,7 +1487,6 @@ pub(crate) struct AudioMeta {
     pub tags: EmbeddedTags,
     /// `db::field` bits of the values that came from the tags.
     pub embedded_mask: i64,
-    pub picture: Option<EmbeddedPicture>,
     /// Boxed: rare, and it would bloat every queued file.
     mp3_seek_header: Option<Box<Mp3SeekHeader>>,
 }
@@ -1546,20 +1581,30 @@ pub(crate) fn resolve_meta(
         title,
         duration_ms,
         tags,
-        picture: None,
         mp3_seek_header: None,
+    }
+}
+
+/// What a file says of itself, before its place in the library is known.
+struct RawRead {
+    tags: EmbeddedTags,
+    picture: Option<EmbeddedPicture>,
+    duration_ms: i64,
+    mp3_seek_header: Option<Box<Mp3SeekHeader>>,
+}
+
+impl RawRead {
+    fn resolve(self, file_stem: &str, artist: &str) -> AudioMeta {
+        AudioMeta {
+            mp3_seek_header: self.mp3_seek_header,
+            ..resolve_meta(self.tags, file_stem, artist, self.duration_ms)
+        }
     }
 }
 
 /// Tags (when `read_tags`), the picture (when asked) and the exact duration
 /// of one file, from a single read of its headers.
-fn read_audio_meta(
-    path: &Path,
-    file_stem: &str,
-    artist_folder: &str,
-    read_tags: bool,
-    want_picture: bool,
-) -> AudioMeta {
+fn read_audio(path: &Path, read_tags: bool, want_picture: bool) -> RawRead {
     let read = crate::embedded::tags::read_file(
         path,
         ReadRequest {
@@ -1589,10 +1634,12 @@ fn read_audio_meta(
             .map(|p| p.duration_ms)
             .unwrap_or(0);
     }
-    let mut meta = resolve_meta(read.tags, file_stem, artist_folder, duration_ms);
-    meta.picture = read.picture;
-    meta.mp3_seek_header = mp3_seek_header;
-    meta
+    RawRead {
+        tags: read.tags,
+        picture: read.picture,
+        duration_ms,
+        mp3_seek_header,
+    }
 }
 
 fn is_mp3(path: &Path) -> bool {

@@ -268,10 +268,11 @@ impl AppState {
         .await
     }
 
-    /// Run a scan; `opts.embedded` is always taken from the hub settings.
+    /// Run a scan; `opts.embedded` and `opts.edition` always come from the hub.
     pub async fn run_scan(&self, mut opts: scan::ScanOptions) -> anyhow::Result<scan::ScanReport> {
         let mode = opts.mode;
         opts.embedded = self.embedded_options();
+        opts.edition = self.edition;
         let Some(lease) = self.try_scan_lease() else {
             anyhow::bail!(SCAN_BUSY);
         };
@@ -372,6 +373,17 @@ impl AppState {
     /// after any scan already running. When files are gone from them, a scan
     /// of the whole library follows: it knows whether they moved.
     pub async fn rescan_folders(&self, folders: Vec<String>) -> anyhow::Result<scan::ScanReport> {
+        // By tags, the album of a file depends on the files next to it and on
+        // the ones of its album elsewhere: the whole library is looked at, and
+        // only what changed is opened.
+        if self.db.grouped_by_tags() {
+            return self
+                .run_scan(scan::ScanOptions {
+                    trigger: scan::ScanTrigger::Automatic,
+                    ..Default::default()
+                })
+                .await;
+        }
         let root = self
             .config
             .lock_or_recover()

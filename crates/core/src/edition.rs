@@ -1,6 +1,6 @@
 //! Which RE-KORD this hub belongs to.
 
-use crate::layout::PreferredLayout;
+use crate::layout::{LibraryLayout, PreferredLayout};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Edition {
@@ -32,5 +32,12 @@ impl Edition {
             Edition::Full => PreferredLayout::ArtistAlbumTrack,
             Edition::Lite => PreferredLayout::Tags,
         }
+    }
+
+    /// Albums come from the tags of the files (`scan/by_tags.rs`), not from their
+    /// folders. Only here: on the full hub the layout `tags` has always meant the
+    /// artist of the files in the root, and libraries must not change shape under it.
+    pub fn groups_by_tags(self, layout: &LibraryLayout) -> bool {
+        self.is_lite() && layout.preferred_layout == PreferredLayout::Tags
     }
 }
