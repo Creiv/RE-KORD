@@ -201,7 +201,6 @@ pub fn move_album_file(from: &Path, to: &Path) -> Result<()> {
     Ok(())
 }
 
-/// `field` is named in `userEdited` (a list, or an object `{field: true}`).
 /// Keys of the rows and the [`field`] bits of their values.
 pub const FIELDS: [(&str, i64); 9] = [
     ("title", field::TITLE),
@@ -237,19 +236,21 @@ pub fn forget_track_fields(file: &Path, fields: i64) -> Result<()> {
     })
 }
 
-fn listed_as_edited(row: &Value, field: &str) -> bool {
-    match row.get("userEdited") {
-        Some(Value::Array(a)) => a.iter().any(|v| v.as_str() == Some(field)),
-        Some(Value::Object(o)) => o.get(field).and_then(Value::as_bool) == Some(true),
-        _ => false,
+/// The `userEdited` list (or object) of a row, where it has one.
+fn listed_as_edited(row: &Value, field: &str) -> Option<bool> {
+    match row.get("userEdited")? {
+        Value::Array(a) => Some(a.iter().any(|v| v.as_str() == Some(field))),
+        Value::Object(o) => Some(o.get(field).and_then(Value::as_bool) == Some(true)),
+        _ => None,
     }
 }
 
 /// Fields of a sidecar row the user set by hand: `userEdited` may be `true`
-/// (everything), a list of field names, or an object `{field: true}`.
-/// Rows saved by the manual editor (`source: "manual"`) count as edited for
-/// every field they carry. An empty text says nothing: up to 5.4 every save
-/// wrote one for each box left blank.
+/// (everything), a list of field names, or an object `{field: true}`. A legacy
+/// row saved by the manual editor (`source: "manual"`) has no list: every
+/// field it carries counts. Not with a list, or what a fetch had found would
+/// be typed once a person saves the title. An empty text says nothing: up to
+/// 5.4 every save wrote one for each box left blank.
 pub fn row_user_edited(row: &Value, field: &str) -> bool {
     let value = row.get(field);
     if value
@@ -258,16 +259,17 @@ pub fn row_user_edited(row: &Value, field: &str) -> bool {
     {
         return false;
     }
-    row.get("userEdited") == Some(&Value::Bool(true))
-        || listed_as_edited(row, field)
-        || (row.get("source").and_then(Value::as_str) == Some("manual")
-            && value.is_some_and(|v| !v.is_null()))
+    listed_as_edited(row, field).unwrap_or_else(|| {
+        row.get("userEdited") == Some(&Value::Bool(true))
+            || (row.get("source").and_then(Value::as_str) == Some("manual")
+                && value.is_some_and(|v| !v.is_null()))
+    })
 }
 
 /// A person emptied `field`: `null`, and named in `userEdited` (a `null` alone
 /// is just a value nobody found).
 pub fn row_emptied(row: &Value, field: &str) -> bool {
-    row.get(field).is_some_and(Value::is_null) && listed_as_edited(row, field)
+    row.get(field).is_some_and(Value::is_null) && listed_as_edited(row, field) == Some(true)
 }
 
 /// The `userEdited` list of a row, whatever its shape.
@@ -282,12 +284,14 @@ fn edited_list(row: &serde_json::Map<String, Value>) -> Vec<String> {
             .filter(|(_, v)| v.as_bool() == Some(true))
             .map(|(k, _)| k.clone())
             .collect(),
-        // Everything the row holds.
-        Some(Value::Bool(true)) => row
-            .iter()
-            .filter(|(k, v)| *k != "userEdited" && !v.is_null())
-            .map(|(k, _)| k.clone())
-            .collect(),
+        // Everything the row holds (see [`row_user_edited`]).
+        all if all == Some(&Value::Bool(true)) || row.get("source") == Some(&json!("manual")) => {
+            FIELDS
+                .iter()
+                .filter(|(k, _)| row.get(*k).is_some_and(|v| !v.is_null()))
+                .map(|(k, _)| k.to_string())
+                .collect()
+        }
         _ => Vec::new(),
     }
 }
@@ -316,18 +320,15 @@ pub fn mark_emptied(row: &mut serde_json::Map<String, Value>, field: &str) {
     row.insert(field.to_string(), Value::Null);
 }
 
-/// `field` is nobody's again: a fetch may write it.
+/// `field` is nobody's again: a fetch may write it. The list stays, even
+/// empty: without one the row could pass for a legacy one.
 pub fn unmark_user_edited(row: &mut serde_json::Map<String, Value>, field: &str) {
     if !row.contains_key("userEdited") {
         return;
     }
     let mut list = edited_list(row);
     list.retain(|x| x != field);
-    if list.is_empty() {
-        row.remove("userEdited");
-    } else {
-        row.insert("userEdited".into(), json!(list));
-    }
+    row.insert("userEdited".into(), json!(list));
 }
 
 #[cfg(test)]
@@ -355,6 +356,23 @@ mod tests {
         mark_user_edited(&mut row, &["title"]);
         mark_user_edited(&mut row, &["title", "genre"]);
         assert_eq!(row["userEdited"], json!(["title", "genre"]));
+    }
+
+    #[test]
+    fn a_list_says_which_fields_of_a_manual_row_were_typed() {
+        // Fetched, then the title typed.
+        let mut row = json!({"source": "deezer", "genre": "Rock", "title": "x"});
+        mark_user_edited(row.as_object_mut().unwrap(), &["title"]);
+        row["source"] = json!("manual");
+        assert!(row_user_edited(&row, "title"));
+        assert!(!row_user_edited(&row, "genre"));
+        unmark_user_edited(row.as_object_mut().unwrap(), "title");
+        assert!(!row_user_edited(&row, "genre"), "not once it is empty");
+        // A legacy row: all of it stays typed once it gets a list.
+        let mut row = json!({"source": "manual", "genre": "Rock", "lyrics": null});
+        mark_user_edited(row.as_object_mut().unwrap(), &["title"]);
+        assert!(row_user_edited(&row, "genre"));
+        assert!(!row_emptied(&row, "lyrics"));
     }
 
     #[test]

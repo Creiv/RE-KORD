@@ -353,6 +353,28 @@ async fn a_fetch_fills_it_only_when_asked_to() {
     assert!(t["lyrics"].is_null() && t["genre"].is_null());
 }
 
+/// Only what a person typed is theirs: the rest of the row is still a fetch's
+/// to correct, also after a scan has read the sidecar again.
+#[tokio::test]
+async fn a_typed_title_does_not_lock_the_fetched_date() {
+    let hub = hub("emptied-title-only").await;
+    let two = "Art/Alb/02 - two.mp3";
+    let row = json!({ "02 - two.mp3": { "releaseDate": "1998", "source": "discogs" }});
+    hub.file("Art/Alb/kord-trackinfo.json", row.to_string().as_bytes());
+    scan(&hub).await;
+    save(&hub, two, json!({ "title": "Typed" })).await;
+    scan(&hub).await;
+    let list = json!({
+        "releaseDate": "1998-05-04", "source": "discogs",
+        "expectedTracks": [{ "disc": 1, "position": 2, "title": "Two" }],
+    });
+    hub.file("Art/Alb/kord-albuminfo.json", list.to_string().as_bytes());
+    post(&hub, "/api/v1/track-info/fetch", json!({ "relPath": two })).await;
+    let t = track(&hub, two).await;
+    assert_eq!(t["title"], "Typed");
+    assert_eq!(t["release_date"], "1998-05-04");
+}
+
 #[tokio::test]
 async fn an_emptied_title_is_the_files_own() {
     let hub = hub("emptied-title").await;
