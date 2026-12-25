@@ -49,7 +49,7 @@ case "$APP" in
   lite) LABEL="RE-KORD LITE" ;;
   *) rk_die "Unrecognized app: $APP (client, lite)" ;;
 esac
-# Read by gen/android/app/build.gradle.kts: application id, name, icon, permissions.
+# Read by gen/android/app/build.gradle.kts: application id, name, permissions.
 export REKORD_ANDROID_APP="$APP"
 
 IFS=, read -r -a TARGET_LIST <<<"$TARGETS"

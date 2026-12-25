@@ -81,7 +81,7 @@ android {
                 signingConfigs.getByName("debug")
             }
             isMinifyEnabled = true
-            // The Client's icons and what else LITE does not use.
+            // What LITE does not use of the common resources.
             isShrinkResources = lite
             proguardFiles(
                 *fileTree(".") { include("**/*.pro") }
@@ -91,7 +91,7 @@ android {
         }
     }
     // Over src/main, for both build types: a name in the app's folder replaces the
-    // common one (label, icon).
+    // common one (the label).
     for (buildType in listOf("debug", "release")) {
         sourceSets.getByName(buildType) {
             manifest.srcFile("src/$rekordApp/AndroidManifest.xml")

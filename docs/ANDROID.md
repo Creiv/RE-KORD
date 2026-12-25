@@ -134,7 +134,7 @@ launch asks again (or reads from the QR). From then on keep the same keystore fo
 
 The same project builds a second app, **RE-KORD LITE** (`app.rekord.lite`): the player for the
 music on the phone, with no computer involved. It carries its own hub and installs next to
-the Client. Its launcher icon is the Client's in negative: white on dark blue.
+the Client, with the same launcher icon and its own name.
 
 ```bash
 pnpm pack:android:lite                      # release/android/RE-KORD-LITE-<v>-android-arm64.apk
@@ -149,7 +149,7 @@ fixed names. What differs:
 
 | | Client | LITE |
 |---|---|---|
-| Sources, on top of `src/main` | `src/client` (Cast, camera) | `src/lite` (storage bridge, manifest, name, icon) |
+| Sources, on top of `src/main` | `src/client` (Cast, camera) | `src/lite` (storage bridge, manifest, name) |
 | Rust features of the shell | `scanner` (default) | `lite`, which implies `hub` |
 | Permissions of its own | camera | storage (below) |
 | Play Services | for Cast and the QR scanner | none |
