@@ -1284,6 +1284,10 @@ class ClientSession {
     if (report && report.removedTracks > 0) {
       detail.push(tp("toast.syncRemoved", report.removedTracks));
     }
+    // Kept until somebody says that they are really gone.
+    if (report?.pruneSkipped && report.missingTracks) {
+      detail.push(tp("toast.syncMissing", report.missingTracks));
+    }
     const total = tp("core.count.tracks", tracks);
     return detail.length
       ? t("toast.syncDoneDetail", { tracks: total, detail: detail.join(", ") })
@@ -1342,6 +1346,7 @@ class ClientSession {
       if (!left()) this.markHubUnreachable();
     };
     let scanned = false;
+    let scanFailed = "";
     let report: ScanReport | null = null;
     try {
       if (!opts?.skipHealth) {
@@ -1362,7 +1367,10 @@ class ClientSession {
         }
       }
       // Scanning is a machine operation: remote clients just re-read the hub.
-      if (opts?.rescan && this.canManageMachine) {
+      if (opts?.rescan && edition.musicFolder && (await phoneStorage.outOfReach())) {
+        // The card is out, the access was taken back: said once, with what to do.
+        scanFailed = t("lite.player.outOfReach");
+      } else if (opts?.rescan && this.canManageMachine) {
         this.status = "indexing";
         job?.update(t("toast.syncScanning"));
         try {
@@ -1374,7 +1382,7 @@ class ClientSession {
             goOffline(e);
             return;
           }
-          toasts.error(t("core.refresh.scanFailed", { error: describeError(e) }));
+          scanFailed = t("core.refresh.scanFailed", { error: describeError(e) });
         }
       }
       // Each endpoint on its own: one failing list must not blank the others
@@ -1408,15 +1416,13 @@ class ClientSession {
       this.status = this.stats?.scanning ? "indexing" : "online";
       // Also when the hub was away at the start, for however long.
       if (this.userStateHydrated && this.catalogLoaded) this.restoreListeningSession();
-      if (failures.length) {
-        const message = tp("core.refresh.partial", failures.length, {
-          error: describeError(failures[0]),
-        });
-        if (job) job.done(message, "error");
-        else toasts.error(message, { key: "refresh-partial" });
-      } else {
-        job?.done(this.syncSummary(report, scanned));
-      }
+      const partial = failures.length
+        ? tp("core.refresh.partial", failures.length, { error: describeError(failures[0]) })
+        : "";
+      const problem = [scanFailed, partial].filter(Boolean).join(" ");
+      if (!problem) job?.done(this.syncSummary(report, scanned));
+      else if (job) job.done(problem, "error");
+      else toasts.error(problem, { key: "refresh-partial" });
     } catch (e) {
       goOffline(e);
     } finally {

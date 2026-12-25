@@ -163,6 +163,24 @@ async fn an_empty_new_folder_keeps_the_library_until_music_shows_up() {
     assert_eq!(rel_paths(&hub), ["New/Album/01.mp3"]);
 }
 
+/// Disk unplugged, card taken out: a scan asked meanwhile says so by code.
+#[tokio::test]
+async fn a_scan_of_a_folder_that_is_not_there_says_which_error_it_is() {
+    let hub = Hub::new("root-gone");
+    hub.file("Art/Album/01.mp3", b"x");
+    hub.state
+        .run_scan_mode(ScanMode::Incremental)
+        .await
+        .unwrap();
+    std::fs::remove_dir_all(&hub.root).unwrap();
+    let res = hub
+        .send(req(Method::POST, "/api/v1/library/scan").build())
+        .await;
+    assert_eq!(res.status, StatusCode::BAD_REQUEST);
+    assert_eq!(res.json()["error"], "music_root_not_directory");
+    assert_eq!(rel_paths(&hub).len(), 1);
+}
+
 /// The folder can also change while the hub is off (`REKORD_MUSIC_ROOT`,
 /// settings file): the start-up check sees it is not the one indexed.
 #[tokio::test]

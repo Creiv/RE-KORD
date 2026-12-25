@@ -370,6 +370,8 @@
   "toast.syncAdded.other": "{{n}} neu",
   "toast.syncRemoved.one": "{{n}} entfernt",
   "toast.syncRemoved.other": "{{n}} entfernt",
+  "toast.syncMissing.one": "{{n}} nicht gefunden",
+  "toast.syncMissing.other": "{{n}} nicht gefunden",
   "toast.syncPulled": "Daten vom Hub aktualisiert.",
   "toast.syncFailed": "Synchronisierung fehlgeschlagen: {{error}}",
   "toast.playlistAdded": "Zu „{{playlist}}“ hinzugefügt.",

@@ -359,6 +359,34 @@ const scenarios = {
     assert.equal(await look(), null);
   },
 
+  "a look asked for while the card is out: nobody scans, and nothing is said to be done": async () => {
+    const root = `${CARD.path}/Music`;
+    const hub = ownHub({ root });
+    const android = phone({ access: "all", roots: [PHONE, CARD] });
+    await (await start()).open();
+    const { session } = await app();
+    const { toasts } = await import("../toasts.svelte.ts");
+    const failed = { status: 500, body: { ok: false, error: "disk I/O error" } };
+    const answer = hub.handle.bind(hub);
+    let scans = 0;
+    hub.handle = (...args) =>
+      args[1].pathname === "/api/v1/library/scan" ? (scans++, failed) : answer(...args);
+    const look = async () => {
+      void session.refreshAll({ rescan: true, notify: true });
+      await tick(2000);
+      const shown = toasts.items.map((x) => `${x.tone}: ${x.message}`);
+      await tick(20_000);
+      return shown;
+    };
+    assert.deepEqual(await look(), ["error: core.refresh.scanFailed"]);
+    assert.equal(scans, 1);
+    hub.gone = true;
+    android.roots = [PHONE];
+    const { t } = await import("../i18n.svelte.ts");
+    assert.deepEqual(await look(), [`error: ${t("lite.player.outOfReach")}`]);
+    assert.equal(scans, 1);
+  },
+
   "the card is taken out: playback stops there, and the queue waits": async () => {
     const root = `${CARD.path}/Music`;
     const hub = ownHub({ root });
