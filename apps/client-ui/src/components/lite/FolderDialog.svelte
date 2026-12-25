@@ -15,7 +15,7 @@
 
   $effect(() => {
     if (!phoneStorage.choosing) return;
-    value = phoneStorage.folder ?? "";
+    value = phoneStorage.problem ? "" : (phoneStorage.folder ?? "");
     error = "";
   });
 

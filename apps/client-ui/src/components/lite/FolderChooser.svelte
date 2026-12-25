@@ -52,7 +52,7 @@
         <span class="folders__dot" aria-hidden="true"></span>
         <span class="folders__text">
           <span class="folders__name">{folderName(place)}</span>
-          {#if place.folder}<span class="folders__place">{placeName(place)}</span>{/if}
+          {#if place.folder || place.label}<span class="folders__place">{placeName(place)}</span>{/if}
         </span>
       </label>
     {/each}

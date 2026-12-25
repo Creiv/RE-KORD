@@ -114,7 +114,8 @@ export function pushNativeMetadata(
     title: track.title,
     artist: track.artist,
     album: track.album,
-    artworkUrl,
+    // One of the two: the address carries the access key, the file needs none.
+    artworkUrl: track.coverFile ? "" : artworkUrl,
     ...(track.coverFile ? { artworkFile: track.coverFile } : {}),
     // New metadata without a known state yet: keep the previous one,
     // otherwise the track change would make the notification flash to "paused".

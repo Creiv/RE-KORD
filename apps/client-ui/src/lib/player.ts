@@ -55,7 +55,9 @@ import {
   pushNativeQueue,
   type NativeQueueTrack,
 } from "./nativeMedia";
+import { phoneStorage } from "./lite/storage.svelte";
 import { filesOf, knownFiles } from "./lite/trackFiles";
+import { unplayable as unplayableTracks } from "./lite/unplayable.svelte";
 import {
   countsTowardStats,
   isExternalTrack,
@@ -941,10 +943,28 @@ class PlayerController {
           }
         } else if (await this.fileIsThere(track)) {
           // Nobody converts it here: say what it is, once and for its row too.
-          markNeedsTranscode(track.rel_path);
+          unplayableTracks.note(track.rel_path);
           unplayable = true;
         }
         if (gen !== this.loadGen || this.current?.rel_path !== track.rel_path) return;
+      }
+      if (edition.musicFolder && !unplayable && !isExternalTrack(track)) {
+        const away = await phoneStorage.outOfReach();
+        if (gen !== this.loadGen || this.current?.rel_path !== track.rel_path) return;
+        if (away) {
+          // The card is out, or the access was taken back: every track would fail like
+          // this one. The page says so and how to fix it; the queue waits here.
+          nativeLog("the music folder cannot be reached: stopping");
+          this.expectPause("error");
+          this.playRetry = false;
+          this.deck0.pause();
+          this.deck1.pause();
+          this.playing = false;
+          this.syncMediaPlaybackState();
+          this.emit();
+          if (wantPlay) toasts.error(t("lite.player.outOfReach"), { key: "player-track-skipped" });
+          return;
+        }
       }
       // A live stream broke off, or its station is still away since it did.
       const r = this.networkReloads;

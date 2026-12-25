@@ -60,7 +60,7 @@
     line-height: var(--rk-lh-snug);
   }
 
-  .notice__text p {
+  .notice__text :global(p) {
     margin: 0;
     color: var(--rk-muted-strong, var(--rk-muted));
   }
