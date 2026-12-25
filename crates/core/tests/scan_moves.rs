@@ -404,6 +404,53 @@ async fn accounts_left_behind_follow_when_the_hub_starts() {
     }
 }
 
+/// Stopped after the rows had moved, before the files were read: the track is
+/// still in its old album, where an account that follows now would look for it.
+#[tokio::test]
+async fn accounts_wait_for_a_scan_that_was_interrupted() {
+    let hub = Hub::new("moves-half");
+    put(&hub.root, "ArtA/One/01.wav", 1000);
+    put(&hub.root, "ArtA/One/02.wav", 2000);
+    scan_library(&hub.state.db, &hub.root).unwrap();
+    let kid = kid(
+        &hub,
+        LibrarySelection {
+            include_all: false,
+            albums: vec!["ArtA/One".into()],
+            ..Default::default()
+        },
+    );
+    fs::create_dir_all(hub.root.join("ArtA/Two")).unwrap();
+    fs::rename(
+        hub.root.join("ArtA/One/02.wav"),
+        hub.root.join("ArtA/Two/02.wav"),
+    )
+    .unwrap();
+    scan_library(&hub.state.db, &hub.root).unwrap();
+    hub.state
+        .db
+        .with_conn(|c| {
+            c.execute_batch(
+                "UPDATE tracks SET album_id = (SELECT id FROM albums WHERE folder_key = 'ArtA/One');
+                 UPDATE files SET mtime = -1 WHERE rel_path = 'ArtA/Two/02.wav';",
+            )?;
+            Ok(())
+        })
+        .unwrap();
+    hub.state
+        .db
+        .set_meta("unfinished_scan", "2021-01-01T00:00:00.000Z")
+        .unwrap();
+
+    rekord_core::moves::follow_in_accounts(&hub.state.db, &hub.data);
+    scan_library(&hub.state.db, &hub.root).unwrap();
+    rekord_core::moves::follow_in_accounts(&hub.state.db, &hub.data);
+    assert_eq!(
+        visible(&hub, &kid).await,
+        ["ArtA/One/01.wav", "ArtA/Two/02.wav"]
+    );
+}
+
 /// Tracks an account sees, by path.
 async fn visible(hub: &Hub, account: &str) -> Vec<String> {
     let uri = format!("/api/v1/library/tracks-page?accountId={account}");

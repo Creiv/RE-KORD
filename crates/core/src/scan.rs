@@ -20,8 +20,19 @@ const MASS_PRUNE_MIN_TRACKS: u64 = 20;
 /// after this many days.
 const PARKED_LINKS_TTL_DAYS: i64 = 365;
 /// `library_meta` key: when the first of the scans not finished yet began to
-/// write. The tracks it added may be ones that moved.
-const UNFINISHED_KEY: &str = "unfinished_scan";
+/// write. The tracks it added may be ones that moved. A full scan finishes what
+/// any scan left.
+pub(crate) const UNFINISHED_KEY: &str = "unfinished_scan";
+
+/// Note that a scan begins to write; false: an earlier one was not finished.
+fn begin_writing(db: &Db) -> Result<bool> {
+    let clean = db.get_meta(UNFINISHED_KEY)?.is_none();
+    if clean {
+        let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+        db.set_meta(UNFINISHED_KEY, &now)?;
+    }
+    Ok(clean)
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ScanMode {
@@ -159,10 +170,7 @@ pub fn scan_library_opts(db: &Db, music_root: &Path, opts: ScanOptions) -> Resul
     // Before anything is written: a new row at the new path would have to be
     // undone, and the old one would lose what hangs on it.
     let mut moves = Moves::find(&collected, &known_files, None);
-    if db.get_meta(UNFINISHED_KEY)?.is_none() {
-        let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
-        db.set_meta(UNFINISHED_KEY, &now)?;
-    }
+    begin_writing(db)?;
     moves.follow_same_files(db, &mut known_files)?;
     moves.follow_copies(db, &collected, &mut known_files)?;
 
@@ -313,6 +321,7 @@ pub fn scan_subtree(
     let mut stats = Stats::default();
     let mut seen: HashSet<String> = HashSet::new();
     let mut moves = Moves::find(&collected, &known_files, Some((&prefix, db)));
+    let was_finished = begin_writing(db)?;
     moves.follow_same_files(db, &mut known_files)?;
     moves.follow_copies(db, &collected, &mut known_files)?;
     for group in &collected.groups {
@@ -360,6 +369,9 @@ pub fn scan_subtree(
     db.rebuild_fts()?;
     db.refresh_counts()?;
     db.rebuild_genres()?;
+    if was_finished {
+        db.delete_meta(UNFINISHED_KEY)?;
+    }
     let index_epoch = db.bump_index_epoch()?;
     crate::events::publish("library", serde_json::json!({ "indexEpoch": index_epoch }));
     info!(

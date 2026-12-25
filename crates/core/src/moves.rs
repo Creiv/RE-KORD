@@ -268,6 +268,12 @@ fn before<'a>(
 /// between finishes when it starts again. Each account follows a round once: with
 /// names that went round, twice would be wrong.
 pub fn follow_in_accounts(db: &Db, data_dir: &Path) {
+    // Stopped half way, the tracks are not in their new albums yet: a chosen
+    // album would be looked for in the wrong place. The next full scan ends
+    // here again.
+    if !matches!(db.get_meta(crate::scan::UNFINISHED_KEY), Ok(None)) {
+        return;
+    }
     let (rounds, mut followed) = match db.pending_moves() {
         Ok((rounds, _)) if rounds.is_empty() => return,
         Ok(p) => p,
@@ -475,9 +481,10 @@ fn move_in_selection(sel: &mut LibrarySelection, moved: &Moved<'_>, catalog: &Ca
     let from_artists: HashSet<&str> = shown.values().map(|p| p.artist.as_str()).collect();
     let before = (sel.albums.len(), sel.artists.len());
     sel.albums.retain(|key| {
-        !moved.albums.contains_key(key.as_str())
-            && !(from_albums.contains(key.as_str())
-                && is_free(key, |p| p.album.as_str(), &catalog.albums))
+        let left = moved.albums.contains_key(key.as_str())
+            || (from_albums.contains(key.as_str())
+                && is_free(key, |p| p.album.as_str(), &catalog.albums));
+        !left
     });
     let mut left_artists = Vec::new();
     sel.artists.retain(|name| {
