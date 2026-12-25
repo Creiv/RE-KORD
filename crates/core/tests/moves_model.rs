@@ -77,6 +77,8 @@ struct World {
     /// one of then.
     was: BTreeMap<u32, String>,
     sidecars: BTreeMap<String, String>,
+    /// What each sidecar said then.
+    said: BTreeMap<String, Vec<u8>>,
     /// What was done, for the message.
     log: Vec<String>,
 }
@@ -123,6 +125,7 @@ impl World {
             settled: false,
             was: BTreeMap::new(),
             sidecars: BTreeMap::new(),
+            said: BTreeMap::new(),
             log: Vec::new(),
         };
         for folder in ["ArtA/One", "ArtA/Two", "ArtB/Three"] {
@@ -538,6 +541,8 @@ impl World {
             .collect();
         let sidecars = self.sidecars_on_disk().into_iter();
         self.sidecars = sidecars.map(|path| (path.clone(), path)).collect();
+        let read = |path: &String| (path.clone(), fs::read(self.hub.root.join(path)).unwrap());
+        self.said = self.sidecars.keys().map(read).collect();
     }
 
     /// Was the file at `rel` next to this sidecar at the last scan? For the one
@@ -569,6 +574,31 @@ impl World {
             let mut files = self.disk.keys().filter(here);
             if path != was && !files.any(|rel| self.was_beside(rel, &was)) {
                 self.remove_sidecar(&path);
+            }
+        }
+        self.bring_home();
+    }
+
+    /// Files that went away and came back have not moved for the scan. That
+    /// their sidecar was lost on the way looks like one deleted, or written, by
+    /// hand: no one could tell, so it comes back with them.
+    fn bring_home(&mut self) {
+        for (path, said) in std::mem::take(&mut self.said) {
+            if self.sidecars.get(&path) == Some(&path) {
+                continue;
+            }
+            let folder = folder_of(&path);
+            let here = |rel: &str| {
+                folder_of(rel) == folder
+                    || (name_of(&path) == ALBUM && rel.starts_with(&format!("{folder}/")))
+            };
+            let now = self.disk.iter().map(|(rel, id)| (rel, *id));
+            let now: BTreeSet<_> = now.filter(|(rel, _)| here(rel)).collect();
+            let was = self.was.iter().map(|(id, rel)| (rel, *id));
+            let was: BTreeSet<_> = was.filter(|(rel, _)| here(rel)).collect();
+            if !now.is_empty() && now == was {
+                fs::write(self.hub.root.join(&path), said).unwrap();
+                self.log.push(format!("back {path}"));
             }
         }
     }
@@ -771,7 +801,8 @@ fn typed(row: &Value, key: &str) -> Option<Option<String>> {
         .then(|| row[key].as_str().map(str::to_string))
 }
 
-/// `MODEL_GAMES=200 cargo test --test moves_model`: many more of them.
+/// `MODEL_GAMES=200 cargo test --test moves_model`: many more of them, the
+/// same ones every time.
 async fn play(part: u64) {
     let games = std::env::var("MODEL_GAMES").map_or(6, |n| n.parse().unwrap());
     for seed in part * 1_000_000..part * 1_000_000 + games {
