@@ -72,6 +72,14 @@ export function isProxyStatus(status: number): boolean {
   return (status >= 502 && status <= 504) || (status >= 520 && status <= 530);
 }
 
+/**
+ * The hub's errors are JSON, a gateway's are pages: the hub says 502 too, of a site
+ * that did not answer it (a feed, lyrics).
+ */
+function isHubsOwn(res: Response): boolean {
+  return (res.headers.get("content-type") ?? "").includes("application/json");
+}
+
 function isGatewayStatus(status: number): boolean {
   return isProxyStatus(status) || status === 500;
 }
@@ -95,7 +103,7 @@ let reachabilityHandler: ReachabilityHandler | null = null;
  * The session listens here to learn about the hub's reachability from every
  * call, not only from its own refreshes: a request that cannot reach the hub
  * (network error, timeout, gateway 502/503/504/52x/530) reports `false`, any answer
- * from the hub reports `true`. Aborted calls report nothing.
+ * from the hub, errors of its own included, reports `true`. Aborted calls report nothing.
  */
 export function onHubReachability(fn: ReachabilityHandler | null) {
   reachabilityHandler = fn;
@@ -228,7 +236,7 @@ export async function fetchHub<R>(
     } catch (e) {
       return fail(e);
     }
-    if (isProxyStatus(res.status)) {
+    if (isProxyStatus(res.status) && !isHubsOwn(res)) {
       report(false, new ApiError("http", res.statusText || `HTTP ${res.status}`, { status: res.status }));
     } else {
       report(true);

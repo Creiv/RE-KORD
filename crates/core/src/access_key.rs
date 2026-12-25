@@ -568,7 +568,15 @@ pub async fn access_key_guard(
         *req.uri_mut() = uri;
     }
     req.extensions_mut().insert(access);
-    next.run(req).await
+    let mut res = next.run(req).await;
+    if state.access_key.source() == Some(KeySource::Session) {
+        // Covers and songs carry the key in their address, which a browser writes on
+        // disk with what it keeps. This key is on no disk, and at the next start the
+        // address is another: what was kept would never be used.
+        res.headers_mut()
+            .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    }
+    res
 }
 
 #[cfg(test)]

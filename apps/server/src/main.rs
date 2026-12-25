@@ -197,7 +197,7 @@ async fn async_main(args: Args) -> Result<()> {
                 warn!(
                     music_root = %report.music_root,
                     relocated_tracks = report.relocated_tracks,
-                    "the music folder of the backup is not on this machine: this hub's was kept"
+                    "the backup comes from another music folder: this hub's was kept"
                 );
             }
             if report.skipped_files > 0 {

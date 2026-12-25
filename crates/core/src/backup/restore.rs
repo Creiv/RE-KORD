@@ -306,27 +306,69 @@ fn restore_settings(state: &AppState, raw: &str) -> Result<RestoredSettings> {
 }
 
 /// The folder of the backup when it is on this machine, else the one this hub
-/// already has: another computer, a phone. With `locked` (`REKORD_MUSIC_ROOT`)
-/// nobody else decides.
+/// already has: another computer, a phone. When there are both, `mine_rather`
+/// than the other decides. With `locked` (`REKORD_MUSIC_ROOT`) nobody else does.
 fn choose_music_root(
     locked: Option<PathBuf>,
-    theirs: Option<&Path>,
+    theirs: Option<PathBuf>,
     mine: Option<PathBuf>,
+    mine_rather: impl FnOnce(&Path) -> Result<bool>,
 ) -> Result<PathBuf> {
-    let theirs = theirs.map(Path::to_path_buf);
-    let Some(wanted) = locked.clone().or(theirs).or(mine.clone()) else {
-        bail!("backup has no music_root / libraryRoot");
+    let wanted = match (locked, theirs, mine) {
+        (Some(locked), ..) => locked,
+        (None, Some(theirs), Some(mine)) if theirs != mine => {
+            let mine_it_is = if theirs.is_dir() {
+                mine_rather(&theirs)?
+            } else {
+                mine.is_dir()
+            };
+            if mine_it_is {
+                mine
+            } else {
+                theirs
+            }
+        }
+        (None, Some(root), _) | (None, None, Some(root)) => root,
+        (None, None, None) => bail!("backup has no music_root / libraryRoot"),
     };
-    if wanted.is_dir() {
-        return Ok(wanted);
-    }
-    match mine.filter(|mine| locked.is_none() && mine.is_dir()) {
-        Some(mine) => Ok(mine),
-        None => bail!(
+    if !wanted.is_dir() {
+        bail!(
             "music root is not a directory on this machine: {}",
             wanted.display()
-        ),
+        );
     }
+    Ok(wanted)
+}
+
+/// The backup's folder and this hub's are both here: is the music of the backup in
+/// this hub's? Every phone has a `Music` folder, and the computers of one person the
+/// same home: the name says nothing, the songs of the backup do.
+fn songs_are_rather_here(state: &AppState, songs: &[SongName], theirs: &Path) -> Result<bool> {
+    let there = songs.iter().filter(|s| has_song(theirs, &s.rel_path));
+    let (there, here) = (
+        there.count(),
+        crate::relocate::count_here(&state.db, songs)?,
+    );
+    // They do not tell: a hub goes back to the folder it had, a phone stays where it
+    // was just told that its music is.
+    let undecided = || Ok(state.edition.is_lite() && state.db.count_tracks()? > 0);
+    match here.cmp(&there) {
+        std::cmp::Ordering::Equal => undecided(),
+        more => Ok(more.is_gt()),
+    }
+}
+
+/// Is the song in this music folder? The level of the loose ones is not on disk:
+/// `Artist/Tracks/x.mp3` is `Artist/x.mp3`, or `x.mp3`.
+fn has_song(root: &Path, rel: &str) -> bool {
+    let is_there = |rel: &str| safe_join(root, rel).is_ok_and(|file| file.is_file());
+    is_there(rel)
+        || match rel.split('/').collect::<Vec<_>>()[..] {
+            [artist, crate::layout::LOOSE_ALBUM_FOLDER, file] => {
+                is_there(&format!("{artist}/{file}")) || is_there(file)
+            }
+            _ => false,
+        }
 }
 
 /// The songs of the backup under the folders of this library: favorites, playlists,
@@ -580,14 +622,20 @@ pub async fn restore_backup(state: &AppState, zip: impl Read + Seek) -> Result<R
         })
         .or_else(|| legacy_cfg.as_ref().and_then(|c| c.music_root.clone()))
         .or_else(|| manifest.library_root.clone().map(PathBuf::from));
-    let music_root = choose_music_root(locked_root.clone(), theirs.as_deref(), own_root)?;
+    // Older backups do not have it: then the paths alone must do.
+    let songs = read_zip_string(&mut archive, SONGS_ENTRY)?
+        .and_then(|raw| serde_json::from_str::<Vec<SongName>>(&raw).ok())
+        .unwrap_or_default();
+    let music_root = choose_music_root(locked_root.clone(), theirs.clone(), own_root, |theirs| {
+        songs_are_rather_here(state, &songs, theirs)
+    })?;
     let moved = theirs.as_ref().is_some_and(|theirs| *theirs != music_root);
     let kept = moved && locked_root.is_none();
     if kept {
         warn!(
             backup = %theirs.as_deref().unwrap_or(Path::new("")).display(),
             used = %music_root.display(),
-            "restore: the music folder of the backup is not on this machine; this hub's stays"
+            "restore: the music folder of the backup is not here, or not that one; this hub's stays"
         );
     }
     check_entries(&archive)?;
@@ -984,11 +1032,8 @@ pub async fn restore_backup(state: &AppState, zip: impl Read + Seek) -> Result<R
         track_meta_merged, "restore: library metadata synced"
     );
 
-    let relocated_tracks = if moved {
-        // Older backups do not have it: then the paths alone must do.
-        let songs = read_zip_string(&mut archive, SONGS_ENTRY)?
-            .and_then(|raw| serde_json::from_str::<Vec<SongName>>(&raw).ok())
-            .unwrap_or_default();
+    // On a phone the folder has the same name as on any other.
+    let relocated_tracks = if moved || state.edition.is_lite() {
         relocate(&state.db, &songs, &mut per_account)?
     } else {
         0

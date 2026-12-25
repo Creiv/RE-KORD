@@ -694,6 +694,8 @@ pub(super) async fn run_scan(
             let msg = e.to_string();
             if msg.contains("music_root not set") {
                 err_code(StatusCode::BAD_REQUEST, "music_root_not_set", msg)
+            } else if msg.contains("music root is not a directory") {
+                err_code(StatusCode::BAD_REQUEST, "music_root_not_directory", msg)
             } else if msg.contains("already in progress") {
                 err_code(StatusCode::CONFLICT, "scan_in_progress", msg)
             } else {

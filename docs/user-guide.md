@@ -915,8 +915,9 @@ one is downloaded or restored, the hub's data folder needs that much free space.
   matched by name. Podcast sources are added to the ones already here. Legacy RE-KORD
   backups are recognised automatically. The access key set on this hub stays, and so
   does remote administration; a hub without a key takes the backup's, and asks for it.
-- **On another machine**: if the music folder of the backup does not exist there, the hub
-  keeps the one it has, and says so when it is done. Favorites, playlists, play counts and
+- **On another machine**: if the music folder of the backup does not exist there, or one with
+  the same name does but the songs are in the hub's own, the hub keeps the one it has, and says
+  so when it is done. Favorites, playlists, play counts and
   moods find their songs even in other folders, as long as artist, album and title are the same.
   Those of songs that are not there are kept for when they are. Choose the music folder
   before restoring on a new hub: without one nothing is changed. With Docker, or when
@@ -957,6 +958,9 @@ deleting) the page says what is missing, with **"Allow access"** next to it. Moo
 playlists and statistics are kept in the app, so they need no access. Pictures kept in the music
 folders are not visible, covers inside the files are.
 
+With the music on a **memory card** and Android 8, 9 or 10 it is always so: those versions do not
+let apps write on a card. Move the songs to the internal storage to edit them.
+
 ### Your music
 
 **Settings › Library › Your music** shows the folder, the access and when it was last checked.
@@ -982,7 +986,8 @@ folders are not visible, covers inside the files are.
 
 Off at first. **Settings › Library › Podcasts & news › "Show podcasts, radio and news"** adds
 them to the menu; add each one with the address of its RSS feed, or of the radio station. They
-play from the Internet and use data away from Wi-Fi. YouTube channels need a hub on a computer.
+play from the Internet and use data away from Wi-Fi. YouTube channels need a hub on a computer:
+those of a restored backup are listed there with a note, and are kept for when it goes back.
 
 ### Moving to or from a computer
 

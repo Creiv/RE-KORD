@@ -168,7 +168,9 @@ Those of LITE alone are in `src/testLite`.
 to the activity: a WebView created again finds the same one. It listens on `127.0.0.1` on a
 port the system picks, and any other app of the phone could try that port, so it asks for an
 [access key](API.md#access-key): a random one at each start, kept in memory only. It is never in
-the settings, in a backup, in a log or on screen. `/admin` is not served.
+the settings, in a backup, in a log or on screen. Covers and songs carry it in their address, so
+everything this hub answers is `no-store`: the WebView keeps nothing of it on disk. `/admin` is not
+served.
 
 The page gets both from the Tauri command `lite_hub`:
 
@@ -206,7 +208,8 @@ about to show, never "is this LITE?". In a browser and in the Client the answers
 - `src/lib/lite/`: the start (`start.svelte.ts`), access and folder (`storage.svelte.ts`, and
   `phoneStorage.ts` for what follows from them), the files left to the shell (`trackFiles.ts`).
 - `src/components/lite/`: screens only LITE has, imported when they are shown, so the other
-  clients never download them.
+  clients never download them (their chunks are left out of the service worker's first cache too,
+  see `OPTIONAL_MODULE_RE` in `vite.config.ts`).
 - `src/locales/lite/`: its words. A key of another table repeated there replaces it in LITE. The
   words hub, server, account and network must not be read in LITE: `i18nTables.test.mjs` checks
   every string that can appear there, in the three languages.
@@ -224,7 +227,7 @@ knows at once which app it is in.
 
 | Call | What it does |
 |---|---|
-| `state()` | JSON `{ access: "all"\|"listen"\|"none", sdk, roots: [{ path, label, removable }] }` |
+| `state()` | JSON `{ access: "all"\|"listen"\|"none", sdk, roots: [{ path, label, removable, readOnly? }] }` |
 | `requestAllFiles()` | *All files access* in the system settings (Android 11+), the storage permission before |
 | `requestListen()` | the permission to read music only |
 | `pickFolder()` | the system's folder picker, opened on `Music` |
@@ -241,6 +244,10 @@ app's page in the system settings.
 - **Listen only** (`READ_MEDIA_AUDIO` on Android 13+, `READ_EXTERNAL_STORAGE` before): only audio
   files are visible from Android 11 on; pictures in the folders are not, covers inside the files
   are. Whatever needs to write in the music folder answers 403 `music_folder_read_only`.
+- **A card up to Android 10:** the storage permissions are for the internal storage, on a card (or
+  a stick) apps write only in a folder of their own. Such a root says `readOnly: true`, as does a
+  card with its lock on, and the page treats it as listen only, with a text that does not ask for
+  an access already given.
 - From Android 11 the system picker refuses the top of the storage, `Download` and the top of an
   SD card. Those are offered from `roots`, without the picker.
 

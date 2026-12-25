@@ -168,6 +168,58 @@ const scenarios = {
     assert.equal(phoneStorage.listenOnly, true);
   },
 
+  "what is on screen before the texts of LITE are in is said its way as they come": async () => {
+    phone();
+    const { effect_root, flush: paint, render_effect } = await import("svelte/internal/client");
+    const { i18n, t } = await import("../i18n.svelte.ts");
+    let shown = "";
+    const stop = effect_root(() => render_effect(() => void (shown = t("ui.splash.status"))));
+    const before = shown;
+    await i18n.ready;
+    const { default: own } = await import("../../locales/lite/it.json");
+    assert.notEqual(before, own["ui.splash.status"]);
+    paint();
+    assert.equal(shown, own["ui.splash.status"]);
+    stop();
+  },
+
+  "while the hub inside starts, and on the first page, nobody is asked anything": async () => {
+    const hub = ownHub();
+    const page = new FakeHub(location.origin);
+    const android = phone({ access: "all" });
+    let answer;
+    const invoke = globalThis.__TAURI_INTERNALS__.invoke;
+    globalThis.__TAURI_INTERNALS__.invoke = (...args) =>
+      new Promise((resolve) => { answer = () => resolve(invoke(...args)); });
+    const { session } = await import("../session.svelte.ts");
+    session.bindPlayer();
+    session.bindWindow();
+    const first = await start();
+    const open = first.open();
+    const seen = () => ["pageshow", "online", "focus"].forEach((e) => dispatchEvent(new Event(e)));
+    seen();
+    await tick(5000);
+    answer();
+    assert.equal(await open, false);
+    seen();
+    await tick(5000);
+    assert.deepEqual(page.calls, [], "the page's own address is not a hub");
+    assert.equal(hub.count("GET /api/v1/library/albums"), 0, "no library yet");
+    assert.equal(await first.begin("all"), true);
+    void session.bootstrap();
+    await tick(5000);
+    for (const list of ["albums", "artists", "tracks-page"]) {
+      assert.equal(hub.count(`GET /api/v1/library/${list}`), 1, list);
+    }
+    assert.deepEqual(android.asked, ["hub"]);
+    // From here on coming back to the app is a reason to look.
+    await tick(60_000);
+    const before = hub.calls.length;
+    seen();
+    await tick(2000);
+    assert.ok(hub.calls.length > before);
+  },
+
   "Android closed the page behind its settings: the next one goes on by itself": async () => {
     const hub = ownHub();
     phone({ access: "all" });
@@ -213,14 +265,22 @@ const scenarios = {
   },
 
   "the hub inside did not start: its reason, then another try": async () => {
-    ownHub({ root: MUSIC });
+    const hub = ownHub({ root: MUSIC });
     const android = phone({ access: "all", hub: { error: { code: "disk_full", detail: "os error 28" } } });
     const first = await start();
     assert.equal(await first.open(), false);
     assert.equal(first.step, "failed");
     assert.equal(first.error.code, "disk_full");
     android.hub = { base: ORIGIN, accessKey: KEY };
-    assert.equal(await first.open(true), true);
+    const again = first.open(true);
+    assert.deepEqual([first.step, first.error?.code, first.busy], ["failed", "disk_full", true], "still said, while it tries");
+    assert.equal(await first.open(true), false, "a second tap does not start another one");
+    hub.delay = () => 500;
+    await tick(250);
+    assert.deepEqual([first.step, first.error?.code], ["failed", "disk_full"], "until the folder is known too");
+    await tick(500);
+    assert.equal(await again, true);
+    assert.deepEqual([first.step, first.error, first.busy], ["ready", null, false]);
     assert.deepEqual(android.asked, ["hub", "hub again"]);
   },
 
@@ -305,6 +365,34 @@ const scenarios = {
     assert.deepEqual(await look(), { tracks: 32, empty: true });
     delete report.pruneSkipped;
     assert.equal(await look(), null);
+  },
+
+  "a look asked for while the card is out: nobody scans, and nothing is said to be done": async () => {
+    const root = `${CARD.path}/Music`;
+    const hub = ownHub({ root });
+    const android = phone({ access: "all", roots: [PHONE, CARD] });
+    await (await start()).open();
+    const { session } = await app();
+    const { toasts } = await import("../toasts.svelte.ts");
+    const failed = { status: 500, body: { ok: false, error: "disk I/O error" } };
+    const answer = hub.handle.bind(hub);
+    let scans = 0;
+    hub.handle = (...args) =>
+      args[1].pathname === "/api/v1/library/scan" ? (scans++, failed) : answer(...args);
+    const look = async () => {
+      void session.refreshAll({ rescan: true, notify: true });
+      await tick(2000);
+      const shown = toasts.items.map((x) => `${x.tone}: ${x.message}`);
+      await tick(20_000);
+      return shown;
+    };
+    assert.deepEqual(await look(), ["error: core.refresh.scanFailed"]);
+    assert.equal(scans, 1);
+    hub.gone = true;
+    android.roots = [PHONE];
+    const { t } = await import("../i18n.svelte.ts");
+    assert.deepEqual(await look(), [`error: ${t("lite.player.outOfReach")}`]);
+    assert.equal(scans, 1);
   },
 
   "the card is taken out: playback stops there, and the queue waits": async () => {

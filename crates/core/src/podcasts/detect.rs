@@ -338,7 +338,7 @@ fn feed_detected(
 }
 
 async fn via_ytdlp(cfg: &AppConfig, url: &url::Url, limit: u32) -> Result<Detected, PodcastError> {
-    if !crate::ytdlp::ytdlp_enabled() {
+    if !cfg.ytdlp_enabled() {
         return Err(PodcastError::Unsupported);
     }
     let (title, episodes) = ytdlp_src::list(cfg, url.as_str(), limit).await?;
@@ -438,6 +438,9 @@ pub async fn fetch_episodes(
                         retarget: Some(d.feed_url),
                     });
                 }
+            }
+            if !cfg.ytdlp_enabled() {
+                return Err(PodcastError::YtdlpDisabled);
             }
             super::net::resolve_allowed(&url, policy).await?;
             let (title, episodes) = ytdlp_src::list(cfg, url.as_str(), limit).await?;

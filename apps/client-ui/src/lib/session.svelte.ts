@@ -122,6 +122,14 @@ function networkGone(): boolean {
   return typeof navigator !== "undefined" && navigator.onLine === false && !hubIsOnThisDevice();
 }
 
+/**
+ * The same artist or album in two lists: ids start again from 1 with the library of
+ * another music folder, and a name alone changes when it is edited.
+ */
+function sameEntry<T extends { id: number; name: string; folder_key?: string }>(a: T, b: T): boolean {
+  return a.id === b.id && (a.name === b.name || (a.folder_key != null && a.folder_key === b.folder_key));
+}
+
 /** Resume events arrive in bursts (visibilitychange + pageshow + online). */
 const RECOVERY_DEBOUNCE_MS = 450;
 /** Below this, a foreground return reuses what the UI already has. */
@@ -255,6 +263,8 @@ class ClientSession {
   /** Hub and account the lists, the queue and the preferences in use belong to (`hubScope.ts`). */
   boundKey = $state<string | null>(null);
   private boundScope: string | null = null;
+  /** The hub is chosen and the app has started (`bootstrap`). */
+  private booted = false;
   /**
    * Connection-level failure shown as a persistent banner. One-off operation
    * errors go to toasts instead: a banner that never clears itself would keep
@@ -1319,6 +1329,10 @@ class ClientSession {
     if (report && report.removedTracks > 0) {
       detail.push(tp("toast.syncRemoved", report.removedTracks));
     }
+    // Kept until somebody says that they are really gone.
+    if (report?.pruneSkipped && report.missingTracks) {
+      detail.push(tp("toast.syncMissing", report.missingTracks));
+    }
     const total = tp("core.count.tracks", tracks);
     return detail.length
       ? t("toast.syncDoneDetail", { tracks: total, detail: detail.join(", ") })
@@ -1377,6 +1391,7 @@ class ClientSession {
       if (!left()) this.markHubUnreachable();
     };
     let scanned = false;
+    let scanFailed = "";
     let report: ScanReport | null = null;
     try {
       if (!opts?.skipHealth) {
@@ -1397,7 +1412,10 @@ class ClientSession {
         }
       }
       // Scanning is a machine operation: remote clients just re-read the hub.
-      if (opts?.rescan && this.canManageMachine) {
+      if (opts?.rescan && edition.musicFolder && (await phoneStorage.outOfReach())) {
+        // The card is out, the access was taken back: said once, with what to do.
+        scanFailed = t("lite.player.outOfReach");
+      } else if (opts?.rescan && this.canManageMachine) {
         this.status = "indexing";
         job?.update(t("toast.syncScanning"));
         try {
@@ -1409,7 +1427,7 @@ class ClientSession {
             goOffline(e);
             return;
           }
-          toasts.error(t("core.refresh.scanFailed", { error: describeError(e) }));
+          scanFailed = t("core.refresh.scanFailed", { error: describeError(e) });
         }
       }
       // Each endpoint on its own: one failing list must not blank the others
@@ -1443,15 +1461,13 @@ class ClientSession {
       this.status = this.stats?.scanning ? "indexing" : "online";
       // Also when the hub was away at the start, for however long.
       if (this.userStateHydrated && this.catalogLoaded) this.restoreListeningSession();
-      if (failures.length) {
-        const message = tp("core.refresh.partial", failures.length, {
-          error: describeError(failures[0]),
-        });
-        if (job) job.done(message, "error");
-        else toasts.error(message, { key: "refresh-partial" });
-      } else {
-        job?.done(this.syncSummary(report, scanned));
-      }
+      const partial = failures.length
+        ? tp("core.refresh.partial", failures.length, { error: describeError(failures[0]) })
+        : "";
+      const problem = [scanFailed, partial].filter(Boolean).join(" ");
+      if (!problem) job?.done(this.syncSummary(report, scanned));
+      else if (job) job.done(problem, "error");
+      else toasts.error(problem, { key: "refresh-partial" });
     } catch (e) {
       goOffline(e);
     } finally {
@@ -1724,7 +1740,7 @@ class ClientSession {
       }, RECOVERY_DEBOUNCE_MS);
     };
     const onOffline = () => {
-      if (networkGone()) this.markHubUnreachable();
+      if (this.booted && networkGone()) this.markHubUnreachable();
     };
     const onOnline = () => {
       // Probe at once instead of waiting for the backoff.
@@ -1808,6 +1824,9 @@ class ClientSession {
   }
 
   private async recoverNow() {
+    // Still looking for the hub, or asking for it: there is nothing to go back to, and
+    // the address in use is the page's own.
+    if (!this.booted) return;
     // Also while the Android shell keeps the page awake for a command from the car:
     // the network is needed for the track.
     if (pageInBackground()) return;
@@ -1859,6 +1878,7 @@ class ClientSession {
    * hub's data as soon as it is in (`runRefresh`).
    */
   async bootstrap(maxWaitMs = edition.musicFolder ? FIRST_SCAN_MAX_MS : 90_000) {
+    this.booted = true;
     this.ensurePrefsSync();
     if (!edition.remoteHub) hubEvents.rebind();
     this.restoreOnDevice(true);
@@ -2005,7 +2025,47 @@ class ClientSession {
   }
 
   async loadArtists() {
-    await this.shared("artists", () => api.artists(), (v) => (this.artists = v));
+    await this.shared("artists", () => api.artists(), (v) => {
+      const open = this.selectedArtist;
+      const gone = open && this.artists.some((a) => a.id === open.id) && !v.some((a) => sameEntry(a, open));
+      this.artists = v;
+      if (!gone) return;
+      this.selectedArtist = null;
+      this.selectedAlbum = null;
+      this.albums = [];
+      this.tracks = [];
+      if (this.libraryLevel !== "search") this.libraryLevel = "artists";
+    });
+  }
+
+  /**
+   * The page open now follows a new album list: an album that is not in the library
+   * any more (deleted, another music folder) gives way to its artist, one with more
+   * or fewer tracks reads them again. An album opened from outside this account's
+   * selection was in neither list, and stays.
+   */
+  private followAlbums(prev: Map<number, Album>, now: Album[]) {
+    const lost = (a: Album) => prev.has(a.id) && !now.some((b) => sameEntry(b, a));
+    if (this.albums.some(lost)) this.albums = this.albums.filter((a) => !lost(a));
+    const open = this.selectedAlbum;
+    if (!open) return;
+    if (lost(open)) {
+      this.selectedAlbum = null;
+      this.tracks = [];
+      if (this.libraryLevel !== "album") return;
+      this.libraryLevel = this.selectedArtist ? "artist" : "artists";
+      return;
+    }
+    const count = now.find((a) => a.id === open.id)?.track_count;
+    if (this.libraryLevel !== "album" || count == null || count === prev.get(open.id)?.track_count) return;
+    const stillHere = this.libraryPage();
+    void this.quiet(
+      api.albumTracks(open.id).then((tracks) => {
+        if (!stillHere()) return;
+        open.track_count = count;
+        this.tracks = tracks.slice();
+      }),
+    );
   }
 
   async loadAllAlbums() {
@@ -2025,6 +2085,7 @@ class ClientSession {
               old.name !== a.name)
           );
         });
+        this.followAlbums(prev, v);
         // Track covers of albums known to have none are not requested.
         noteAlbumCovers(v);
         this.allAlbums = v;

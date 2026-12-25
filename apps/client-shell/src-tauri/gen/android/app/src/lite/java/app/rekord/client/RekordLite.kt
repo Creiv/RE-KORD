@@ -24,7 +24,8 @@ import java.io.File
  * `window.RekordLiteNative`: the music on this phone, for the page of RE-KORD LITE.
  * That it is there at all is how the page knows it is LITE.
  *
- * - `state()` → `{ access: "all" | "listen" | "none", sdk, roots: [{ path, label, removable }] }`;
+ * - `state()` → `{ access: "all" | "listen" | "none", sdk, roots: [{ path, label, removable,
+ *   readOnly? }] }`;
  * - `requestAllFiles()`: the switch in the system settings (Android 11 and later) or
  *   the storage permission; `requestListen()`: the permission to read music only;
  * - `pickFolder()`: the system's folder picker.
@@ -224,6 +225,11 @@ class RekordLite(private val activity: MainActivity) {
                     label = volume.getDescription(activity) ?: path.substringAfterLast('/'),
                     removable = volume.isRemovable,
                     uuid = if (volume.isPrimary) null else volume.uuid,
+                    readOnly = LiteStorage.isReadOnly(
+                        Build.VERSION.SDK_INT,
+                        primary = volume.isPrimary,
+                        mountedReadOnly = volume.state == Environment.MEDIA_MOUNTED_READ_ONLY,
+                    ),
                 )
             }
             .sortedBy { it.uuid != null }

@@ -10,6 +10,7 @@ import android.os.Looper
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.io.FileInputStream
 
 /**
  * One track of the queue the page left with the shell, ready to play: from the hub
@@ -367,7 +368,13 @@ class RekordStandby(private val context: Context, private val onState: (NowPlayi
                 if (player === p) failed("error $what/$extra")
                 true
             }
-            p.setDataSource(track.file ?: track.url)
+            // Opened here: given a path, the player takes what comes before a colon in a
+            // name ("Mezzanine: Live") for the scheme of an address.
+            if (track.file != null) {
+                FileInputStream(track.file).use { p.setDataSource(it.fd) }
+            } else {
+                p.setDataSource(track.url)
+            }
             p.prepareAsync()
         } catch (e: Exception) {
             // Without the message: it may name the address, and the address the key.

@@ -10,6 +10,7 @@ import { FakeHub, song, tick } from "../../test-client-harness.mjs";
 const hub = new FakeHub(location.origin, { accounts: { default: [song(1), song(2)] } });
 const { session } = await import("./session.svelte.ts");
 const { api } = await import("./api.ts");
+const { request } = await import("./api/http.ts");
 const { setSelectedAccountId } = await import("./account.ts");
 const { connectGate } = await import("./connect.svelte.ts");
 session.bindPlayer();
@@ -56,3 +57,22 @@ for (const status of [530, 522, 502]) {
   });
   booted = true;
 }
+
+test("a hub that says a site does not answer is there: nothing is reloaded", async () => {
+  const answer = hub.handle.bind(hub);
+  const error = { ok: false, error: "upstream_unavailable", message: "dns error" };
+  hub.handle = (method, url, ...rest) =>
+    url.pathname.startsWith("/api/v1/podcasts/")
+      ? { status: Number(url.pathname.split("/").at(-1)), body: error }
+      : answer(method, url, ...rest);
+  for (const status of [502, 503, 504]) {
+    const before = hub.calls.length;
+    const said = await request(`/api/v1/podcasts/${status}`).catch((e) => e);
+    assert.equal(said.status, status);
+    assert.equal(said.offline, false);
+    await tick(5000);
+    assert.equal(session.hubOffline, false, String(status));
+    assert.equal(hub.calls.length, before + 1, "asked once, and nothing else");
+  }
+  hub.handle = answer;
+});

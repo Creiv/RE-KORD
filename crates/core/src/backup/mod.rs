@@ -87,7 +87,8 @@ pub struct RestoreReport {
     pub access_key: Option<&'static str>,
     /// The music folder of this hub from now on.
     pub music_root: String,
-    /// The folder of the backup is not on this machine: this hub's stayed.
+    /// This hub's music folder stayed: the backup's is not on this machine, or it is
+    /// another one with the same name.
     #[serde(skip_serializing_if = "is_false")]
     pub music_root_kept: bool,
     /// The songs are in other folders than on the hub of the backup: how many were

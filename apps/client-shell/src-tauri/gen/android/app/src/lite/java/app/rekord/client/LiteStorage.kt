@@ -7,6 +7,8 @@ data class StorageRoot(
     val removable: Boolean,
     /** Name of the volume in the folder picker (`1A2B-3C4D`); null for the internal storage. */
     val uuid: String?,
+    /** Whatever access was given, no app can write there: see [LiteStorage.isReadOnly]. */
+    val readOnly: Boolean = false,
 )
 
 /** What came out of the folder picker: a real path, or a code the page explains. */
@@ -64,6 +66,14 @@ object LiteStorage {
     }
 
     /**
+     * Up to Android 10 the storage permissions are for the internal storage: on a card,
+     * or a stick, an app writes in its own folder only. From Android 11 on the access to
+     * all files is good for both. [mountedReadOnly]: the card says no by itself.
+     */
+    fun isReadOnly(sdk: Int, primary: Boolean, mountedReadOnly: Boolean): Boolean =
+        mountedReadOnly || (sdk < 30 && !primary)
+
+    /**
      * The real path of a folder chosen in the system picker. The hub needs paths, the
      * picker gives documents: `primary:Music/Rock` for the internal storage,
      * `1A2B-3C4D:Music` for a card.
@@ -110,7 +120,8 @@ object LiteStorage {
     /** What `state()` returns and the event carries. */
     fun json(access: String, sdk: Int, roots: List<StorageRoot>, picked: Picked? = null): String {
         val list = roots.joinToString(",") {
-            "{\"path\":${quote(it.path)},\"label\":${quote(it.label)},\"removable\":${it.removable}}"
+            "{\"path\":${quote(it.path)},\"label\":${quote(it.label)},\"removable\":${it.removable}" +
+                (if (it.readOnly) ",\"readOnly\":true}" else "}")
         }
         val answer = when (picked) {
             null -> ""

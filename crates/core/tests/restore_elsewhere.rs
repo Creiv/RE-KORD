@@ -6,8 +6,9 @@ mod support;
 
 use rekord_core::accounts::{self, Account};
 use rekord_core::backup::{build_backup_zip, restore_backup_zip};
+use rekord_core::edition::Edition;
 use rekord_core::scan::ScanMode;
-use rekord_core::user_state;
+use rekord_core::{prepare_hub_state, user_state, HubOptions};
 use serde_json::{json, Value};
 use std::path::Path;
 use support::Hub;
@@ -282,4 +283,221 @@ async fn without_any_folder_it_is_refused() {
         err.to_string().contains("not a directory on this machine"),
         "{err}"
     );
+}
+
+/// Every phone has a `Music` folder, and every computer of the same person the same
+/// home: a folder with the name of the backup's is not that folder.
+#[tokio::test]
+async fn a_folder_with_the_same_name_is_not_taken_for_the_one_of_the_backup() {
+    let old = computer("else-name-old").await;
+    let zip = leave(&old);
+    std::fs::create_dir_all(&old.root).unwrap();
+    std::fs::write(old.root.join("jingle.mp3"), mp3("", "", "Jingle")).unwrap();
+    for lite in [true, false] {
+        let new = if lite {
+            Hub::lite("else-name-lite").0
+        } else {
+            Hub::new("else-name-full")
+        };
+        for song in ["01 Death.mp3", "02 Lazing.mp3"] {
+            let from = old.base.join("gone").join(OPERA).join(song);
+            let to = format!("Vinyl/{OPERA}/{song}");
+            new.file(&to, &std::fs::read(from).unwrap());
+        }
+        new.state.run_scan_mode(ScanMode::Full).await.unwrap();
+
+        let report = restore(&new, zip.clone()).await;
+
+        assert_eq!(report["music_root"], here(&new.root), "{report}");
+        assert_eq!(report["music_root_kept"], true, "{report}");
+        assert_eq!(saved_root(&new), here(&new.root));
+        assert_eq!(report["scanned_tracks"], 2, "{report}");
+        let there = format!("Vinyl/{OPERA}/01 Death.mp3");
+        let found = [ELSEWHERE.to_string(), there];
+        assert_eq!(favorites(&new, "default"), found, "lite: {lite}");
+    }
+}
+
+/// The app installed again on the same phone: its first page proposed `Music`, the
+/// backup knows where the songs are.
+#[tokio::test]
+async fn the_folder_that_has_the_songs_of_the_backup_is_the_right_one() {
+    let old = Hub::new("else-again-old");
+    // Right in the folder of the artist: its path in the library is not the one on disk.
+    old.file("Queen/Seaside.mp3", &mp3("Queen", "", "Seaside"));
+    old.state.run_scan_mode(ScanMode::Full).await.unwrap();
+    let db = &old.state.db;
+    let id = db.track_id_by_rel("Queen/Tracks/Seaside.mp3").unwrap();
+    db.add_favorite("default", id.unwrap()).unwrap();
+    let (zip, _) = build_backup_zip(&old.state).unwrap();
+    let (new, _) = Hub::lite("else-again");
+    new.file("jingle.mp3", &mp3("Low", "", "Jingle"));
+    new.state.run_scan_mode(ScanMode::Full).await.unwrap();
+
+    let report = restore(&new, zip).await;
+
+    assert_eq!(report["music_root"], here(&old.root), "{report}");
+    assert_eq!(report.get("music_root_kept"), None, "{report}");
+}
+
+/// Two phones, the same folder by name, the songs in other places inside it.
+#[tokio::test]
+async fn between_two_phones_the_songs_are_looked_for_in_the_same_folder_too() {
+    let (old, _) = Hub::lite("else-phones");
+    let song = mp3("Low", "Trust", "Canada");
+    old.file("Trust/01.mp3", &song);
+    old.state.run_scan_mode(ScanMode::Full).await.unwrap();
+    let id = old.state.db.track_id_by_rel("Trust/01.mp3").unwrap();
+    old.state.db.add_favorite("default", id.unwrap()).unwrap();
+    let zip = leave(&old);
+    old.file("Low/Canada.mp3", &song);
+    let opts = HubOptions {
+        bind: "127.0.0.1:0".parse().unwrap(),
+        data_dir: old.base.join("other"),
+        edition: Edition::Lite,
+        ..Default::default()
+    };
+    let new = prepare_hub_state(&opts, Some(&old.root), None).unwrap();
+    let report = restore_backup_zip(&new, zip).await.unwrap();
+    assert_eq!((report.favorites, report.relocated_tracks), (1, 1));
+    let found = new.db.export_favorite_rel_paths("default").unwrap();
+    assert_eq!(found, ["Low/Canada.mp3"]);
+    assert!(!report.music_root_kept);
+}
+
+/// Nobody did anything with any song: nothing says whose folder that is. A phone has
+/// just been told where its music is; a hub gets back the folder it had.
+#[tokio::test]
+async fn with_no_song_to_look_for_a_phone_keeps_its_folder() {
+    let old = Hub::new("else-none-named-old");
+    old.file("Abba/Gold/SOS.mp3", &mp3("Abba", "Gold", "SOS"));
+    old.state.run_scan_mode(ScanMode::Full).await.unwrap();
+    let (zip, _) = build_backup_zip(&old.state).unwrap();
+    let (phone, _) = Hub::lite("else-none-named");
+    // Still empty: better the folder with music in it.
+    let report = restore(&phone, zip.clone()).await;
+    assert_eq!(report["music_root"], here(&old.root), "{report}");
+
+    let (phone, _) = Hub::lite("else-none-named-2");
+    phone.file("Download/a.mp3", &mp3("Low", "Trust", "Canada"));
+    phone.state.run_scan_mode(ScanMode::Full).await.unwrap();
+    let report = restore(&phone, zip.clone()).await;
+    assert_eq!(report["music_root"], here(&phone.root), "{report}");
+
+    let full = Hub::new("else-none-named-full");
+    full.file("Low/Trust/a.mp3", &mp3("Low", "Trust", "Canada"));
+    full.state.run_scan_mode(ScanMode::Full).await.unwrap();
+    let report = restore(&full, zip).await;
+    assert_eq!(report["music_root"], here(&old.root), "{report}");
+}
+
+/// The card with the music is out: a restore must not go and live in another folder.
+#[tokio::test]
+async fn with_the_music_of_the_phone_out_of_reach_nothing_is_restored() {
+    let old = computer("else-out-old").await;
+    let zip = leave(&old);
+    std::fs::create_dir_all(&old.root).unwrap();
+    let (phone, _) = Hub::lite("else-out");
+    phone.file("Download/a.mp3", &mp3("Low", "Trust", "Canada"));
+    phone.state.run_scan_mode(ScanMode::Full).await.unwrap();
+    std::fs::rename(&phone.root, phone.base.join("card")).unwrap();
+    let err = restore_backup_zip(&phone.state, zip).await.unwrap_err();
+    assert!(err.to_string().contains(&here(&phone.root)), "{err}");
+    assert_eq!(phone.state.db.count_tracks().unwrap(), 1);
+}
+
+const HITS: &str = "Compilations/Hits 99";
+
+/// On a computer a compilation is in a folder that is nobody's name; the phone files
+/// its songs under who sings them. There and back.
+#[tokio::test]
+async fn the_songs_of_a_compilation_are_found() {
+    let old = Hub::new("else-hits-old");
+    for n in 1..=4 {
+        let song = mp3(&format!("Singer {n}"), "Hits 99", &format!("Hit {n}"));
+        old.file(&format!("{HITS}/0{n} - Hit {n}.mp3"), &song);
+        old.file(
+            &format!("Compilations/Hits 98/0{n} - Other {n}.mp3"),
+            &mp3(&format!("Singer {n}"), "Hits 98", &format!("Other {n}")),
+        );
+    }
+    old.state.run_scan_mode(ScanMode::Full).await.unwrap();
+    let like = |hub: &Hub, dir: &str| {
+        for n in 1..=4 {
+            let rel = format!("{dir}/0{n} - Hit {n}.mp3");
+            let id = hub.state.db.track_id_by_rel(&rel).unwrap().unwrap();
+            hub.state.db.add_favorite("default", id).unwrap();
+        }
+    };
+    let all = |dir: &str| [1, 2, 3, 4].map(|n| format!("{dir}/0{n} - Hit {n}.mp3"));
+    like(&old, HITS);
+    let zip = leave(&old);
+    for dir in ["Music/Hits 99", "Download"] {
+        let (phone, _) = Hub::lite("else-hits");
+        for n in 1..=4 {
+            let file = format!("0{n} - Hit {n}.mp3");
+            let from = old.base.join("gone").join(HITS).join(&file);
+            phone.file(&format!("{dir}/{file}"), &std::fs::read(from).unwrap());
+        }
+        let report = restore(&phone, zip.clone()).await;
+        assert_eq!(report["relocated_tracks"], 4, "{dir}: {report}");
+        assert_eq!(favorites(&phone, "default"), all(dir));
+
+        let back = leave(&phone);
+        let home = Hub::new("else-hits-home");
+        std::fs::remove_dir_all(&home.root).unwrap();
+        let copy = |from: &str| {
+            for n in 1..=4 {
+                let rel = format!("{HITS}/0{n} - Hit {n}.mp3");
+                home.file(
+                    &rel,
+                    &std::fs::read(old.base.join(from).join(&rel)).unwrap(),
+                );
+            }
+        };
+        copy("gone");
+        let report = restore(&home, back).await;
+        assert_eq!(report["relocated_tracks"], 4, "{dir}: {report}");
+        assert_eq!(favorites(&home, "default"), all(HITS));
+    }
+}
+
+/// What a phone has no switch for would stay off for good.
+#[tokio::test]
+async fn a_phone_keeps_its_own_way_of_reading_the_library() {
+    let old = computer("else-switch-old").await;
+    let path = old.data.join("settings.json");
+    let mut settings: Value =
+        serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    settings["watch_library"] = json!(false);
+    settings["embedded_metadata"] = json!({ "enabled": false });
+    settings["podcasts"] = json!({ "enabled": true });
+    std::fs::write(&path, settings.to_string()).unwrap();
+    let zip = leave(&old);
+
+    // As at the next start.
+    let started = |hub: &Hub, edition: Edition| {
+        let opts = HubOptions {
+            bind: "127.0.0.1:0".parse().unwrap(),
+            data_dir: hub.data.clone(),
+            edition,
+            ..Default::default()
+        };
+        let state = prepare_hub_state(&opts, None, None).unwrap();
+        let cfg = state.config.lock().unwrap();
+        (
+            cfg.watch_library,
+            cfg.embedded.enabled,
+            cfg.podcasts.enabled,
+        )
+    };
+    let (phone, _) = Hub::lite("else-switch");
+    restore(&phone, zip).await;
+    // Podcasts have their switch.
+    assert_eq!(started(&phone, Edition::Lite), (true, true, true));
+
+    // The computer they come from gets them back.
+    let hub = Hub::new("else-switch-full");
+    restore(&hub, leave(&phone)).await;
+    assert_eq!(started(&hub, Edition::Full), (false, false, true));
 }

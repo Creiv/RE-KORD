@@ -388,7 +388,7 @@
   "msg.backupDownloaded": "Backup downloaded. Keep it somewhere private.",
   "msg.themeImported": "Theme imported.",
   "msg.backupRestored": "Backup v{{version}} restored: {{tracks}}, {{favorites}}, {{playlists}}.",
-  "msg.backupRestoredFolder": "The backup's music folder is not on this machine: this hub keeps its own, {{folder}}.",
+  "msg.backupRestoredFolder": "The backup comes from another music folder: this hub keeps its own, {{folder}}.",
   "msg.backupRestoredKey": "The backup comes from a protected hub: its access key is needed from now on.",
   "msg.backupRestoredSkipped": "Covers and file details were not put next to the music: the folder cannot be written.",
   "msg.cookiesUploaded": "YouTube cookies uploaded.",

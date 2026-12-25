@@ -10,6 +10,16 @@ use anyhow::Result;
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 
+/// How many of these songs the library has, wherever it keeps them.
+pub fn count_here(db: &Db, names: &[SongName]) -> Result<usize> {
+    let paths = || names.iter().map(|name| name.rel_path.as_str());
+    let here: HashSet<String> = db.all_track_rel_paths()?.into_iter().collect();
+    let moved = Relocated::find(db, names, paths())?.tracks;
+    Ok(paths()
+        .filter(|path| here.contains(*path) || moved.contains_key(*path))
+        .count())
+}
+
 /// Songs of a library kept in other folders (a backup restored on another
 /// device), found again in this one: by title, artist and length when the backup
 /// says them, else by the same file name in the folder of the same album. One song
@@ -143,8 +153,28 @@ struct SongPlace {
     first: String,
     title: String,
     artist: String,
+    /// The artist the file names, when the library has another.
+    singer: String,
     album: String,
     duration_ms: i64,
+}
+
+/// What compilations are filed under, as [`words`]: nobody's name.
+const NOBODY: [&str; 5] = [
+    " compilation ",
+    " compilations ",
+    " various artists ",
+    " artisti vari ",
+    " verschiedene interpreten ",
+];
+
+/// The name of an artist, or of an album's folder; nothing when it says nothing.
+fn name_words(name: &str) -> String {
+    let folded = words(name);
+    if NOBODY.contains(&folded.as_str()) || crate::scan::is_common_folder(name) {
+        return String::new();
+    }
+    folded
 }
 
 /// Folded words between single spaces: names compare whole, whatever is in between.
@@ -167,7 +197,8 @@ impl SongPlace {
     fn of(name: SongName) -> Self {
         Self {
             title: words(&name.title),
-            artist: words(&name.artist),
+            artist: name_words(&name.artist),
+            singer: name_words(&name.tag_artist),
             album: words(&name.album),
             duration_ms: name.duration_ms,
             ..Self::of_path(&name.rel_path)
@@ -175,23 +206,29 @@ impl SongPlace {
     }
 
     fn of_path(rel: &str) -> Self {
-        let named = |folder: &str| {
-            let means_nothing = crate::scan::is_common_folder(folder);
-            words(if means_nothing { "" } else { folder })
-        };
         let dir = crate::places::song_dir(rel);
         Self {
             rel: rel.to_string(),
             path: words(rel),
             file: words(rel.rsplit('/').next().unwrap_or(rel)),
-            folder: named(dir.rsplit('/').next().unwrap_or(dir)),
-            first: named(rel.split_once('/').map_or("", |(first, _)| first)),
+            folder: name_words(dir.rsplit('/').next().unwrap_or(dir)),
+            first: name_words(rel.split_once('/').map_or("", |(first, _)| first)),
             ..Default::default()
         }
     }
 
+    /// By the library or by the tags: a compilation is in a folder with nobody's name
+    /// on one device, and under who sings it on the other.
+    fn shares_artist(&self, song: &SongPlace) -> bool {
+        fn names(place: &SongPlace) -> [&str; 2] {
+            [&place.artist, &place.singer]
+        }
+        let met = |name| names(song).into_iter().any(|other| meet(name, other));
+        names(self).into_iter().any(met)
+    }
+
     fn is_same_song(&self, song: &SongPlace) -> bool {
-        !self.title.is_empty() && self.title == song.title && meet(&self.artist, &song.artist)
+        !self.title.is_empty() && self.title == song.title && self.shares_artist(song)
     }
 
     /// As far as is known.
@@ -208,8 +245,10 @@ impl SongPlace {
         }
         let same = self.is_same_song(song);
         let folder = meet(&self.folder, &song.folder);
-        let artist = meet(&self.artist, &song.artist)
-            || (!song.artist.is_empty() && self.path.contains(&song.artist))
+        let named = |name: &str| !name.is_empty() && self.path.contains(name);
+        let artist = self.shares_artist(song)
+            || named(&song.artist)
+            || named(&song.singer)
             || (!self.first.is_empty() && song.path.contains(&self.first));
         let in_place = self.file == song.file
             // Two albums that both say their name are two albums.
@@ -241,8 +280,8 @@ mod tests {
             rel_path: rel.into(),
             title: title.into(),
             artist: artist.into(),
-            album: String::new(),
             duration_ms: ms,
+            ..Default::default()
         })
     }
 
@@ -298,6 +337,32 @@ mod tests {
         let copy = |ms| old.score(&place("Queen/audio_0231.mp3", "Queen", "Death", ms));
         assert!(copy(223_000).is_some());
         assert!(copy(120_000).is_none(), "another song");
+    }
+
+    #[test]
+    fn a_compilation_is_nobody_and_its_songs_have_singers() {
+        let of = |rel: &str, artist: &str, singer: &str| {
+            SongPlace::of(SongName {
+                rel_path: rel.into(),
+                title: "Intro".into(),
+                artist: artist.into(),
+                tag_artist: singer.into(),
+                ..Default::default()
+            })
+        };
+        let old = of("Compilations/Hits/01 Intro.mp3", "Compilations", "Low");
+        let phone = |rel: &str, artist: &str| old.score(&of(rel, artist, "")).is_some();
+        assert!(phone("Download/a.mp3", "Low"));
+        assert!(!phone("Download/a.mp3", "Abba"));
+        let there = of("Compilations/Rock/07 Intro.mp3", "Compilations", "Abba");
+        assert!(old.score(&there).is_none(), "of another compilation");
+        // Backups without names: the folder of the album is enough.
+        let path = SongPlace::of_path("Compilations/Hits/01 Intro.mp3");
+        let song = |rel: &str, artist: &str| of(rel, artist, "");
+        assert!(path
+            .score(&song("Music/Hits/01 Intro.mp3", "Low"))
+            .is_some());
+        assert!(path.score(&song("Download/01 Intro.mp3", "Low")).is_none());
     }
 
     #[test]

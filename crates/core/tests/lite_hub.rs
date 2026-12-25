@@ -9,6 +9,7 @@ use rekord_core::access_key::KeySource;
 use rekord_core::backup::{build_backup_zip, restore_backup_zip};
 use rekord_core::desktop_hub::StartError;
 use rekord_core::lite_hub::{Address, Folders, LiteHub, Owner};
+use rekord_core::scan::ScanMode;
 use serde_json::{json, Value};
 use std::path::Path;
 use std::sync::Arc;
@@ -167,6 +168,32 @@ async fn the_page_of_the_app_is_let_in_and_nothing_else_is_served() {
     assert_eq!(res.header("access-control-allow-origin"), None);
 }
 
+/// The key is in the address of covers and songs: what a browser keeps, it writes
+/// with its address.
+#[tokio::test]
+async fn nothing_it_answers_is_kept_on_disk() {
+    let (lite, key) = Hub::lite("lite-cache");
+    let full = Hub::new("full-cache");
+    for hub in [&lite, &full] {
+        hub.file("Low/Trust/01.mp3", &[0xFF, 0xFB, 0x90, 0x00]);
+        hub.file("Low/Trust/cover.jpg", b"\xFF\xD8\xFFcover");
+        hub.state.run_scan_mode(ScanMode::Full).await.unwrap();
+    }
+    let album = lite.state.db.list_albums().unwrap()[0].id;
+    let cover = format!("/api/v1/covers/album/{album}?v=1");
+    for uri in [cover.as_str(), "/media/Low/Trust/01.mp3?x=1"] {
+        let cached = |res: support::Resp| {
+            assert_eq!(res.status, StatusCode::OK, "{uri}");
+            res.header("cache-control").unwrap()
+        };
+        let with_key = format!("{uri}&accessKey={key}");
+        let on_the_phone = lite.send(req(Method::GET, &with_key).build()).await;
+        assert_eq!(cached(on_the_phone), "no-store", "{uri}");
+        let elsewhere = full.send(req(Method::GET, uri).build()).await;
+        assert!(cached(elsewhere).contains("max-age=31536000"), "{uri}");
+    }
+}
+
 #[tokio::test]
 async fn a_full_hub_says_nothing_about_its_edition() {
     let hub = Hub::new("edition-full");
@@ -220,6 +247,62 @@ async fn whoever_holds_the_phone_looks_after_it() {
         let status = hub.send(set.build()).await.status;
         assert_eq!(status == StatusCode::OK, allowed, "{status}");
     }
+}
+
+/// A phone has no yt-dlp. A page without a feed is refused for what it is, and the
+/// channels of a computer's backup wait out of sight for the day it goes back there.
+#[tokio::test]
+async fn what_only_yt_dlp_can_read_is_not_offered() {
+    use rekord_core::podcasts::net::{NetPolicy, Validators};
+    use rekord_core::podcasts::store::{self, NewSource};
+    use rekord_core::podcasts::SourceKind;
+    let site = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let page = format!("http://{}/show", site.local_addr().unwrap());
+    let html = || async { axum::response::Html("<html><title>A show</title></html>") };
+    let app = axum::Router::new().route("/show", axum::routing::get(html));
+    tokio::spawn(async move { axum::serve(site, app).await.unwrap() });
+    let (hub, key) = Hub::lite("lite-podcasts");
+    hub.state.podcasts.set_policy_for_tests(NetPolicy {
+        extra_allowed: vec!["127.0.0.1".parse().unwrap()],
+        ..Default::default()
+    });
+    let ask = |method: Method, path: &str| req(method, path).header(HEADER, &key);
+    let on = ask(Method::PUT, "/api/v1/podcasts/admin/settings").json(json!({ "enabled": true }));
+    assert_eq!(hub.send(on.build()).await.status, StatusCode::OK);
+
+    let add = ask(Method::POST, "/api/v1/podcasts/admin/sources").json(json!({ "url": page }));
+    let refused = hub.send(add.build()).await;
+    assert_eq!(refused.status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(refused.json()["error"], "podcast_unsupported_url");
+
+    for (name, kind) in [("Channel", SourceKind::Ytdlp), ("Radio", SourceKind::Live)] {
+        let source = NewSource {
+            url: &format!("{page}?{name}"),
+            name,
+            name_custom: true,
+            kind,
+            feed_url: &page,
+            episode_count: 3,
+            artwork_url: None,
+            episodes: &[],
+            validators: &Validators::default(),
+            fetched_at: None,
+        };
+        store::insert(&hub.state.db, &source).unwrap();
+    }
+    let names = |list: Value| -> Vec<String> {
+        let sources = list["data"]["sources"].as_array().unwrap().iter();
+        sources
+            .map(|s| s["name"].as_str().unwrap().into())
+            .collect()
+    };
+    let heard = hub.send(ask(Method::GET, "/api/v1/podcasts").build()).await;
+    assert_eq!(names(heard.json()), ["Radio"]);
+    let set_up = ask(Method::GET, "/api/v1/podcasts/admin").build();
+    let set_up = hub.send(set_up).await.json();
+    assert_eq!(set_up["data"]["ytdlpEnabled"], false);
+    assert_eq!(names(set_up), ["Channel", "Radio"]);
+    assert_eq!(store::export(&hub.state.db).unwrap().len(), 2);
 }
 
 /// The backup of a protected hub, restored on the phone: the page must go on, and

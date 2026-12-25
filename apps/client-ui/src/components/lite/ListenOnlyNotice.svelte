@@ -17,7 +17,9 @@
   }
 </script>
 
-{#if phoneStorage.listenOnly}
+{#if phoneStorage.lock === "card"}
+  <Notice title={t("lite.listenOnly.cardTitle")} body={t("lite.listenOnly.cardBody")} />
+{:else if phoneStorage.lock}
   <Notice title={t("lite.listenOnly.title")} body={t("lite.listenOnly.body")}>
     {#if refused}
       <p role="alert">{t("lite.listenOnly.still")}</p>

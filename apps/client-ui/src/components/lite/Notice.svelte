@@ -12,7 +12,7 @@
     title: string;
     body: string;
     children?: Snippet;
-    actions: Snippet;
+    actions?: Snippet;
   } = $props();
 </script>
 
@@ -23,7 +23,7 @@
     <p>{body}</p>
     {@render children?.()}
   </div>
-  <div class="notice__actions">{@render actions()}</div>
+  {#if actions}<div class="notice__actions">{@render actions()}</div>{/if}
 </section>
 
 <style>

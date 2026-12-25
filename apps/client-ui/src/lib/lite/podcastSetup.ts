@@ -1,7 +1,14 @@
 /** The podcast sources, chosen in the app itself: in LITE there is no panel for it. */
 import { request } from "../api/http";
 
-export type PodcastSource = { id: number; name: string; live?: boolean; error?: string | null };
+export type PodcastSource = {
+  id: number;
+  name: string;
+  /** `ytdlp`: from the backup of a computer, which hears it in a way a phone cannot. */
+  kind?: string;
+  live?: boolean;
+  error?: string | null;
+};
 export type PodcastSetup = { enabled: boolean; sources: PodcastSource[] };
 
 const BASE = "/api/v1/podcasts/admin";

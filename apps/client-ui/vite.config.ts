@@ -21,12 +21,13 @@ function hubProxy(target: string): ProxyOptions {
 }
 
 /**
- * Sources of optional modules, whose chunks are never precached. Source
- * folders only: `src/locales/podcasts/*.json` is loaded for every English
+ * Sources of optional modules, whose chunks are never precached: podcasts, and
+ * the screens and words only RE-KORD LITE has, where there is no service worker.
+ * Source folders only: `src/locales/podcasts/*.json` is loaded for every English
  * and German user (module on or off) and must stay precached.
  */
 const OPTIONAL_MODULE_RE =
-  /[\\/]src[\\/](?:components|lib)[\\/]podcasts[\\/]|PodcastsView\.svelte|podcastModel\.ts/;
+  /[\\/]src[\\/](?:components|lib)[\\/]podcasts[\\/]|PodcastsView\.svelte|podcastModel\.ts|[\\/]src[\\/](?:components|lib|locales)[\\/]lite[\\/]/;
 
 /** Above this size a file does not go into the service worker's initial cache. */
 const SW_PRECACHE_MAX_BYTES = 2 * 1024 * 1024;
@@ -46,12 +47,25 @@ function rekordServiceWorker(): Plugin {
       // cache: a hub with the module off never downloads its code.
       // Exact file names (a name prefix like "assets/en" also matched every
       // other English locale chunk), plus the CSS those chunks import.
-      const moduleFiles = new Set<string>();
-      for (const item of Object.values(bundle)) {
-        if (item.type !== "chunk") continue;
-        const ids = Object.keys(item.modules);
-        if (!ids.length || !ids.every((id) => OPTIONAL_MODULE_RE.test(id))) continue;
-        moduleFiles.add(item.fileName);
+      const chunks = Object.values(bundle).filter((item) => item.type === "chunk");
+      const optional = new Set(
+        chunks
+          .filter((item) => {
+            const ids = Object.keys(item.modules);
+            return ids.length > 0 && ids.every((id) => OPTIONAL_MODULE_RE.test(id));
+          })
+          .map((item) => item.fileName),
+      );
+      // One that a page of everybody's imports is not optional after all.
+      const needed = chunks.filter((item) => !optional.has(item.fileName));
+      for (const item of needed) {
+        for (const name of item.imports) {
+          if (optional.delete(name)) needed.push(...chunks.filter((c) => c.fileName === name));
+        }
+      }
+      const moduleFiles = new Set(optional);
+      for (const item of chunks) {
+        if (!optional.has(item.fileName)) continue;
         for (const css of item.viteMetadata?.importedCss ?? []) moduleFiles.add(css);
       }
       const isModuleFile = (fileName: string) => moduleFiles.has(fileName);

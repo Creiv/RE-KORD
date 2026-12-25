@@ -9,6 +9,7 @@ use crate::path_util::{
 use anyhow::{bail, Result};
 use serde::Serialize;
 use std::fs;
+use std::io;
 use std::path::{Path, PathBuf};
 
 /// Symlink loops are already excluded (directory symlinks are not followed);
@@ -229,6 +230,15 @@ pub fn delete_tracks(
     rels: &[String],
     file_of: impl Fn(&str) -> Option<PathBuf>,
 ) -> DeletedAudio {
+    delete_tracks_with(music_root, rels, file_of, |file| fs::remove_file(file))
+}
+
+fn delete_tracks_with(
+    music_root: &Path,
+    rels: &[String],
+    file_of: impl Fn(&str) -> Option<PathBuf>,
+    remove: impl Fn(&Path) -> io::Result<()>,
+) -> DeletedAudio {
     let mut out = DeletedAudio::default();
     for raw in rels {
         let Ok(rel) = safe_rel_path(raw) else {
@@ -256,15 +266,29 @@ pub fn delete_tracks(
             out.skipped.push(rel);
             continue;
         }
-        match fs::remove_file(&abs) {
+        match remove(&abs) {
             Ok(()) => out.deleted.push(rel),
             Err(e) => {
+                let e = said_plainly(e, || abs.symlink_metadata().is_ok());
                 out.read_only |= crate::metadata::error::is_read_only(&e);
                 out.skipped.push(rel);
             }
         }
     }
     out
+}
+
+/// Android answers "no such file" to an app that may only listen and deletes the file
+/// of another: one that is still there was refused.
+fn said_plainly(e: io::Error, still_there: impl FnOnce() -> bool) -> io::Error {
+    let not_so = matches!(
+        e.kind(),
+        io::ErrorKind::NotFound | io::ErrorKind::DirectoryNotEmpty
+    );
+    if not_so && still_there() {
+        return io::ErrorKind::PermissionDenied.into();
+    }
+    e
 }
 
 #[derive(Debug, Serialize)]
@@ -292,7 +316,13 @@ pub fn delete_album_folder(music_root: &Path, album_rel: &str) -> Result<Deleted
     if deleted.is_empty() {
         bail!("no audio files in album folder");
     }
-    fs::remove_dir_all(&abs)?;
+    fs::remove_dir_all(&abs).map_err(|e| {
+        said_plainly(e, || {
+            let mut left = Vec::new();
+            collect_audio(&abs, &rel, &mut left, 0);
+            left.len() == deleted.len()
+        })
+    })?;
     deleted.sort();
     Ok(DeletedAlbumFolder {
         folder: rel,
@@ -383,6 +413,35 @@ fn collect_audio(dir: &Path, prefix: &str, out: &mut Vec<String>, depth: usize) 
         } else if kind.is_file() && is_audio_name(&name) {
             out.push(rel);
         }
+    }
+}
+
+#[cfg(test)]
+mod delete_tests {
+    use super::*;
+
+    #[test]
+    fn a_file_said_to_be_gone_that_is_still_there_was_refused() {
+        let root = std::env::temp_dir().join(format!("rekord-refused-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(root.join("A/B")).unwrap();
+        fs::write(root.join("A/B/1.mp3"), b"x").unwrap();
+        let rels = ["A/B/1.mp3".to_string()];
+        let gone = || Err(io::ErrorKind::NotFound.into());
+        let phone = delete_tracks_with(&root, &rels, |_| None, |_| gone());
+        assert!(phone.read_only && phone.deleted.is_empty());
+        // Another program was quicker.
+        let raced = delete_tracks_with(
+            &root,
+            &rels,
+            |_| None,
+            |file| {
+                fs::remove_file(file)?;
+                gone()
+            },
+        );
+        assert!(!raced.read_only);
+        assert_eq!(raced.skipped, rels);
+        let _ = fs::remove_dir_all(&root);
     }
 }
 

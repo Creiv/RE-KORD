@@ -60,7 +60,9 @@
         <h1 class="first__title">{t("lite.start.failedTitle")}</h1>
         <p class="first__lead" role="alert">{hubStartErrorText(liteStart.error, t)}</p>
         <div class="first__actions">
-          <Button class="first__cta" onclick={() => void retry()}>{t("lite.start.retry")}</Button>
+          <Button class="first__cta" disabled={liteStart.busy} onclick={() => void retry()}>
+            {t(liteStart.busy ? "ui.splash.status" : "lite.start.retry")}
+          </Button>
         </div>
       {:else if liteStart.step === "folder"}
         <h1 class="first__title">{t("lite.start.title")}</h1>

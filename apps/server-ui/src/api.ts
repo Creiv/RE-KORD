@@ -632,7 +632,7 @@ export type RestoreReport = {
   access_key?: "kept" | "restored";
   /** Hub ≥ 6.0: the music folder in use after the restore. */
   music_root?: string;
-  /** The backup's folder is not on this machine, the hub's own stayed. */
+  /** The backup comes from another music folder, the hub's own stayed. */
   music_root_kept?: boolean;
   /** Covers and details not put next to the music: the folder cannot be written. */
   skipped_files?: number;

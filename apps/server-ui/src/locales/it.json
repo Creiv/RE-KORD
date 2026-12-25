@@ -388,7 +388,7 @@
   "msg.backupDownloaded": "Backup scaricato. Conservalo in un posto privato.",
   "msg.themeImported": "Tema importato.",
   "msg.backupRestored": "Backup v{{version}} ripristinato: {{tracks}}, {{favorites}}, {{playlists}}.",
-  "msg.backupRestoredFolder": "La cartella musicale del backup non è su questa macchina: resta quella di questo hub, {{folder}}.",
+  "msg.backupRestoredFolder": "Il backup viene da un'altra cartella musicale: resta quella di questo hub, {{folder}}.",
   "msg.backupRestoredKey": "Il backup viene da un hub protetto: da ora serve la sua chiave di accesso.",
   "msg.backupRestoredSkipped": "Copertine e dettagli dei file non sono stati messi accanto alla musica: la cartella non si può scrivere.",
   "msg.cookiesUploaded": "Cookie YouTube caricati.",

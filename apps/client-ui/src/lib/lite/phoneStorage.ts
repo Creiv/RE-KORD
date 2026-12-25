@@ -8,7 +8,13 @@
 export type StorageAccess = "all" | "listen" | "none";
 
 /** The phone's own memory comes first, then cards and sticks. */
-export type StorageRoot = { path: string; label: string; removable: boolean };
+export type StorageRoot = {
+  path: string;
+  label: string;
+  removable: boolean;
+  /** Nothing can be written there, whatever access was given: a card up to Android 10. */
+  readOnly?: true;
+};
 
 export type PhoneStorage = { access: StorageAccess; sdk: number; roots: StorageRoot[] };
 
@@ -43,7 +49,14 @@ export function parseStorage(raw: unknown): { storage: PhoneStorage; picked: Pic
   if (!isRecord(value)) return { storage: NO_STORAGE, picked: null };
   const roots = (Array.isArray(value.roots) ? value.roots : []).filter(isRecord).flatMap((r) =>
     typeof r.path === "string" && r.path
-      ? [{ path: trimSlash(r.path), label: String(r.label ?? ""), removable: r.removable === true }]
+      ? [
+          {
+            path: trimSlash(r.path),
+            label: String(r.label ?? ""),
+            removable: r.removable === true,
+            ...(r.readOnly === true && { readOnly: true as const }),
+          },
+        ]
       : [],
   );
   const access = value.access === "all" || value.access === "listen" ? value.access : "none";
@@ -64,6 +77,15 @@ function isUnder(path: string, root: string): boolean {
 /** The storage a folder is on, among those that are in now. */
 export function rootOf(path: string, roots: readonly StorageRoot[]): StorageRoot | null {
   return roots.find((r) => isUnder(trimSlash(path), r.path)) ?? null;
+}
+
+/**
+ * What keeps titles, lyrics and covers from being written next to the music, and files
+ * from being deleted: the card itself, or the access that was given.
+ */
+export function writeLock(storage: PhoneStorage, folder: string | null): "card" | "access" | null {
+  if (folder && rootOf(folder, storage.roots)?.readOnly) return "card";
+  return storage.access === "listen" ? "access" : null;
 }
 
 /** Does granting everything go through a page of the system settings? */
