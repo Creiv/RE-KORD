@@ -15,7 +15,7 @@ use crate::metadata::sidecar::{self, FIELDS};
 use anyhow::Result;
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use tracing::warn;
 
 type Row = Map<String, Value>;
@@ -409,6 +409,26 @@ fn follow_albums(
         out.note(root, &dir, put_album(&dir, row));
     }
     Ok(())
+}
+
+/// What the sidecars of a folder in [`Followed::behind`] should say: songs, album.
+pub(super) fn of_folder(db: &Db, root: &Path, at: &str) -> Result<[Row; 2]> {
+    let dir = root.join(at);
+    let there = |path: PathBuf| sidecar::read_object(&path).as_object().cloned();
+    let songs = there(sidecar::track_read_path(&dir)).unwrap_or_default();
+    let album = there(sidecar::album_read_path(&dir)).unwrap_or_default();
+    let known = db.curated_tracks_in(at)?;
+    let folder = Folder {
+        mixed: true,
+        ..Default::default()
+    };
+    let mut now = folder.rows(at, &songs, &known, &HashMap::new());
+    now.retain(|name, _| known.contains_key(name));
+    let album = match db.curated_album(at)? {
+        Some(known) => album_row([(at, &album)].into_iter(), at, &known),
+        None => None,
+    };
+    Ok([now, album.unwrap_or_default()])
 }
 
 fn album_row<'a>(

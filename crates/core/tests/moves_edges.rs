@@ -674,6 +674,31 @@ async fn a_sidecar_that_cannot_be_written_gives_nothing_to_other_tracks() {
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
+/// A backup of such a folder says what the hub knows, not what it could not write.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_backup_of_a_folder_that_cannot_be_written_has_the_names_of_now() {
+    use std::os::unix::fs::PermissionsExt;
+    let hub = Hub::new("edge-backup");
+    put(&hub.root, "ArtA/One/01.wav", 1500);
+    put(&hub.root, "ArtA/One/02.wav", 4000);
+    scan(&hub).await;
+    title(&hub, "ArtA/One/01.wav", "First");
+    swap(&hub.root, "ArtA/One/01.wav", "ArtA/One/02.wav");
+    let one = hub.root.join("ArtA/One");
+    let allow = |mode| fs::set_permissions(&one, fs::Permissions::from_mode(mode)).unwrap();
+    allow(0o555);
+    scan(&hub).await;
+    let (zip, _) = build_backup_zip(&hub.state).unwrap();
+    allow(0o755);
+    assert_eq!(sidecar(&hub.root, "ArtA/One"), json!({ "01.wav": "First" }));
+    let other = Hub::new("edge-restored");
+    restore_backup_zip(&other.state, zip).await.unwrap();
+    assert_eq!(sidecar(&hub.root, "ArtA/One"), json!({ "02.wav": "First" }));
+    let now = ["ArtA/One/01.wav = 01", "ArtA/One/02.wav = First"];
+    assert_eq!(titles(&other), now);
+}
+
 /// The same when another album has taken the name, and gets a new file as well.
 #[tokio::test]
 async fn an_album_tagged_again_whose_name_another_took_and_a_new_file() {

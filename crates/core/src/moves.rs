@@ -621,6 +621,21 @@ pub fn follow_in_sidecars(db: &Db, music_root: &Path) -> bool {
     done
 }
 
+/// Folders whose sidecars could not be written and have the names of before, with
+/// what they should say: songs and album.
+pub(crate) fn sidecars_to_correct(
+    db: &Db,
+    music_root: &Path,
+) -> Result<BTreeMap<String, [serde_json::Map<String, Value>; 2]>> {
+    let behind = db.sidecars_behind()?.into_iter();
+    behind
+        .map(|at| {
+            let rows = sidecars::of_folder(db, music_root, &at)?;
+            Ok((at, rows))
+        })
+        .collect()
+}
+
 /// What the account has still to follow, for lists of paths that are not among
 /// its files (a restore puts them in the catalog): old path → the one of now.
 /// `None`: another track is there, and that one is gone.

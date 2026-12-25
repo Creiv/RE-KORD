@@ -1,6 +1,7 @@
 //! Backup ZIP export (`kordBackup: 3`) and theme package export / import.
 
 use super::*;
+use crate::metadata::sidecar;
 use crate::sync::LockRecover;
 
 pub(super) fn collect_library_sidecars(music_root: &Path) -> Vec<(PathBuf, String)> {
@@ -234,8 +235,24 @@ fn write_backup<W: Write + Seek>(state: &AppState, out: W) -> Result<W> {
     }
 
     if let Some(root) = &music_root {
+        // Where they cannot be written they may be about other files.
+        let corrected = crate::moves::sidecars_to_correct(&state.db, root)?;
         for (abs, zip_name) in collect_library_sidecars(root) {
-            add_optional_file(&mut zip, &abs, &zip_name)?;
+            let rel = zip_name
+                .strip_prefix("libraries/shared/")
+                .unwrap_or(&zip_name);
+            let (folder, name) = rel.rsplit_once('/').unwrap_or(("", rel));
+            if !(corrected.contains_key(folder) && sidecar::is_about_files(name)) {
+                add_optional_file(&mut zip, &abs, &zip_name)?;
+            }
+        }
+        for (folder, [songs, album]) in corrected {
+            for (name, rows) in [(sidecar::FILE_TRACK, songs), (sidecar::FILE_ALBUM, album)] {
+                if !rows.is_empty() {
+                    let name = format!("libraries/shared/{folder}/{name}");
+                    add_bytes(&mut zip, &name, &serde_json::to_vec(&rows)?)?;
+                }
+            }
         }
         for (abs, zip_name) in collect_kord_dir(root) {
             add_optional_file(&mut zip, &abs, &zip_name)?;
