@@ -369,15 +369,29 @@ windows_server() {
 # SHA-256 of the certificate of every APK published since 5.1. Android refuses an update
 # signed with another key, and nobody notices before the first phone: stop here instead.
 # Another signer on purpose (a fork, a new key): REKORD_ANDROID_SIGNER=<sha256>, or "any".
-ANDROID_SIGNER="${REKORD_ANDROID_SIGNER:-db32ecede8d43e1055b1176b6917498819b727bee3a26b547c00819b12cce80e}"
+CLIENT_SIGNER=db32ecede8d43e1055b1176b6917498819b727bee3a26b547c00819b12cce80e
+# RE-KORD LITE has a key of its own (scripts/android-lite-key.sh). Empty until the first
+# release: then any key is accepted but the SDK debug one, and its fingerprint goes here.
+LITE_SIGNER=
+# check_android_signer <client|lite> <apk>
 check_android_signer() {
-  [[ "$ANDROID_SIGNER" == any ]] && return 0
+  local wanted="$CLIENT_SIGNER"
+  [[ "$1" == lite ]] && wanted="$LITE_SIGNER"
+  wanted="${REKORD_ANDROID_SIGNER:-$wanted}"
+  [[ "$wanted" == any ]] && return 0
   local sdk tool found
   sdk="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-$HOME/Android/Sdk}}"
   tool="$(ls -1 "$sdk"/build-tools/*/apksigner 2>/dev/null | sort -V | tail -1)"
   [[ -n "$tool" ]] || die "apksigner not found in $sdk/build-tools: cannot check the APK's signature"
-  found="$("$tool" verify --print-certs "$1" | sed -n 's/.*certificate SHA-256 digest: //p' | head -1)"
-  [[ "$found" == "$ANDROID_SIGNER" ]] || die "the APK is signed with another key ($found): phones would refuse it as an update of the published app. See docs/ANDROID.md, Signing."
+  found="$("$tool" verify --print-certs "$2" | sed -n 's/.*certificate SHA-256 digest: //p' | head -1)"
+  [[ -n "$found" ]] || die "the APK is not signed"
+  if [[ -z "$wanted" ]]; then
+    [[ "$found" != "$CLIENT_SIGNER" ]] \
+      || die "RE-KORD LITE is signed with the SDK debug key. For a release create its own, once: ./scripts/android-lite-key.sh. For a trial: REKORD_ANDROID_SIGNER=any."
+    echo "  signature: $found (first release: write it as LITE_SIGNER in scripts/pack.sh)"
+    return 0
+  fi
+  [[ "$found" == "$wanted" ]] || die "the APK is signed with another key ($found): phones would refuse it as an update of the published app. See docs/ANDROID.md, Signing."
   echo "  signature: same key as the published APKs"
 }
 
@@ -388,7 +402,7 @@ android_apk() {
   local apk
   apk="$(find apps/client-shell/src-tauri/gen/android/app/build/outputs/apk -type f -name '*.apk' -newer "$MARKER" | head -n1)"
   [[ -n "$apk" ]] || die "no APK produced"
-  check_android_signer "$apk"
+  check_android_signer "$1" "$apk"
   cp -f "$apk" "$OUT/$2"
   echo "  $OUT/$2"
 }

@@ -15,6 +15,7 @@ build
 local.properties
 key.properties
 keystore.properties
+keystore-lite.properties
 *.jks
 *.keystore
 

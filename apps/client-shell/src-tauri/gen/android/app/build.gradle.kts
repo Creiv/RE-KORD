@@ -13,19 +13,6 @@ val tauriProperties = Properties().apply {
     }
 }
 
-// The signing key is not in the repo: it is declared in gen/android/keystore.properties,
-// which the .gitignore files next to it keep out. If the file is missing, the release is
-// signed with the SDK debug key: the APK is still optimized and installs right away
-// (like the 5.0 APK), but it cannot be published on the Play Store, and updates later
-// signed with the real key require uninstalling it.
-// `scripts/android-build.sh` explains how to create one.
-val keystoreFile = rootProject.file("keystore.properties")
-val keystore = Properties().apply {
-    if (keystoreFile.exists()) {
-        keystoreFile.inputStream().use { load(it) }
-    }
-}
-
 // Two apps from this project: the Client, which looks for a hub on the network, and
 // RE-KORD LITE, which carries its own. A Gradle flavor would be the usual way, but the
 // Tauri CLI calls tasks by fixed names, so it is a variable (client, the default, or
@@ -34,6 +21,19 @@ val keystore = Properties().apply {
 val rekordApp = providers.environmentVariable("REKORD_ANDROID_APP").orNull?.ifEmpty { null } ?: "client"
 require(rekordApp in listOf("client", "lite")) { "REKORD_ANDROID_APP=$rekordApp: client or lite" }
 val lite = rekordApp == "lite"
+
+// The signing key is not in the repo: it is declared in gen/android/keystore.properties
+// for the Client and in keystore-lite.properties for LITE, which the .gitignore files next
+// to them keep out. If the file is missing, the release is signed with the SDK debug key:
+// the APK is still optimized and installs right away (like the 5.0 APK), but it cannot be
+// published on the Play Store, and updates later signed with the real key require
+// uninstalling it. `scripts/android-lite-key.sh` creates the one of LITE.
+val keystoreFile = rootProject.file(if (lite) "keystore-lite.properties" else "keystore.properties")
+val keystore = Properties().apply {
+    if (keystoreFile.exists()) {
+        keystoreFile.inputStream().use { load(it) }
+    }
+}
 
 android {
     compileSdk = 36

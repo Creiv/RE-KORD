@@ -122,7 +122,17 @@ keyPassword=…
 PROPS
 ```
 
-`*.jks`, `*.keystore` and `keystore.properties` are ignored inside `gen/android`.
+`*.jks`, `*.keystore`, `keystore.properties` and `keystore-lite.properties` are ignored
+inside `gen/android`.
+
+**RE-KORD LITE has its own key**, read from `keystore-lite.properties`:
+
+```bash
+./scripts/android-lite-key.sh    # once: asks for a password, writes ~/rekord-keys/rekord-lite.jks
+```
+
+Keep a copy of that file and its password elsewhere. `pack:android:lite` refuses to package a
+release signed with the SDK debug key; for a trial set `REKORD_ANDROID_SIGNER=any`.
 
 ### Coming from the legacy APK: uninstall first
 
