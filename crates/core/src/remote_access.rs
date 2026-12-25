@@ -365,6 +365,10 @@ const FAILURE_LINE_MAX: usize = 300;
 /// and level (`2026-01-31T10:00:00Z ERR Failed to …`, `failed to request …`).
 fn failure_line(line: &str) -> Option<String> {
     let line = line.trim();
+    // Logged as an error by quick tunnels that work, too: they need no certificate.
+    if line.contains("Cannot determine default origin certificate path") {
+        return None;
+    }
     let text = match line
         .split_once(" ERR ")
         .or_else(|| line.split_once(" FTL "))
@@ -1171,6 +1175,11 @@ mod tests {
         );
         assert_eq!(
             failure_line("2026-01-31T10:00:00Z INF Registered tunnel connection"),
+            None
+        );
+        // At every start, also when the tunnel works.
+        assert_eq!(
+            failure_line("2026-01-31T10:00:00Z ERR Cannot determine default origin certificate path. No file cert.pem in [~/.cloudflared]. You need to specify the origin certificate path"),
             None
         );
         let long = format!("x ERR {}", "è".repeat(400));
