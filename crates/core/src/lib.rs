@@ -505,6 +505,7 @@ pub async fn serve_with_shutdown(
     watcher::start(&state);
     thumbs::spawn_backfill(&state);
     embedded::backfill::spawn_if_needed(&state);
+    transcode::spawn_cache_cleanup(&state);
 
     let app = build_router(state.clone(), ui);
     let listener = tokio::net::TcpListener::bind(addr).await?;

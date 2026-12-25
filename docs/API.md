@@ -323,6 +323,7 @@ Native clients (Tauri desktop / Android) bundle the UI, so they no longer update
 - `relPath`: same library-relative path as `/api/v1/media/{relPath}`, same validation (no `..`, reserved or hidden segments, must resolve inside the music root).
 - `format`: `mp3` (default, 320 kbps, `audio/mpeg`) or `aac` (256 kbps ADTS, `audio/aac`) for live streams; `flac` for a lossless copy (see below).
 - Response: 200 chunked stream of ffmpeg stdout; no `Content-Length`, `Accept-Ranges: none`, `Cache-Control: no-store`. `HEAD` returns the headers only. ffmpeg is killed when the client disconnects.
+- `flac`: the answer comes when the whole copy is ready. The conversion goes on if the client disconnects, so asking again finds it further ahead or done; two run at a time, and one nobody waits for gives way to one somebody does.
 - Errors: 404 track not found / invalid path; 400 `unsupported_format`; 503 `ffmpeg_unavailable` (ffmpeg not installed); 503 `transcode_busy` (4 transcodes already running).
 - Check `GET /api/v1/health` → `"transcode": true` before offering it.
 
