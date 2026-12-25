@@ -328,7 +328,7 @@ fn is_protected(path: &str) -> bool {
 }
 
 fn is_health(path: &str) -> bool {
-    matches!(path, "/api/v1/health" | "/api/health")
+    path == "/api/v1/health"
 }
 
 fn query_param_name(segment: &str) -> String {

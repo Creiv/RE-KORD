@@ -83,6 +83,9 @@ one version number covers the hub, the clients and the packages.
   Bluetooth controls were rewritten in full, cover included, every five seconds of music
   only to move the position, which Android works out by itself. Now they are when something
   they show changes, and the notification once more a moment later.
+- **RE-KORD 4 apps no longer reach the hub.** The `/api/*` addresses without `v1`, announced
+  as going away in 5.3, are gone: they answer 404, and the hub's log says that an old app
+  asked for one. Apps of RE-KORD 5 never used them, backups of RE-KORD 4 are still read.
 
 ### Fixed
 

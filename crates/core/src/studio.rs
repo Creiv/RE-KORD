@@ -35,15 +35,8 @@ pub fn routes() -> Router<AppState> {
     Router::new()
         // Config
         .route("/api/v1/config", get(get_config))
-        .route("/api/config", get(get_config))
         .route(
             "/api/v1/config/youtube-cookies",
-            post(upload_youtube_cookies)
-                .delete(clear_youtube_cookies)
-                .layer(DefaultBodyLimit::max(COOKIES_BODY_LIMIT)),
-        )
-        .route(
-            "/api/config/youtube-cookies",
             post(upload_youtube_cookies)
                 .delete(clear_youtube_cookies)
                 .layer(DefaultBodyLimit::max(COOKIES_BODY_LIMIT)),
@@ -52,113 +45,63 @@ pub fn routes() -> Router<AppState> {
             "/api/v1/config/discogs-token",
             put(set_discogs_token).delete(clear_discogs_token),
         )
-        .route(
-            "/api/config/discogs-token",
-            put(set_discogs_token).delete(clear_discogs_token),
-        )
         // FS
         .route("/api/v1/fs/list", get(fs_list))
-        .route("/api/fs/list", get(fs_list))
         .route("/api/v1/fs/search-dirs", get(fs_search))
-        .route("/api/fs/search-dirs", get(fs_search))
         .route("/api/v1/fs/mkdir", post(fs_mkdir))
-        .route("/api/fs/mkdir", post(fs_mkdir))
         .route(
             "/api/v1/fs/delete-audio-relpaths",
             post(fs_delete_audio_rel_paths),
         )
-        .route(
-            "/api/fs/delete-audio-relpaths",
-            post(fs_delete_audio_rel_paths),
-        )
         .route("/api/v1/fs/delete-album-folder", post(fs_delete_album))
-        .route("/api/fs/delete-album-folder", post(fs_delete_album))
         // Download
         .route("/api/v1/download", post(start_download))
-        .route("/api/download", post(start_download))
         .route("/api/v1/download-cancel", post(cancel_download))
-        .route("/api/download-cancel", post(cancel_download))
         .route("/api/v1/download-flat-count", post(download_flat_count))
-        .route("/api/download-flat-count", post(download_flat_count))
         .route("/api/v1/download/active", get(download_active))
-        .route("/api/download/active", get(download_active))
         .route("/api/v1/download-preset", get(download_preset))
-        .route("/api/download-preset", get(download_preset))
         // YouTube
         // Tools
         .route("/api/v1/tools/ytdlp/update", post(update_ytdlp))
         .route("/api/v1/youtube-explore-search", post(youtube_explore))
-        .route("/api/youtube-explore-search", post(youtube_explore))
         .route("/api/v1/youtube-releases-list", post(youtube_releases))
-        .route("/api/youtube-releases-list", post(youtube_releases))
         .route("/api/v1/catalog-web-discover", get(catalog_web_discover))
-        .route("/api/catalog-web-discover", get(catalog_web_discover))
         .route("/api/v1/catalog-web-tracks", get(catalog_web_tracks))
-        .route("/api/catalog-web-tracks", get(catalog_web_tracks))
         .route(
             "/api/v1/catalog-web-preview/stream",
             get(catalog_web_preview_stream),
         )
-        .route(
-            "/api/catalog-web-preview/stream",
-            get(catalog_web_preview_stream),
-        )
         .route("/api/v1/catalog-web-preview", get(catalog_web_preview))
-        .route("/api/catalog-web-preview", get(catalog_web_preview))
         // Artwork
         .route("/api/v1/artwork/search", get(artwork_search))
-        .route("/api/artwork/search", get(artwork_search))
         .route("/api/v1/artwork/apply", post(artwork_apply))
-        .route("/api/artwork/apply", post(artwork_apply))
         .route(
             "/api/v1/artwork/upload",
             post(artwork_upload).layer(DefaultBodyLimit::max(ARTWORK_BODY_LIMIT)),
         )
-        .route(
-            "/api/artwork/upload",
-            post(artwork_upload).layer(DefaultBodyLimit::max(ARTWORK_BODY_LIMIT)),
-        )
         // Album / track info
         .route("/api/v1/album-info/fetch", post(album_info_fetch))
-        .route("/api/album-info/fetch", post(album_info_fetch))
         .route("/api/v1/album-info/save", post(album_info_save))
-        .route("/api/album-info/save", post(album_info_save))
         .route("/api/v1/track-info/fetch", post(track_info_fetch))
-        .route("/api/track-info/fetch", post(track_info_fetch))
         .route(
             "/api/v1/track-info/fetch-album",
             post(track_info_fetch_album),
         )
-        .route("/api/track-info/fetch-album", post(track_info_fetch_album))
         .route("/api/v1/track-info/save", post(track_info_save))
-        .route("/api/track-info/save", post(track_info_save))
         .route(
             "/api/v1/track-info/prune-orphans",
             post(track_info_prune_orphans),
         )
-        .route(
-            "/api/track-info/prune-orphans",
-            post(track_info_prune_orphans),
-        )
         .route("/api/v1/track-lyrics/fetch", post(track_lyrics_fetch))
-        .route("/api/track-lyrics/fetch", post(track_lyrics_fetch))
         .route(
             "/api/v1/studio/sanitize-track-titles",
             post(sanitize_track_titles),
         )
-        .route(
-            "/api/studio/sanitize-track-titles",
-            post(sanitize_track_titles),
-        )
         .route("/api/v1/discogs/search-releases", post(discogs_search))
-        .route("/api/discogs/search-releases", post(discogs_search))
         .route("/api/v1/discogs/apply-release", post(discogs_apply))
-        .route("/api/discogs/apply-release", post(discogs_apply))
         // Entity info mutate
         .route("/api/v1/entity-info/search", post(entity_info_search))
-        .route("/api/entity-info/search", post(entity_info_search))
         .route("/api/v1/entity-info/save", post(entity_info_save))
-        .route("/api/entity-info/save", post(entity_info_save))
         .route(
             "/api/v1/entity-info/batch-search",
             post(entity_info_batch_search),

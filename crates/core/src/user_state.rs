@@ -624,20 +624,7 @@ pub fn routes() -> Router<AppState> {
                 .patch(patch_user_state),
         )
         .route(
-            "/api/user-state",
-            get(get_user_state)
-                .put(put_user_state)
-                .patch(patch_user_state),
-        )
-        .route(
             "/api/v1/user-state/custom-theme-bg",
-            get(get_custom_theme_bg)
-                .post(post_custom_theme_bg)
-                .delete(delete_custom_theme_bg)
-                .layer(DefaultBodyLimit::max(THEME_BG_BODY_LIMIT)),
-        )
-        .route(
-            "/api/user-state/custom-theme-bg",
             get(get_custom_theme_bg)
                 .post(post_custom_theme_bg)
                 .delete(delete_custom_theme_bg)

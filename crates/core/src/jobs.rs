@@ -408,11 +408,8 @@ pub type SharedJobs = Arc<JobRegistry>;
 pub fn routes() -> Router<AppState> {
     Router::new()
         .route("/api/v1/jobs", get(list_jobs).delete(clear_jobs))
-        .route("/api/jobs", get(list_jobs).delete(clear_jobs))
         .route("/api/v1/jobs/{id}", get(get_job))
-        .route("/api/jobs/{id}", get(get_job))
         .route("/api/v1/jobs/{id}/cancel", post(cancel_job))
-        .route("/api/jobs/{id}/cancel", post(cancel_job))
 }
 
 #[derive(Debug, Deserialize, Default)]

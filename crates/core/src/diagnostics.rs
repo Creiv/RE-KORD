@@ -144,13 +144,11 @@ fn db_size(path: &std::path::Path) -> Option<u64> {
 pub fn routes() -> Router<AppState> {
     Router::new()
         .route("/api/v1/diagnostics", get(diagnostics))
-        .route("/api/diagnostics", get(diagnostics))
         .route(
             "/api/v1/diagnostics/errors",
             get(recent_errors).delete(clear_errors),
         )
         .route("/api/v1/activity-log", get(activity_log))
-        .route("/api/activity-log", get(activity_log))
 }
 
 async fn diagnostics(State(state): State<AppState>) -> Response {

@@ -66,7 +66,6 @@ pub fn routes() -> Router<AppState> {
     Router::new()
         .route("/api/v1/health", get(health))
         .route("/api/v1/events", get(crate::events::sse))
-        .route("/api/health", get(health))
         .route("/api/v1/library", get(library_index))
         .route("/api/v1/library/stats", get(library_stats))
         .route("/api/v1/library/search", get(library_search))
@@ -100,7 +99,6 @@ pub fn routes() -> Router<AppState> {
         )
         .route("/api/v1/library/embedded/reread", post(reread_embedded))
         .route("/api/v1/network/public-ip", get(get_public_ip))
-        .route("/api/network/public-ip", get(get_public_ip))
         .route(
             "/api/v1/system/access-key",
             get(get_access_key)
@@ -136,37 +134,20 @@ pub fn routes() -> Router<AppState> {
         )
         .route("/api/v1/modules", get(list_modules))
         .route("/api/v1/entity-info", get(get_entity_info))
-        .route("/api/entity-info", get(get_entity_info))
         .route("/api/v1/backup/kord-data", get(download_backup))
-        .route("/api/backup/kord-data", get(download_backup))
-        .route("/api/backup/rekord-data", get(download_backup))
         .route("/api/v1/backup/theme-export", get(download_theme_export))
-        .route("/api/backup/theme-export", get(download_theme_export))
         .route("/api/v1/backup/kord-restore", post(upload_restore))
-        .route("/api/backup/kord-restore", post(upload_restore))
-        .route("/api/backup/rekord-restore", post(upload_restore))
         .route(
             "/api/v1/my-library-selection",
             get(get_my_library_selection).patch(patch_my_library_selection),
         )
-        .route(
-            "/api/my-library-selection",
-            get(get_my_library_selection).patch(patch_my_library_selection),
-        )
         .route("/api/v1/catalog", get(get_catalog))
-        .route("/api/catalog", get(get_catalog))
         .route("/api/v1/accounts", get(list_accounts).post(create_account))
-        .route("/api/accounts", get(list_accounts).post(create_account))
         .route(
             "/api/v1/accounts/{id}",
             put(update_account).delete(delete_account),
         )
-        .route(
-            "/api/accounts/{id}",
-            put(update_account).delete(delete_account),
-        )
         .route("/api/v1/accounts/{id}/export", get(export_account_profile))
-        .route("/api/accounts/{id}/export", get(export_account_profile))
 }
 
 fn data_dir(state: &AppState) -> PathBuf {

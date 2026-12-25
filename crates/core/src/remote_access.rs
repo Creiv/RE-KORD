@@ -903,15 +903,10 @@ fn start_tunnel(port: u16, data_dir: PathBuf, cloudflared: Option<PathBuf>) {
 pub fn routes() -> Router<AppState> {
     Router::new()
         .route("/api/v1/remote-access", get(remote_status))
-        .route("/api/remote-access", get(remote_status))
         .route("/api/v1/remote-access/start", post(remote_start))
-        .route("/api/remote-access/start", post(remote_start))
         .route("/api/v1/remote-access/stop", post(remote_stop))
-        .route("/api/remote-access/stop", post(remote_stop))
         .route("/api/v1/remote-access/login", post(remote_login))
-        .route("/api/remote-access/login", post(remote_login))
         .route("/api/v1/remote-access/logout", post(remote_logout))
-        .route("/api/remote-access/logout", post(remote_logout))
 }
 
 #[derive(Debug, Deserialize, Default)]

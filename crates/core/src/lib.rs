@@ -82,19 +82,36 @@ pub const DEFAULT_BODY_LIMIT: usize = 2 * 1024 * 1024;
 const SHUTDOWN_GRACE: Duration = Duration::from_secs(10);
 
 /// Unmatched `/api/*` must return a JSON envelope (ServeDir otherwise yields empty 404).
-async fn api_json_not_found(uri: Uri) -> Response {
-    let path = uri.path();
-    if path.starts_with("/api/") || path == "/api" {
-        return (
+/// `None` when the path is not the API's.
+fn api_not_found(path: &str) -> Option<Response> {
+    let rest = path.strip_prefix("/api")?;
+    if !rest.is_empty() && !rest.starts_with('/') {
+        return None;
+    }
+    if !matches!(rest, "" | "/" | "/v1") && !rest.starts_with("/v1/") {
+        // Without this line the owner of the hub sees an old app fail and no reason why.
+        static TOLD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+        if !TOLD.swap(true, std::sync::atomic::Ordering::Relaxed) {
+            warn!(
+                path,
+                "an app asked for an address of RE-KORD 4, gone since 6.0: update that app (the API is at /api/v1/...)"
+            );
+        }
+    }
+    Some(
+        (
             StatusCode::NOT_FOUND,
             Json(json!({
                 "ok": false,
                 "error": format!("not found: {path}"),
             })),
         )
-            .into_response();
-    }
-    StatusCode::NOT_FOUND.into_response()
+            .into_response(),
+    )
+}
+
+async fn not_found(uri: Uri) -> Response {
+    api_not_found(uri.path()).unwrap_or_else(|| StatusCode::NOT_FOUND.into_response())
 }
 
 /// Attach `x-request-id` to every response (echoing the client value when present)
@@ -192,35 +209,6 @@ fn compression_layer() -> tower_http::compression::CompressionLayer<
 /// Cache policy of the served UIs: Vite's hashed `/assets/*` never change
 /// (cache for a year), `index.html` / `sw.js` (and SPA fallbacks) are always
 /// revalidated so a new build is picked up at once.
-/// The `/api/*` routes without `v1` are aliases kept for RE-KORD 4 clients.
-/// They are deprecated: answers carry `Deprecation: true` and a `Link` to the
-/// `/api/v1` successor, and the first use is logged once. Removed in 6.0.
-async fn legacy_alias_headers(req: Request<Body>, next: axum::middleware::Next) -> Response {
-    let path = req.uri().path();
-    let legacy = path
-        .strip_prefix("/api/")
-        .filter(|rest| !rest.is_empty() && *rest != "v1" && !rest.starts_with("v1/"))
-        .map(str::to_string);
-    let mut res = next.run(req).await;
-    if let Some(rest) = legacy {
-        static WARNED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-        if !WARNED.swap(true, std::sync::atomic::Ordering::Relaxed) {
-            warn!(
-                path = %format!("/api/{rest}"),
-                "a client used a legacy /api/* alias: these routes are deprecated and go away in 6.0 (use /api/v1/...)"
-            );
-        }
-        let headers = res.headers_mut();
-        headers.insert("deprecation", axum::http::HeaderValue::from_static("true"));
-        if let Ok(link) = axum::http::HeaderValue::from_str(&format!(
-            "</api/v1/{rest}>; rel=\"successor-version\""
-        )) {
-            headers.insert(axum::http::header::LINK, link);
-        }
-    }
-    res
-}
-
 async fn static_cache_headers(req: Request<Body>, next: axum::middleware::Next) -> Response {
     use axum::http::{header, HeaderValue};
     let path = req.uri().path().to_string();
@@ -304,16 +292,8 @@ pub fn build_router(state: AppState, ui: UiDirs) -> Router {
             app = app.fallback(move |req: Request<Body>| {
                 let serve = serve.clone();
                 async move {
-                    let path = req.uri().path();
-                    if path.starts_with("/api/") || path == "/api" {
-                        return (
-                            StatusCode::NOT_FOUND,
-                            Json(json!({
-                                "ok": false,
-                                "error": format!("not found: {path}"),
-                            })),
-                        )
-                            .into_response();
+                    if let Some(res) = api_not_found(req.uri().path()) {
+                        return res;
                     }
                     match serve.oneshot(req).await {
                         Ok(res) => res.into_response(),
@@ -323,7 +303,7 @@ pub fn build_router(state: AppState, ui: UiDirs) -> Router {
             });
         }
         None => {
-            app = app.fallback(api_json_not_found);
+            app = app.fallback(not_found);
         }
     }
 
@@ -336,7 +316,6 @@ pub fn build_router(state: AppState, ui: UiDirs) -> Router {
         power::api::activity_layer,
     ))
     .layer(DefaultBodyLimit::max(DEFAULT_BODY_LIMIT))
-    .layer(axum::middleware::from_fn(legacy_alias_headers))
     .layer(axum::middleware::from_fn(static_cache_headers))
     .layer(compression_layer())
     .layer(axum::middleware::from_fn_with_state(

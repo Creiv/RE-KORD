@@ -13,13 +13,9 @@ Envelope (JSON):
 
 ## Endpoints
 
-**Deprecated aliases.** Every `/api/<path>` route without `v1` (`/api/health`,
-`/api/accounts`, `/api/config`, `/api/download`, `/api/catalog…`, `/api/fs/…`,
-`/api/artwork/…`, `/api/album-info/…`, `/api/track-info/…`, `/api/entity-info…`,
-`/api/discogs/…`, `/api/backup/…`, `/api/network/public-ip`, …) is an alias of its
-`/api/v1/<path>` twin kept for RE-KORD 4 clients. Aliases answer with `Deprecation: true`
-and `Link: </api/v1/<path>>; rel="successor-version"`, the hub logs their first use, and
-they are removed in 6.0. The RE-KORD 5 clients use `/api/v1` only.
+Every address begins with `/api/v1/`. The `/api/<path>` aliases without `v1`, kept through
+RE-KORD 5 for RE-KORD 4 clients, are gone since 6.0: they answer 404 like any address the hub
+does not have, and the hub logs the first one asked for.
 
 | Method | Path | Description |
 |--------|------|-------------|
@@ -68,7 +64,7 @@ they are removed in 6.0. The RE-KORD 5 clients use `/api/v1` only.
 | DELETE | `/api/v1/playlists/{id}/tracks?track_id=` | Remove track |
 | GET/PATCH | `/api/v1/my-library-selection` | Per-account library selection |
 | GET | `/api/v1/catalog` | Global FS catalog (unfiltered) |
-| GET/POST | `/api/v1/accounts` | List / create local accounts (alias `/api/accounts`) |
+| GET/POST | `/api/v1/accounts` | List / create local accounts |
 | PUT/DELETE | `/api/v1/accounts/{id}` | Rename / delete (default `default` locked) |
 | GET | `/api/v1/accounts/{id}/export` | Export profile ZIP (selection + favorites + playlists) |
 | GET | `/api/v1/modules` | Optional module registry (manifest modules plus `podcasts`, enabled from the admin panel) |
@@ -254,7 +250,7 @@ settings changes as `power.settings` `{ mode, graceMinutes, lid }`).
 
 When the hub has an access key (set in the admin panel or with `REKORD_ACCESS_KEY`, see
 [SECURITY.md](../SECURITY.md#optional-access-key)),
-every request to `/api`, `/api/*` (legacy aliases without `v1` included) and `/media/*` must
+every request to `/api`, `/api/*` (addresses that do not exist included) and `/media/*` must
 present the key:
 
 - header `X-Rekord-Access-Key: <key>` for API calls (allowed by CORS like any other request
@@ -267,7 +263,7 @@ string before routing, so handlers, redirects and logs never see it. Public with
 the static UI (`/`, `/assets/*`, `/admin` page shell, `sw.js`, manifest) and CORS preflights.
 Local requests are not exempt.
 
-`GET /api/v1/health` (and `/api/health`) answers:
+`GET /api/v1/health` answers:
 
 | Request | Status | Body |
 |---|---|---|

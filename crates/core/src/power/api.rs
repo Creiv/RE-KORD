@@ -181,18 +181,13 @@ fn is_stream_path(path: &str) -> bool {
         || path.starts_with("/api/v1/transcode/")
         || path.starts_with("/api/v1/podcasts/play/")
         || path.starts_with("/api/v1/catalog-web-preview/stream")
-        || path.starts_with("/api/catalog-web-preview/stream")
 }
 
 /// Status probes clients repeat on their own: they do not mean "in use".
 fn is_probe_path(path: &str) -> bool {
     matches!(
         path,
-        "/api/v1/health"
-            | "/api/health"
-            | "/api/v1/system/power"
-            | "/api/v1/remote-access"
-            | "/api/remote-access"
+        "/api/v1/health" | "/api/v1/system/power" | "/api/v1/remote-access"
     )
 }
 

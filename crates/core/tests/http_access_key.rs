@@ -48,16 +48,15 @@ async fn without_a_configured_key_nothing_changes() {
 }
 
 #[tokio::test]
-async fn api_and_media_require_the_key_including_legacy_aliases() {
+async fn api_and_media_require_the_key_whatever_the_address() {
     let hub = Hub::with_access_key("ak-required", KEY);
     hub.file("A/B/t.flac", &[7u8; 64]);
     for path in [
         "/api/v1/library/albums",
         "/api/v1/accounts",
         "/api/accounts",
-        "/api/user-state",
         "/api/v1/user-state",
-        "/api/backup/kord-data",
+        "/api/v1/backup/kord-data",
         "/api/v1/system/machine-access",
         "/api/v1/media/A/B/t.flac",
         "/media/A/B/t.flac",
@@ -106,10 +105,9 @@ async fn header_and_query_keys_are_accepted() {
         .await;
     assert_eq!(res.status, StatusCode::OK);
     assert_no_key(&res);
-    // Legacy alias with the key.
     let res = hub
         .send(
-            req(Method::GET, "/api/accounts")
+            req(Method::GET, "/api/v1/accounts")
                 .header(HEADER, KEY)
                 .build(),
         )
@@ -147,19 +145,17 @@ async fn media_ranges_work_with_the_key_in_the_query() {
 #[tokio::test]
 async fn health_is_minimal_without_the_key_and_full_with_it() {
     let hub = Hub::with_access_key("ak-health", KEY);
-    for path in ["/api/v1/health", "/api/health"] {
-        let res = hub
-            .send(req(Method::GET, path).from(From::Lan).build())
-            .await;
-        assert_eq!(res.status, StatusCode::OK);
-        let v = res.json();
-        assert_eq!(v["service"], "RE-KORD");
-        assert_eq!(v["accessKey"], "required");
-        assert!(v["apiVersion"].is_number());
-        assert!(v["minClientVersion"].is_string());
-        for hidden in ["version", "modules", "transcode", "scanning", "hubId"] {
-            assert!(v.get(hidden).is_none(), "{hidden} leaked");
-        }
+    let res = hub
+        .send(req(Method::GET, "/api/v1/health").from(From::Lan).build())
+        .await;
+    assert_eq!(res.status, StatusCode::OK);
+    let v = res.json();
+    assert_eq!(v["service"], "RE-KORD");
+    assert_eq!(v["accessKey"], "required");
+    assert!(v["apiVersion"].is_number());
+    assert!(v["minClientVersion"].is_string());
+    for hidden in ["version", "modules", "transcode", "scanning", "hubId"] {
+        assert!(v.get(hidden).is_none(), "{hidden} leaked");
     }
     let res = hub
         .send(
