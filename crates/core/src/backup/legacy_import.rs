@@ -305,7 +305,7 @@ fn millis_to_rfc3339(ms: Option<f64>) -> Option<String> {
 
 /// Curated album values of a sidecar (`kord-albuminfo.json`). A title that
 /// only repeats the folder name is not a curated title.
-pub(super) fn curated_album_from_sidecar(
+pub(crate) fn curated_album_from_sidecar(
     json: &Value,
     folder_key: &str,
 ) -> Option<CuratedAlbumMeta> {
@@ -352,7 +352,7 @@ fn sidecar_mask(row: &Value, test: fn(&Value, &str) -> bool) -> i64 {
 }
 
 /// Curated track values of one `kord-trackinfo.json` entry.
-pub(super) fn curated_track_from_sidecar(
+pub(crate) fn curated_track_from_sidecar(
     json: &Value,
     file_name: &str,
 ) -> Option<CuratedTrackMeta> {

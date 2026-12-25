@@ -5,30 +5,35 @@
 //! it and adding a new one: favorites, playlists, typed values and the "added"
 //! date stay with it. What is kept by path elsewhere follows in
 //! [`follow_moves`]: the accounts' files (play counts, moods, exclusions,
-//! recents, queue, library selection) and the sidecars in the music folders,
-//! whose rows go by file name.
+//! recents, queue, library selection) and the sidecars in the music folders
+//! ([`sidecars`]), whose rows go by file name.
 //!
 //! - same size, date and extension: the same file ([`match_same_file`]);
 //! - same title and length, when the tags were rewritten on the way
 //!   ([`match_same_song`]).
 //!
 //! An ambiguous match is no match: the track is then new, as it always was.
+//!
+//! A path is a track until its file is seen moving. A file that comes back to
+//! the path of a deleted one, or takes its place there, is that track again; one
+//! that was seen coming from another path is not, and finds nothing of it.
 
 use crate::db::Db;
-use crate::metadata::sidecar;
 use crate::selection::LibrarySelection;
 use crate::user_state::UserStateV1;
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use tracing::{info, warn};
+
+mod sidecars;
 
 /// FAT and some network shares round dates to two seconds.
 const MTIME_SLACK_SECS: i64 = 2;
 /// Tag editors leave the audio alone; another rip of the song differs a bit.
-const SONG_SLACK_MS: i64 = 1000;
+pub(crate) const SONG_SLACK_MS: i64 = 1000;
 /// Files alike beyond this many are not worth comparing one by one.
 const MAX_ALIKE: usize = 200;
 
@@ -217,57 +222,160 @@ pub struct MovedTrack {
     pub new: String,
     #[serde(flatten)]
     pub from: Place,
+    /// Another track was at the new path, and its file is gone: what is kept
+    /// under that path is not this one's.
+    #[serde(default)]
+    pub taken: bool,
 }
 
 /// One round of moves: they happened together, so names may go round (01 is
 /// now 02 and 02 is 03).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct MovedFiles {
+    /// The scan that saw them.
+    pub scan: String,
     pub tracks: Vec<MovedTrack>,
     /// `folder_key` before and after of the albums that moved as a whole.
     pub albums: Vec<(String, String)>,
+    /// Folders that got another name, with all there was in them: not the ones
+    /// whose files were moved one by one, which leave the sidecars behind.
+    pub folders: Vec<(String, String)>,
+}
+
+pub(crate) fn folder_of(rel: &str) -> &str {
+    rel.rsplit_once('/').map_or("", |(folder, _)| folder)
+}
+
+/// [`MovedFiles::folders`] of a round. `gone`: folders the files were in that
+/// are not on the disk; `kept`: folders that still have a file they had, even if
+/// under another name. A folder whose name is there again was renamed when
+/// another one took the name, as when two swap theirs.
+pub(crate) fn renamed_folders(
+    round: &MovedFiles,
+    gone: &HashSet<&str>,
+    kept: &HashSet<&str>,
+) -> Vec<(String, String)> {
+    let mut targets: BTreeMap<&str, BTreeMap<&str, usize>> = BTreeMap::new();
+    for t in &round.tracks {
+        let to = targets.entry(folder_of(&t.old)).or_default();
+        *to.entry(folder_of(&t.new)).or_default() += 1;
+    }
+    // One with its discs in folders inside it has no tracks of its own.
+    for (old, new) in &round.albums {
+        targets.entry(old).or_insert_with(|| [(&**new, 1)].into());
+    }
+    // Of several folders put together in a new one, the one with most files.
+    let mut from: BTreeMap<&str, (usize, &str)> = BTreeMap::new();
+    for (old, to) in &targets {
+        // The first of the largest.
+        let Some((new, n)) = to.iter().rev().max_by_key(|(_, n)| **n) else {
+            continue;
+        };
+        if old != new && !kept.contains(new) && from.get(new).is_none_or(|(most, _)| n > most) {
+            from.insert(new, (*n, old));
+        }
+    }
+    loop {
+        let names: HashSet<&str> = from.keys().copied().collect();
+        from.retain(|_, (_, old)| {
+            gone.contains(old) || (names.contains(old) && !kept.contains(old))
+        });
+        if from.len() == names.len() {
+            break;
+        }
+    }
+    from.into_iter()
+        .map(|(new, (_, old))| (old.to_string(), new.to_string()))
+        .collect()
+}
+
+/// Where a track was before the first of several rounds and is after the last.
+struct Trip<'a> {
+    old: &'a str,
+    new: &'a str,
+    from: &'a Place,
 }
 
 /// Several rounds as one.
-#[derive(Default)]
 struct Moved<'a> {
-    tracks: HashMap<&'a str, &'a str>,
+    tracks: Vec<Trip<'a>>,
+    /// Paths left by tracks whose file is gone since.
+    lost: Vec<&'a str>,
     albums: HashMap<&'a str, &'a str>,
-    from: HashMap<&'a str, &'a Place>,
+    folders: HashMap<&'a str, &'a str>,
 }
 
 impl<'a> Moved<'a> {
     fn new(rounds: &'a [MovedFiles]) -> Self {
-        let mut out = Self::default();
-        for round in rounds.iter().rev() {
-            let pairs = round
-                .tracks
-                .iter()
-                .map(|t| (t.old.as_str(), t.new.as_str()));
-            before(&mut out.tracks, pairs);
-            before(
-                &mut out.albums,
-                round.albums.iter().map(|(a, b)| (a.as_str(), b.as_str())),
-            );
-            let from = round.tracks.iter().map(|t| (t.old.as_str(), &t.from));
-            out.from.extend(from);
+        let mut out = Self {
+            tracks: Vec::new(),
+            lost: Vec::new(),
+            albums: names_now(rounds.iter().map(|r| r.albums.as_slice())),
+            folders: names_now(rounds.iter().map(|r| r.folders.as_slice())),
+        };
+        let hops = rounds.iter().map(|r| r.tracks.as_slice());
+        for (first, last, there) in trips(hops, |t| (&t.old, &t.new)) {
+            if there {
+                out.tracks.push(Trip {
+                    old: &first.old,
+                    new: &last.new,
+                    from: &first.from,
+                });
+            } else {
+                out.lost.push(&first.old);
+            }
         }
-        // Moved away and back.
-        out.tracks.retain(|old, new| old != new);
-        out.albums.retain(|old, new| old != new);
         out
+    }
+
+    /// Where all that was in `folder` is now.
+    fn place(&self, folder: &'a str) -> &'a str {
+        self.folders.get(folder).copied().unwrap_or(folder)
     }
 }
 
-/// Put a round before the ones in `moved`: `A → B`, then `B → C`, is `A → C`.
-fn before<'a>(
-    moved: &mut HashMap<&'a str, &'a str>,
-    round: impl Iterator<Item = (&'a str, &'a str)>,
-) {
-    let ends: Vec<_> = round
-        .map(|(old, new)| (old, moved.get(new).copied().unwrap_or(new)))
-        .collect();
-    moved.extend(ends);
+/// `A → B`, then `B → C`, is `A → C`: the first and the last hop of each, and
+/// whether it is still there (another one has not come to the same place).
+fn trips<'a, T>(
+    rounds: impl Iterator<Item = &'a [T]>,
+    ends: impl Fn(&'a T) -> (&'a str, &'a str),
+) -> Vec<(&'a T, &'a T, bool)> {
+    let mut out: Vec<(&T, &T, bool)> = Vec::new();
+    let mut at: HashMap<&str, usize> = HashMap::new();
+    for round in rounds {
+        // All out before any goes in: names may have gone round.
+        let going: Vec<usize> = round
+            .iter()
+            .map(|hop| match at.remove(ends(hop).0) {
+                Some(i) => {
+                    out[i].1 = hop;
+                    i
+                }
+                None => {
+                    out.push((hop, hop, true));
+                    out.len() - 1
+                }
+            })
+            .collect();
+        for (hop, i) in round.iter().zip(going) {
+            if let Some(lost) = at.insert(ends(hop).1, i) {
+                out[lost].2 = false;
+            }
+        }
+    }
+    out
+}
+
+fn names_now<'a>(
+    rounds: impl Iterator<Item = &'a [(String, String)]>,
+) -> HashMap<&'a str, &'a str> {
+    trips(rounds, |(old, new)| (old, new))
+        .into_iter()
+        .filter(|(.., there)| *there)
+        .map(|(first, last, _)| (first.0.as_str(), last.1.as_str()))
+        .filter(|(old, new)| old != new)
+        .collect()
 }
 
 /// Add the moves of a scan to the list of every path that was left, with the
@@ -292,59 +400,79 @@ pub(crate) fn remember(log: &mut Vec<(String, String)>, moves: &[(String, String
 }
 
 /// Who has followed the rounds on record, next to the accounts: no account can
-/// have this id.
+/// have these ids. [`ACCOUNTS`]: how many rounds there were when the accounts
+/// were last looked at. One made after that never had the names of before.
 const SIDECARS: &str = "/sidecars";
+const ACCOUNTS: &str = "/accounts";
 
 /// Bring the sidecars in the music folders and the accounts' files up to date
-/// with the moves the scans recorded. They stay recorded until all have followed,
+/// with the moves the scans recorded. False: the sidecars still have names of
+/// before, and are not to be read by name. They stay recorded until all have followed,
 /// so a hub stopped in between finishes when it starts again. Each follows a round
 /// once: with names that went round, twice would be wrong.
-pub fn follow_moves(db: &Db, data_dir: &Path, music_root: Option<&Path>) {
+pub fn follow_moves(db: &Db, data_dir: &Path, music_root: Option<&Path>) -> bool {
     let sidecars = music_root.is_none_or(|root| follow_in_sidecars(db, root));
     follow_in_accounts(db, data_dir, sidecars);
+    sidecars
+}
+
+/// The rounds on record and who has followed them. None: there are none.
+fn rounds_on_record(db: &Db) -> Option<(Vec<MovedFiles>, HashMap<String, usize>)> {
+    db.pending_moves()
+        .inspect_err(|e| warn!(error = %e, "could not read the moved files"))
+        .ok()
+        .filter(|(rounds, _)| !rounds.is_empty())
+}
+
+/// A scan that was cut short has moved some tracks and not others, nor are they
+/// in their new albums yet: too early to follow. The next full scan ends here
+/// again.
+fn scan_cut_short(db: &Db) -> bool {
+    !matches!(db.get_meta(crate::scan::UNFINISHED_KEY), Ok(None))
+}
+
+fn note_followed(db: &Db, followed: &HashMap<String, usize>) {
+    if let Err(e) = db.set_moves_followed(followed) {
+        warn!(error = %e, "could not note who followed the moved files");
+    }
 }
 
 /// Only the sidecars, for who is about to read them ([`follow_moves`] is still
 /// to come). False: they could not, the disk is away.
 pub fn follow_in_sidecars(db: &Db, music_root: &Path) -> bool {
-    let (rounds, mut followed) = match db.pending_moves() {
-        Ok(p) => p,
-        Err(e) => {
-            warn!(error = %e, "could not read the moved files");
-            return false;
-        }
+    let Some((rounds, mut followed)) = rounds_on_record(db) else {
+        return true;
     };
     let seen = followed.get(SIDECARS).copied().unwrap_or(0);
     let Some(news) = rounds.get(seen..).filter(|r| !r.is_empty()) else {
         return true;
     };
-    if !music_root.is_dir() {
+    if scan_cut_short(db) {
         return false;
     }
-    move_in_sidecars(music_root, &Moved::new(news));
-    followed.insert(SIDECARS.into(), rounds.len());
-    if let Err(e) = db.set_moves_followed(&followed) {
-        warn!(error = %e, "could not note who followed the moved files");
+    match sidecars::follow(db, music_root, &Moved::new(news)) {
+        Ok(true) => {}
+        Ok(false) => return false,
+        Err(e) => {
+            warn!(error = %e, "sidecars could not follow the moved files; will retry");
+            return false;
+        }
     }
+    // After, not before: they are made to say what the catalog says, and the
+    // second time finds nothing to change.
+    followed.insert(SIDECARS.into(), rounds.len());
+    note_followed(db, &followed);
     true
 }
 
 /// `complete`: the sidecars have followed.
 fn follow_in_accounts(db: &Db, data_dir: &Path, mut complete: bool) {
-    // Stopped half way, the tracks are not in their new albums yet: a chosen
-    // album would be looked for in the wrong place. The next full scan ends
-    // here again.
-    if !matches!(db.get_meta(crate::scan::UNFINISHED_KEY), Ok(None)) {
+    let Some((rounds, mut followed)) = rounds_on_record(db) else {
+        return;
+    };
+    if scan_cut_short(db) {
         return;
     }
-    let (rounds, mut followed) = match db.pending_moves() {
-        Ok((rounds, _)) if rounds.is_empty() => return,
-        Ok(p) => p,
-        Err(e) => {
-            warn!(error = %e, "could not read the moved files");
-            return;
-        }
-    };
     let accounts = match crate::accounts::ensure_accounts(data_dir) {
         Ok(a) => a,
         Err(e) => {
@@ -359,23 +487,28 @@ fn follow_in_accounts(db: &Db, data_dir: &Path, mut complete: bool) {
             return;
         }
     };
+    let known = followed.insert(ACCOUNTS.into(), rounds.len()).unwrap_or(0);
+    for account in &accounts {
+        followed.entry(account.id.clone()).or_insert(known);
+    }
+    if known < rounds.len() {
+        note_followed(db, &followed);
+    }
     let catalog = Catalog::new(&places);
     for account in &accounts {
-        let seen = followed.get(&account.id).copied().unwrap_or(0);
+        let seen = followed[&account.id];
         let Some(news) = rounds.get(seen..).filter(|r| !r.is_empty()) else {
             continue;
         };
         // One account that cannot follow (its file is unreadable) does not
         // hold the others back.
-        if let Err(e) = follow(data_dir, &account.id, &Moved::new(news), &catalog) {
+        if let Err(e) = follow(data_dir, &account.id, news, &catalog) {
             warn!(account = %account.id, error = %e, "account could not follow the moved files; will retry");
             complete = false;
             continue;
         }
         followed.insert(account.id.clone(), rounds.len());
-        if let Err(e) = db.set_moves_followed(&followed) {
-            warn!(error = %e, "could not note who followed the moved files");
-        }
+        note_followed(db, &followed);
     }
     info!(
         tracks = rounds.iter().map(|r| r.tracks.len()).sum::<usize>(),
@@ -391,104 +524,74 @@ fn follow_in_accounts(db: &Db, data_dir: &Path, mut complete: bool) {
     }
 }
 
-/// What a person typed or emptied is also in the folder, for the day the
-/// catalog is made anew. A read-only folder keeps its old rows: the catalog
-/// has the values all the same.
-fn move_in_sidecars(music_root: &Path, moved: &Moved<'_>) {
-    let mut by_folders: BTreeMap<(PathBuf, PathBuf), Vec<(String, String)>> = BTreeMap::new();
-    for (old, new) in &moved.tracks {
-        let (from, to) = (music_root.join(old), music_root.join(new));
-        // Loose tracks have a path of their own invention, and no sidecar.
-        if !to.is_file() {
-            continue;
-        }
-        let (Some((old_dir, old_name)), Some((new_dir, new_name))) =
-            (split_file(&from), split_file(&to))
-        else {
-            continue;
-        };
-        let names = (old_name, new_name);
-        // Between folders that swapped names each sidecar went with its own.
-        if old_dir != new_dir && from.exists() {
-            continue;
-        }
-        if names.0 != names.1 && old_dir != new_dir {
-            // The folder was renamed too, and took its sidecar along.
-            let whole = moved
-                .albums
-                .get(folder_of(old))
-                .is_some_and(|to| *to == folder_of(new));
-            if !new_dir.join(&names.0).exists() || (whole && !old_dir.exists()) {
-                by_folders
-                    .entry((new_dir.clone(), new_dir.clone()))
-                    .or_default()
-                    .push(names.clone());
-            }
-        }
-        by_folders
-            .entry((old_dir, new_dir))
-            .or_default()
-            .push(names);
-    }
-    for ((from, to), names) in &by_folders {
-        if let Err(e) = sidecar::move_track_rows(from, to, names) {
-            warn!(error = %e, folder = %to.display(), "track sidecar could not follow the moved files");
-        }
-    }
-    for (old, new) in &moved.albums {
-        let (from, to) = (music_root.join(old), music_root.join(new));
-        if !to.is_dir() {
-            continue;
-        }
-        if let Err(e) = sidecar::move_album_file(&from, &to) {
-            warn!(error = %e, folder = %to.display(), "album sidecar could not follow the moved files");
-        }
-    }
-}
-
-fn folder_of(rel: &str) -> &str {
-    rel.rsplit_once('/').map_or("", |(folder, _)| folder)
-}
-
-fn split_file(path: &Path) -> Option<(PathBuf, String)> {
-    Some((
-        path.parent()?.to_path_buf(),
-        path.file_name()?.to_str()?.to_string(),
-    ))
-}
-
-fn follow(data_dir: &Path, account: &str, moved: &Moved<'_>, catalog: &Catalog<'_>) -> Result<()> {
+fn follow(
+    data_dir: &Path,
+    account: &str,
+    rounds: &[MovedFiles],
+    catalog: &Catalog<'_>,
+) -> Result<()> {
+    let paths: Vec<Paths<'_>> = rounds.iter().map(Paths::new).collect();
     // The selection first: it can be refused (an unreadable file) before
     // anything is changed, and does no harm twice.
     let mut sel = crate::selection::read_library_selection(data_dir, account)?;
-    if !sel.include_all && move_in_selection(&mut sel, moved, catalog) {
+    if !sel.include_all && move_in_selection(&mut sel, &paths, &Moved::new(rounds), catalog) {
         crate::selection::write_library_selection(data_dir, account, &sel)?;
     }
+    // `fold`, not `any`: every round has its part.
+    let step = |state: &mut UserStateV1| {
+        paths
+            .iter()
+            .fold(false, |hit, round| move_in_state(state, round) | hit)
+    };
     let mut state = crate::user_state::load_user_state(data_dir, account);
-    if move_in_state(&mut state, &moved.tracks, &moved.albums) {
+    if step(&mut state) {
         // Again under the file's lock: a play may have been saved since.
         crate::user_state::update_user_state(data_dir, account, None, |s| {
-            move_in_state(s, &moved.tracks, &moved.albums);
+            step(s);
         })?;
     }
     Ok(())
 }
 
+/// One round, for what goes by path.
+struct Paths<'a> {
+    tracks: HashMap<&'a str, &'a str>,
+    /// New paths where what is kept is another track's, now gone.
+    taken: HashSet<&'a str>,
+    albums: HashMap<&'a str, &'a str>,
+}
+
+impl<'a> Paths<'a> {
+    fn new(round: &'a MovedFiles) -> Self {
+        let tracks: HashMap<&str, &str> = round.tracks.iter().map(|t| (&*t.old, &*t.new)).collect();
+        let taken = round.tracks.iter().filter(|t| t.taken).map(|t| &*t.new);
+        Self {
+            // One that left as well takes its own along.
+            taken: taken.filter(|new| !tracks.contains_key(new)).collect(),
+            tracks,
+            albums: round.albums.iter().map(|(a, b)| (&**a, &**b)).collect(),
+        }
+    }
+}
+
 /// Move the keys of a map; `merge` joins the value already at the new path.
 fn move_keys(
     map: &mut serde_json::Map<String, Value>,
-    moved: &HashMap<&str, &str>,
+    moved: &Paths<'_>,
     merge: impl Fn(Value, Value) -> Value,
 ) -> bool {
+    let before = map.len();
+    map.retain(|k, _| !moved.taken.contains(k.as_str()));
     let olds: Vec<String> = map
         .keys()
-        .filter(|k| moved.contains_key(k.as_str()))
+        .filter(|k| moved.tracks.contains_key(k.as_str()))
         .cloned()
         .collect();
+    let changed = map.len() < before || !olds.is_empty();
     // All out first: the new path of one can be the old one of another.
     let going: Vec<(&str, Value)> = olds
         .iter()
-        .filter_map(|old| Some((moved[old.as_str()], map.remove(old)?)))
+        .filter_map(|old| Some((moved.tracks[old.as_str()], map.remove(old)?)))
         .collect();
     for (new, value) in going {
         let joined = match map.remove(new) {
@@ -497,19 +600,55 @@ fn move_keys(
         };
         map.insert(new.to_string(), joined);
     }
-    !olds.is_empty()
+    changed
 }
 
-fn move_in_list(list: &mut Vec<String>, moved: &HashMap<&str, &str>) -> bool {
-    if !list.iter().any(|p| moved.contains_key(p.as_str())) {
+fn move_in_list(list: &mut Vec<String>, moved: &Paths<'_>) -> bool {
+    let concerns = |p: &str| moved.tracks.contains_key(p) || moved.taken.contains(p);
+    if !list.iter().any(|p| concerns(p)) {
         return false;
     }
     let mut seen = HashSet::new();
     *list = std::mem::take(list)
         .into_iter()
-        .map(|p| moved.get(p.as_str()).map(|n| n.to_string()).unwrap_or(p))
+        .filter(|p| !moved.taken.contains(p.as_str()))
+        .map(|p| match moved.tracks.get(p.as_str()) {
+            Some(new) => new.to_string(),
+            None => p,
+        })
         .filter(|p| seen.insert(p.clone()))
         .collect();
+    true
+}
+
+/// A queue and its cursors without the tracks whose path is another's now. The
+/// positions after them move up.
+fn drop_from_queue(
+    settings: &mut serde_json::Map<String, Value>,
+    queue: &str,
+    cursor: Option<&str>,
+    taken: &HashSet<&str>,
+) -> bool {
+    let Some(Value::Array(paths)) = settings.get_mut(queue).and_then(|q| q.get_mut("relPaths"))
+    else {
+        return false;
+    };
+    let is_gone = |p: &Value| p.as_str().is_some_and(|p| taken.contains(p));
+    let gone: Vec<usize> = (0..paths.len()).filter(|&i| is_gone(&paths[i])).collect();
+    if gone.is_empty() {
+        return false;
+    }
+    paths.retain(|p| !is_gone(p));
+    for holder in [Some(queue), cursor].into_iter().flatten() {
+        for key in ["index", "currentIndex"] {
+            let Some(at) = settings.get_mut(holder).and_then(|h| h.get_mut(key)) else {
+                continue;
+            };
+            if let Some(n) = at.as_u64() {
+                *at = (n - gone.iter().filter(|&&i| (i as u64) < n).count() as u64).into();
+            }
+        }
+    }
     true
 }
 
@@ -567,7 +706,7 @@ fn better_record(there: Value, moved: Value, reset_at: Option<&str>) -> Value {
 /// Plectr keeps its records in objects keyed by path: `bests`, and
 /// `byDifficulty` with one per level. Nowhere else in the settings is a key a
 /// path, whatever it looks like.
-fn move_in_plectr(store: &mut Value, moved: &HashMap<&str, &str>) -> bool {
+fn move_in_plectr(store: &mut Value, moved: &Paths<'_>) -> bool {
     let reset_at = store["resetAt"].as_str().map(str::to_string);
     let better = |there, moved| better_record(there, moved, reset_at.as_deref());
     let mut changed = false;
@@ -593,25 +732,27 @@ fn move_in_plectr(store: &mut Value, moved: &HashMap<&str, &str>) -> bool {
     changed
 }
 
-fn move_in_state(
-    state: &mut UserStateV1,
-    tracks: &HashMap<&str, &str>,
-    albums: &HashMap<&str, &str>,
-) -> bool {
-    let plays = move_keys(&mut state.play_counts, tracks, |a, b| {
+fn move_in_state(state: &mut UserStateV1, moved: &Paths<'_>) -> bool {
+    let plays = move_keys(&mut state.play_counts, moved, |a, b| {
         Value::from(a.as_u64().unwrap_or(0) + b.as_u64().unwrap_or(0))
     });
-    let moods = move_keys(&mut state.track_moods, tracks, |there, _| there);
-    let recent = move_in_list(&mut state.recent_rel_paths, tracks);
-    let excluded = move_in_list(&mut state.excluded_rel_paths, tracks);
+    let moods = move_keys(&mut state.track_moods, moved, |there, _| there);
+    let recent = move_in_list(&mut state.recent_rel_paths, moved);
+    let excluded = move_in_list(&mut state.excluded_rel_paths, moved);
+    let queue = drop_from_queue(
+        &mut state.settings,
+        "queue",
+        Some("queueCursor"),
+        &moved.taken,
+    ) | drop_from_queue(&mut state.settings, "legacyQueue", None, &moved.taken);
     let settings = state.settings.values_mut().fold(false, |hit, v| {
-        move_in_value(v, tracks) | move_in_value(v, albums) | hit
+        move_in_value(v, &moved.tracks) | move_in_value(v, &moved.albums) | hit
     });
     let records = state
         .settings
         .get_mut("plectr")
-        .is_some_and(|store| move_in_plectr(store, tracks));
-    plays | moods | recent | excluded | settings | records
+        .is_some_and(|store| move_in_plectr(store, moved));
+    plays | moods | recent | excluded | queue | settings | records
 }
 
 /// Albums and artists of the catalog after the scan, with their tracks.
@@ -640,25 +781,25 @@ impl<'a> Catalog<'a> {
 /// The same tracks stay visible, and never more than those: an album or an
 /// artist is chosen under its new name only when all it holds was chosen
 /// before, otherwise what moved is carried over track by track.
-fn move_in_selection(sel: &mut LibrarySelection, moved: &Moved<'_>, catalog: &Catalog<'_>) -> bool {
-    let mut changed = move_in_list(&mut sel.tracks, &moved.tracks);
+fn move_in_selection(
+    sel: &mut LibrarySelection,
+    rounds: &[Paths<'_>],
+    moved: &Moved<'_>,
+    catalog: &Catalog<'_>,
+) -> bool {
+    let mut changed = rounds.iter().fold(false, |hit, round| {
+        move_in_list(&mut sel.tracks, round) | hit
+    });
     let old_albums: HashSet<String> = sel.albums.iter().cloned().collect();
     let old_artists: HashSet<String> = sel.artists.iter().cloned().collect();
     // new path → where it was
-    let arrived: HashMap<&str, &Place> = moved
-        .tracks
-        .iter()
-        .filter_map(|(old, new)| Some((*new, *moved.from.get(old)?)))
-        .collect();
+    let arrived: HashMap<&str, &Place> = moved.tracks.iter().map(|t| (t.new, t.from)).collect();
     // Shown until now by an album or an artist that is chosen.
     let shown: HashMap<&str, &Place> = arrived
         .iter()
         .filter(|(_, from)| old_albums.contains(&from.album) || old_artists.contains(&from.artist))
         .map(|(new, from)| (*new, *from))
         .collect();
-    if shown.is_empty() {
-        return changed;
-    }
 
     // A name whose own tracks have all left is free, and may be another's now.
     let is_free = |name: &str, of: fn(&Place) -> &str, now: &HashMap<&str, Vec<&str>>| {
@@ -671,15 +812,19 @@ fn move_in_selection(sel: &mut LibrarySelection, moved: &Moved<'_>, catalog: &Ca
     let from_albums: HashSet<&str> = shown.values().map(|p| p.album.as_str()).collect();
     let from_artists: HashSet<&str> = shown.values().map(|p| p.artist.as_str()).collect();
     let before = (sel.albums.len(), sel.artists.len());
+    // One that is not in the catalog is kept, unless it is known to have moved:
+    // its files may come back.
     sel.albums.retain(|key| {
-        let left = moved.albums.contains_key(key.as_str())
-            || (from_albums.contains(key.as_str())
+        let key = key.as_str();
+        let left = moved.albums.contains_key(key)
+            || ((from_albums.contains(key) || catalog.albums.contains_key(key))
                 && is_free(key, |p| p.album.as_str(), &catalog.albums));
         !left
     });
     let mut left_artists = Vec::new();
     sel.artists.retain(|name| {
-        let left = from_artists.contains(name.as_str())
+        let left = (from_artists.contains(name.as_str())
+            || catalog.artists.contains_key(name.as_str()))
             && is_free(name, |p| p.artist.as_str(), &catalog.artists);
         if left {
             left_artists.push(name.clone());
@@ -828,12 +973,11 @@ mod tests {
                     old: old.to_string(),
                     new: new.to_string(),
                     from: place(old),
+                    taken: false,
                 })
                 .collect(),
-            albums: albums
-                .iter()
-                .map(|(a, b)| (a.to_string(), b.to_string()))
-                .collect(),
+            albums: pairs(albums),
+            ..Default::default()
         }
     }
 
@@ -844,10 +988,49 @@ mod tests {
             round(&[("b/1", "c/1"), ("y/1", "x/1")], &[]),
         ];
         let end = Moved::new(&rounds);
-        assert_eq!(end.tracks.get("a/1"), Some(&"c/1"));
-        assert_eq!(end.tracks.get("b/1"), Some(&"c/1"));
-        assert_eq!(end.tracks.get("x/1"), None, "moved away and back");
-        assert_eq!(end.from["a/1"].album, "a");
+        let trips: Vec<_> = end.tracks.iter().map(|t| (t.old, t.new)).collect();
+        assert_eq!(trips, [("a/1", "c/1"), ("x/1", "x/1")]);
+        assert_eq!(end.tracks[0].from.album, "a");
+
+        // The name of a file that is gone, taken later.
+        let rounds = [
+            round(&[("a/1", "b/1")], &[]),
+            round(&[("n/1", "b/1")], &[]),
+            round(&[("b/1", "c/1")], &[]),
+        ];
+        let end = Moved::new(&rounds);
+        let trips: Vec<_> = end.tracks.iter().map(|t| (t.old, t.new)).collect();
+        assert_eq!(trips, [("n/1", "c/1")]);
+        assert_eq!(end.lost, ["a/1"]);
+    }
+
+    /// Folders of the round that got another name.
+    fn renamed(tracks: &[(&str, &str)], gone: &[&str], kept: &[&str]) -> Vec<(String, String)> {
+        renamed_folders(
+            &round(tracks, &[]),
+            &gone.iter().copied().collect(),
+            &kept.iter().copied().collect(),
+        )
+    }
+
+    #[test]
+    fn a_folder_is_renamed_when_all_there_was_is_elsewhere() {
+        let one = [("x/a/1", "x/b/1")];
+        assert_eq!(renamed(&one, &["x/a"], &[]), pairs(&[("x/a", "x/b")]));
+        assert_eq!(renamed(&one, &[], &[]), [], "still there: moved one by one");
+        assert_eq!(renamed(&one, &["x/a"], &["x/b"]), [], "into another album");
+
+        let swap = [("x/a/1", "x/b/1"), ("x/b/1", "x/a/1")];
+        let both = pairs(&[("x/b", "x/a"), ("x/a", "x/b")]);
+        assert_eq!(renamed(&swap, &[], &[]), both);
+        assert_eq!(renamed(&swap, &[], &["x/a"]), [], "a file stayed");
+
+        // Two put together: the sidecar of one can be there, not of both.
+        let join = [("x/a/1", "x/c/1"), ("x/b/1", "x/c/2"), ("x/b/2", "x/c/3")];
+        assert_eq!(
+            renamed(&join, &["x/a", "x/b"], &[]),
+            pairs(&[("x/b", "x/c")])
+        );
     }
 
     #[test]
@@ -861,16 +1044,14 @@ mod tests {
             let mut state = UserStateV1::default();
             state.play_counts.insert("A/01".into(), json!(1));
             state.play_counts.insert("A/02".into(), json!(2));
-            let moved = Moved::new(&rounds);
-            assert!(move_in_state(&mut state, &moved.tracks, &moved.albums));
+            assert!(move_in_state(&mut state, &Paths::new(&rounds[0])));
             assert_eq!(json!(state.play_counts), want);
         }
     }
 
     #[test]
     fn everything_an_account_keeps_by_path_follows() {
-        let rounds = [round(&[("A/B/1.mp3", "A/C/1.mp3")], &[("A/B", "A/C")])];
-        let moved = Moved::new(&rounds);
+        let round = round(&[("A/B/1.mp3", "A/C/1.mp3")], &[("A/B", "A/C")]);
         let mut state = UserStateV1::default();
         state.play_counts.insert("A/B/1.mp3".into(), json!(4));
         state.play_counts.insert("A/C/1.mp3".into(), json!(1));
@@ -886,7 +1067,7 @@ mod tests {
         state
             .settings
             .insert("legacyExcludedAlbumKeys".into(), json!(["A/B"]));
-        assert!(move_in_state(&mut state, &moved.tracks, &moved.albums));
+        assert!(move_in_state(&mut state, &Paths::new(&round)));
         assert_eq!(json!(state.play_counts), json!({ "A/C/1.mp3": 5 }));
         assert_eq!(json!(state.track_moods), json!({ "A/C/1.mp3": ["calm"] }));
         assert_eq!(state.recent_rel_paths, ["A/C/1.mp3", "Z/1.mp3"]);
@@ -898,6 +1079,46 @@ mod tests {
         assert_eq!(state.settings["legacyExcludedAlbumKeys"], json!(["A/C"]));
     }
 
+    #[test]
+    fn what_was_kept_of_a_file_that_is_gone_does_not_pass_to_the_next() {
+        let mut round = round(&[("A/2", "A/1")], &[]);
+        round.tracks[0].taken = true;
+        let mut state = UserStateV1::default();
+        for (path, n) in [("A/1", 7), ("A/2", 2)] {
+            state.play_counts.insert(path.into(), json!(n));
+        }
+        state.track_moods.insert("A/1".into(), json!(["calm"]));
+        state.recent_rel_paths = vec!["A/1".into(), "A/3".into()];
+        state.excluded_rel_paths = vec!["A/1".into()];
+        let queue =
+            json!({ "relPaths": ["A/1", "A/3", "A/1", "A/2"], "index": 3, "relPath": "A/2" });
+        state.settings.insert("queue".into(), queue);
+        let cursor = json!({ "index": 1, "relPath": "A/3" });
+        state.settings.insert("queueCursor".into(), cursor);
+        let plectr = json!({ "bests": { "A/1": best(9, 0.9, 1) }, "byDifficulty": {
+            "A/1": { "easy": best(9, 0.9, 1) }, "A/2": { "easy": best(1, 0.1, 1) },
+        }});
+        state.settings.insert("plectr".into(), plectr);
+
+        assert!(move_in_state(&mut state, &Paths::new(&round)));
+        assert_eq!(json!(state.play_counts), json!({ "A/1": 2 }));
+        assert!(state.track_moods.is_empty());
+        assert_eq!(state.recent_rel_paths, ["A/3"]);
+        assert!(state.excluded_rel_paths.is_empty());
+        assert_eq!(
+            state.settings["queue"],
+            json!({ "relPaths": ["A/3", "A/1"], "index": 1, "relPath": "A/1" })
+        );
+        assert_eq!(
+            state.settings["queueCursor"],
+            json!({ "index": 0, "relPath": "A/3" })
+        );
+        assert_eq!(
+            state.settings["plectr"],
+            json!({ "bests": {}, "byDifficulty": { "A/1": { "easy": best(1, 0.1, 1) } } })
+        );
+    }
+
     /// `[score, accuracy, day]` of a Plectr record.
     fn best(score: i64, accuracy: f64, day: u8) -> Value {
         let at = format!("2026-01-{day:02}T00:00:00.000Z");
@@ -905,10 +1126,18 @@ mod tests {
     }
 
     fn move_records(plectr: Value) -> Value {
-        let moved = HashMap::from([("old", "new")]);
+        let round = MovedFiles {
+            tracks: vec![MovedTrack {
+                old: "old".into(),
+                new: "new".into(),
+                from: Place::default(),
+                taken: false,
+            }],
+            ..Default::default()
+        };
         let mut state = UserStateV1::default();
         state.settings.insert("plectr".into(), plectr);
-        assert!(move_in_state(&mut state, &moved, &HashMap::new()));
+        assert!(move_in_state(&mut state, &Paths::new(&round)));
         state.settings["plectr"].clone()
     }
 
@@ -1001,7 +1230,13 @@ mod tests {
             albums: albums.iter().map(|s| s.to_string()).collect(),
             ..Default::default()
         };
-        move_in_selection(&mut sel, &Moved::new(rounds), &Catalog::new(&places));
+        let paths: Vec<Paths<'_>> = rounds.iter().map(Paths::new).collect();
+        move_in_selection(
+            &mut sel,
+            &paths,
+            &Moved::new(rounds),
+            &Catalog::new(&places),
+        );
         sel
     }
 
@@ -1052,6 +1287,14 @@ mod tests {
         let sel = selected(&[], &["A/B"], &deep, &now);
         assert_eq!(sel.tracks, ["A/C/1"], "{sel:?}");
         assert!(sel.albums.is_empty());
+
+        // The chosen one was deleted, and another one has its name.
+        let reused = [round(
+            &[("A/Grown/1", "A/Kids/1")],
+            &[("A/Grown", "A/Kids")],
+        )];
+        let sel = selected(&[], &["A/Kids"], &reused, &["A/Kids/1"]);
+        assert!(sel.albums.is_empty() && sel.tracks.is_empty(), "{sel:?}");
     }
 
     #[test]

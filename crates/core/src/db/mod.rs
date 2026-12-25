@@ -24,13 +24,13 @@ mod user_data;
 
 pub(crate) use catalog::cover_version_of;
 pub use catalog::{CatalogBatch, Mp3SeekHeaderRow, PruneOutcome, TrackRow};
-pub use curated::{CuratedAlbumMeta, CuratedTrackMeta, CuratedWrite};
+pub use curated::{Curated, CuratedAlbumMeta, CuratedTrackMeta, CuratedWrite, FieldValues};
 pub use embedded::{PendingCoverAlbum, PendingTrack};
 pub use genres::{count_genres, GenreCount};
 pub use keys::{AlbumKey, TrackKey};
 
 pub use migrations::SCHEMA_VERSION;
-pub use moves::TrackMove;
+pub use moves::{MoveScene, TrackMove};
 
 use anyhow::{Context, Result};
 use rusqlite::{params, Connection, OptionalExtension};

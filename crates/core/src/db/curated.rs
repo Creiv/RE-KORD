@@ -9,6 +9,9 @@ use super::text::{date_precision, normalize_date};
 use super::{field, genres, Db};
 use anyhow::Result;
 use rusqlite::{params, Connection, OptionalExtension};
+use serde_json::{json, Value};
+use std::collections::HashMap;
+use std::path::Path;
 
 /// How a curated write meets what the hub already has.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -65,6 +68,52 @@ pub struct CuratedTrackMeta {
     pub user_mask: i64,
     /// See [`CuratedAlbumMeta::removed_mask`].
     pub removed_mask: i64,
+}
+
+/// Fields of a track or an album and their values as the catalog stores them
+/// (`field` bit; null: empty).
+pub type FieldValues = Vec<(i64, Value)>;
+
+impl CuratedTrackMeta {
+    pub fn values(&self) -> FieldValues {
+        let number = |n: Option<i64>| json!(n.filter(|n| *n > 0));
+        vec![
+            (field::TITLE, json!(clean(&self.title))),
+            (field::RELEASE_DATE, json!(clean_date(&self.release_date))),
+            (field::GENRE, json!(clean_genre(&self.genre))),
+            (field::TRACK_NUMBER, number(self.track_number)),
+            (field::DISC_NUMBER, number(self.disc_number)),
+            (field::LYRICS, json!(clean(&self.lyrics))),
+        ]
+    }
+}
+
+impl CuratedAlbumMeta {
+    pub fn values(&self) -> FieldValues {
+        vec![
+            (field::TITLE, json!(clean(&self.title))),
+            (field::RELEASE_DATE, json!(clean_date(&self.release_date))),
+            (field::GENRE, json!(clean_genre(&self.genre))),
+            (field::LABEL, json!(clean(&self.label))),
+            (field::COUNTRY, json!(clean(&self.country))),
+            (
+                field::MUSICBRAINZ,
+                json!(clean(&self.musicbrainz_release_id)),
+            ),
+        ]
+    }
+}
+
+/// What the catalog has of a track or an album that a sidecar can have too.
+#[derive(Debug, Clone, Default)]
+pub struct Curated {
+    pub values: FieldValues,
+    /// `edited_fields`, `user_fields` and `embedded_fields`.
+    pub edited: i64,
+    pub user: i64,
+    pub embedded: i64,
+    pub source: Option<String>,
+    pub url: Option<String>,
 }
 
 fn clean(v: &Option<String>) -> Option<String> {
@@ -728,6 +777,76 @@ fn reopen_emptied(
 }
 
 impl Db {
+    /// The tracks whose file is right in `folder`, by file name. Not the loose
+    /// ones, whose path is not the one of the file: they have no sidecar.
+    pub fn curated_tracks_in(&self, folder: &str) -> Result<HashMap<String, Curated>> {
+        let conn = self.read();
+        // `0` comes right after `/`.
+        let mut stmt = conn.prepare(
+            "SELECT rel_path, edited_fields, user_fields, source, url, title, release_date,
+                    genre, track_number, disc_number, lyrics, embedded_fields, file_path
+             FROM tracks WHERE rel_path > ?1 || '/' AND rel_path < ?1 || '0'",
+        )?;
+        let rows = stmt.query_map(params![folder], |r| {
+            let rel: String = r.get(0)?;
+            let track = Curated {
+                edited: r.get(1)?,
+                user: r.get(2)?,
+                embedded: r.get(11)?,
+                source: r.get(3)?,
+                url: r.get(4)?,
+                values: vec![
+                    (field::TITLE, json!(r.get::<_, String>(5)?)),
+                    (field::RELEASE_DATE, json!(r.get::<_, Option<String>>(6)?)),
+                    (field::GENRE, json!(r.get::<_, Option<String>>(7)?)),
+                    (field::TRACK_NUMBER, json!(r.get::<_, Option<i64>>(8)?)),
+                    (field::DISC_NUMBER, json!(r.get::<_, Option<i64>>(9)?)),
+                    (field::LYRICS, json!(r.get::<_, Option<String>>(10)?)),
+                ],
+            };
+            Ok((rel, r.get::<_, String>(12)?, track))
+        })?;
+        let mut out = HashMap::new();
+        for row in rows {
+            let (rel, file, track) = row?;
+            if let Some((at, name)) = rel.rsplit_once('/') {
+                if at == folder && Path::new(&file).ends_with(&rel) {
+                    out.insert(name.to_string(), track);
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    pub fn curated_album(&self, folder_key: &str) -> Result<Option<Curated>> {
+        Ok(self
+            .read()
+            .query_row(
+                "SELECT edited_fields, user_fields, name, release_date, genre, label, country,
+                        musicbrainz_release_id, embedded_fields
+                 FROM albums WHERE folder_key = ?1",
+                params![folder_key],
+                |r| {
+                    let text = |i: usize| r.get::<_, Option<String>>(i).map(|v| json!(v));
+                    Ok(Curated {
+                        edited: r.get(0)?,
+                        user: r.get(1)?,
+                        embedded: r.get(8)?,
+                        values: vec![
+                            (field::TITLE, text(2)?),
+                            (field::RELEASE_DATE, text(3)?),
+                            (field::GENRE, text(4)?),
+                            (field::LABEL, text(5)?),
+                            (field::COUNTRY, text(6)?),
+                            (field::MUSICBRAINZ, text(7)?),
+                        ],
+                        ..Default::default()
+                    })
+                },
+            )
+            .optional()?)
+    }
+
     /// Write curated album metadata (see [`CuratedWrite`]). Returns true when
     /// anything changed.
     pub fn apply_curated_album(

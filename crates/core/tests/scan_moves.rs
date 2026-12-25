@@ -990,7 +990,7 @@ async fn typed_values_in_the_folder_wait_for_the_disk() {
     let hub = Hub::new("moves-sidecar-away");
     put(&hub.root, "ArtA/One/01.wav", 1000);
     typed(&hub, "ArtA/One", &[("01.wav", "First")]);
-    scan_library(&hub.state.db, &hub.root).unwrap();
+    hub.state.run_scan_blocking().await.unwrap();
     fs::rename(
         hub.root.join("ArtA/One/01.wav"),
         hub.root.join("ArtA/One/1.wav"),

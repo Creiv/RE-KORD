@@ -459,7 +459,10 @@ fn post_scan_metadata(
     root: &std::path::Path,
     folders: Option<&[String]>,
 ) {
-    crate::moves::follow_moves(db, data_dir, Some(root));
+    if !crate::moves::follow_moves(db, data_dir, Some(root)) {
+        // A row under the old name of a file could be read for a new one.
+        return;
+    }
     match crate::backup::auto_import_legacy_once(db, data_dir, root) {
         Ok(Some(_)) => return,
         Ok(None) => {}

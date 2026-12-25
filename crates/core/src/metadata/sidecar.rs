@@ -160,66 +160,6 @@ pub fn mutate_tracks<T>(
     mutate_object(&write, Some(&read), f)
 }
 
-/// Rows of `kord-trackinfo.json` follow files that went from `from` to `to`
-/// (`(old, new)` file names). A row a person edited is never written over.
-pub fn move_track_rows(from: &Path, to: &Path, names: &[(String, String)]) -> Result<()> {
-    if from == to {
-        return mutate_tracks(to, |obj| {
-            // All out first: names may have gone round.
-            let rows: Vec<(&str, Value)> = names
-                .iter()
-                .filter_map(|(old, new)| Some((new.as_str(), obj.remove(old)?)))
-                .collect();
-            let any = !rows.is_empty();
-            for (new, row) in rows {
-                put_row(obj, new, row);
-            }
-            Ok((any, ()))
-        });
-    }
-    let source = read_object(&track_read_path(from));
-    let rows: Vec<(&str, &Value)> = names
-        .iter()
-        .filter_map(|(old, new)| Some((new.as_str(), source.get(old)?)))
-        .collect();
-    if rows.is_empty() {
-        return Ok(());
-    }
-    // Written before it is dropped: stopped in between, a row is there twice.
-    mutate_tracks(to, |obj| {
-        for (new, row) in rows {
-            put_row(obj, new, row.clone());
-        }
-        Ok((true, ()))
-    })?;
-    mutate_tracks(from, |obj| {
-        for (old, _) in names {
-            obj.remove(old);
-        }
-        Ok((true, ()))
-    })
-}
-
-/// A row somebody edited keeps its place.
-fn put_row(obj: &mut serde_json::Map<String, Value>, name: &str, row: Value) {
-    let theirs = obj.get(name).and_then(Value::as_object);
-    if theirs.is_none_or(|there| edited_list(there).is_empty()) {
-        obj.insert(name.to_string(), row);
-    }
-}
-
-/// `kord-albuminfo.json` follows an album whose files went from `from` to
-/// `to`, unless there is one already.
-pub fn move_album_file(from: &Path, to: &Path) -> Result<()> {
-    let source = album_read_path(from);
-    if !source.is_file() || album_read_path(to).is_file() {
-        return Ok(());
-    }
-    write_json_atomic(&to.join(FILE_ALBUM), &read_object(&source))?;
-    let _ = fs::remove_file(from.join(FILE_ALBUM));
-    Ok(())
-}
-
 /// Keys of the rows and the [`field`] bits of their values.
 pub const FIELDS: [(&str, i64); 9] = [
     ("title", field::TITLE),

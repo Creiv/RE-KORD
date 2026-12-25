@@ -1,5 +1,5 @@
 use crate::cover::find_cover_in_dir;
-use crate::db::{Db, TrackMove, TrackRow};
+use crate::db::{Db, MoveScene, TrackMove, TrackRow};
 use crate::embedded::tags::{EmbeddedPicture, EmbeddedTags, ReadRequest};
 use crate::embedded::EmbeddedOptions;
 use crate::layout::{self, is_audio_name, is_excluded_dir, LibraryLayout, LOOSE_ALBUM_FOLDER};
@@ -173,10 +173,11 @@ pub fn scan_library_opts(db: &Db, music_root: &Path, opts: ScanOptions) -> Resul
     let legacy_art = legacy_artwork_map(&root);
     // Before anything is written: a new row at the new path would have to be
     // undone, and the old one would lose what hangs on it.
-    let mut moves = Moves::find(&collected, &known_files, None);
+    let mut moves = Moves::find(db, &root, &collected, &known_files, None)?;
     begin_writing(db)?;
     moves.follow_same_files(db, &mut known_files)?;
-    moves.follow_copies(db, &collected, &mut known_files)?;
+    moves.follow_copies(db, &mut known_files)?;
+    moves.settle_new_files(db)?;
 
     for group in &collected.groups {
         if let Err(err) = index_group(
@@ -193,7 +194,7 @@ pub fn scan_library_opts(db: &Db, music_root: &Path, opts: ScanOptions) -> Resul
             warn!(album = %group.folder_key, error = %err, "album index failed");
         }
     }
-    moves.follow_same_songs(db, &collected, &legacy_art, &opts.embedded, &mut stats)?;
+    moves.follow_same_songs(db, &legacy_art, &opts.embedded, &mut stats)?;
     let moved_tracks = moves.moved;
 
     // Whatever lives under a folder we could not list is "seen": we simply
@@ -395,10 +396,11 @@ pub fn scan_folders(
         known_files.retain(|rel, _| !elsewhere.contains(rel));
         let legacy_art = legacy_artwork_map(&root);
         let mut seen: HashSet<String> = HashSet::new();
-        let mut moves = Moves::find(&collected, &known_files, Some((&prefixes, db)));
+        let mut moves = Moves::find(db, &root, &collected, &known_files, Some(&prefixes))?;
         let was_finished = begin_writing(db)?;
         moves.follow_same_files(db, &mut known_files)?;
-        moves.follow_copies(db, &collected, &mut known_files)?;
+        moves.follow_copies(db, &mut known_files)?;
+        moves.settle_new_files(db)?;
         for group in &collected.groups {
             if let Err(err) = index_group(
                 db,
@@ -414,7 +416,7 @@ pub fn scan_folders(
                 warn!(album = %group.folder_key, error = %err, "album index failed");
             }
         }
-        moves.follow_same_songs(db, &collected, &legacy_art, embedded, &mut stats)?;
+        moves.follow_same_songs(db, &legacy_art, embedded, &mut stats)?;
         moved_tracks = moves.moved;
         for rel in &indexed {
             if !seen.contains(rel)
@@ -487,6 +489,10 @@ struct NewFile<'a> {
 /// Files of the catalog that are gone, and files on disk that are new: what
 /// a rename looks like (see [`crate::moves`]).
 struct Moves<'a> {
+    root: &'a Path,
+    collected: &'a Collected,
+    /// The moves of one scan happened together, however they are found out.
+    scan: String,
     /// Gone from the scanned folders, not matched yet.
     gone: Vec<(String, i64, i64)>,
     new: Vec<NewFile<'a>>,
@@ -494,6 +500,12 @@ struct Moves<'a> {
     /// date: edited in place, or names that went round (01 is now 02, and 02
     /// is 03).
     changed: Vec<(NewFile<'a>, i64, i64)>,
+    /// Paths the catalog did not know before this scan.
+    fresh: HashSet<&'a str>,
+    /// Those of them that were a track's once.
+    used: HashSet<String>,
+    /// All that was matched, old path and new.
+    found: Vec<(String, &'a str)>,
     moved: u64,
 }
 
@@ -508,26 +520,40 @@ impl Collected {
     }
 }
 
+/// The folders a file is in, from its own up to `artist/album`.
+fn folders_above(rel: &str) -> impl Iterator<Item = &str> {
+    rel.rmatch_indices('/')
+        .map(|(i, _)| &rel[..i])
+        .take_while(|folder| folder.contains('/'))
+}
+
 impl<'a> Moves<'a> {
     /// `folders`: only these prefixes were listed. What is missing elsewhere
     /// is then looked up file by file, and only for likely matches.
     fn find(
+        db: &Db,
+        root: &'a Path,
         collected: &'a Collected,
         known: &HashMap<String, (i64, i64)>,
-        folders: Option<(&[String], &Db)>,
-    ) -> Self {
+        folders: Option<&[String]>,
+    ) -> Result<Self> {
         let mut out = Self {
+            root,
+            collected,
+            scan: uuid::Uuid::new_v4().simple().to_string(),
             gone: Vec::new(),
             new: Vec::new(),
             changed: Vec::new(),
+            fresh: HashSet::new(),
+            used: HashSet::new(),
+            found: Vec::new(),
             moved: 0,
         };
         if known.is_empty() {
-            return out;
+            return Ok(out);
         }
-        let listed = |rel: &str| {
-            folders.is_none_or(|(prefixes, _)| prefixes.iter().any(|p| is_under(rel, p)))
-        };
+        let listed =
+            |rel: &str| folders.is_none_or(|prefixes| prefixes.iter().any(|p| is_under(rel, p)));
         let on_disk = &collected.states;
         let mut gone: Vec<(String, i64, i64)> = known
             .iter()
@@ -549,13 +575,14 @@ impl<'a> Moves<'a> {
             };
             match known.get(rel) {
                 None => out.new.push(file),
-                Some(&(s, m)) if m >= 0 && (s, m) != (size, mtime) => {
+                // A row still to be read again has no date to go by.
+                Some(&(s, m)) if s != size || (m >= 0 && m != mtime) => {
                     out.changed.push((file, s, m))
                 }
                 Some(_) => {}
             }
         }
-        if let Some((_, db)) = folders {
+        if folders.is_some() {
             let sizes: HashSet<i64> = out.new.iter().map(|f| f.size).collect();
             let elsewhere = known
                 .iter()
@@ -568,7 +595,12 @@ impl<'a> Moves<'a> {
         }
         gone.sort();
         out.gone = gone;
-        out
+        // Only now: the rows of the new files will say these are in use.
+        if !out.gone.is_empty() || !out.changed.is_empty() {
+            out.used = db.paths_used_once(out.new.iter().map(|f| f.rel))?;
+        }
+        out.fresh = out.new.iter().map(|f| f.rel).collect();
+        Ok(out)
     }
 
     /// `found`: the path in the catalog, and the file that was there.
@@ -581,11 +613,7 @@ impl<'a> Moves<'a> {
         if found.is_empty() {
             return Ok(());
         }
-        let left: HashSet<&str> = found.iter().map(|(old, _)| old.as_str()).collect();
-        let taken: HashSet<&str> = found.iter().map(|(_, f)| f.rel).collect();
-        self.gone.retain(|(rel, ..)| !left.contains(rel.as_str()));
-        self.new.retain(|f| !taken.contains(f.rel));
-        self.changed.retain(|(f, ..)| !taken.contains(f.rel));
+        let replaced: HashSet<&str> = self.changed.iter().map(|(f, ..)| f.rel).collect();
         let moves: Vec<TrackMove<'_>> = found
             .iter()
             .map(|(old, file)| TrackMove {
@@ -593,10 +621,32 @@ impl<'a> Moves<'a> {
                 new_rel: file.rel,
                 new_path: file.path,
                 new_folder: file.folder_key,
+                taken: replaced.contains(file.rel) || self.used.contains(file.rel),
             })
             .collect();
-        let gone: HashSet<&str> = self.gone.iter().map(|g| g.0.as_str()).collect();
-        self.moved += db.move_tracks(&moves, &gone)?;
+        let left: HashSet<&str> = found.iter().map(|(old, _)| old.as_str()).collect();
+        let taken: HashSet<&str> = found.iter().map(|(_, f)| f.rel).collect();
+        self.gone.retain(|(rel, ..)| !left.contains(rel.as_str()));
+        self.new.retain(|f| !taken.contains(f.rel));
+        self.changed.retain(|(f, ..)| !taken.contains(f.rel));
+        // The file of a path that was left is a new one there.
+        let (new, changed) = std::mem::take(&mut self.changed)
+            .into_iter()
+            .partition(|(f, ..)| left.contains(f.rel));
+        self.changed = changed;
+        self.new
+            .extend(Vec::from_iter(new).into_iter().map(|(f, ..)| f));
+        self.found
+            .extend(found.iter().map(|(old, f)| (old.clone(), f.rel)));
+        let (gone_folders, kept_folders) = self.folders();
+        let scene = MoveScene {
+            scan: &self.scan,
+            gone: self.gone.iter().map(|g| g.0.as_str()).collect(),
+            gone_folders,
+            kept_folders,
+        };
+        let moved = db.move_tracks(&moves, &scene)?;
+        self.moved += moved;
         // All out before any goes in: names may have gone round.
         for (old, _) in &found {
             known.remove(old);
@@ -605,6 +655,49 @@ impl<'a> Moves<'a> {
             known.insert(file.rel.to_string(), (file.size, -1));
         }
         Ok(())
+    }
+
+    /// Of the folders the matched files were in or are in now: those that are
+    /// not there any more, and those that still have a file they had.
+    fn folders(&self) -> (HashSet<&str>, HashSet<&str>) {
+        let old: HashSet<&str> = self
+            .found
+            .iter()
+            .flat_map(|(old, _)| folders_above(old))
+            .collect();
+        let gone = old
+            .iter()
+            .copied()
+            .filter(|f| matches!(self.root.join(f).try_exists(), Ok(false)))
+            .collect();
+        let mut all = old;
+        all.extend(self.found.iter().flat_map(|(_, new)| folders_above(new)));
+        let moved: HashSet<&str> = self
+            .found
+            .iter()
+            .flat_map(|(old, new)| [old.as_str(), new])
+            .collect();
+        let mut kept: HashSet<&str> = self
+            .collected
+            .files()
+            .map(|(_, rel, _)| rel)
+            .filter(|rel| !self.fresh.contains(rel) && !moved.contains(rel))
+            .flat_map(folders_above)
+            .filter(|f| all.contains(f))
+            .collect();
+        for (old, new) in &self.found {
+            kept.extend(folders_above(old).filter(|f| is_under(new, f)));
+        }
+        (gone, kept)
+    }
+
+    /// Where a track that left one of these paths went is no longer to be
+    /// told: the path is another file's now.
+    fn settle_new_files(&self, db: &Db) -> Result<()> {
+        if self.new.is_empty() {
+            return Ok(());
+        }
+        db.forget_moves_from(&self.new.iter().map(|f| f.rel).collect())
     }
 
     /// Same size and date under another path.
@@ -628,13 +721,21 @@ impl<'a> Moves<'a> {
             .collect();
         let mut pairs = match_same_file(&olds, &file_ids(&news));
         // An old file is still at its path unless another known one took it: an
-        // edited file with a copy of the original next to it has not moved.
+        // edited file with a copy of the original next to it has not moved. Nor
+        // is it the same one if it does not last as long.
         let first_changed = self.gone.len();
         pairs.retain(|&(o, n)| olds[o].rel != news[n].rel);
+        let mut replaced: HashMap<usize, bool> = HashMap::new();
         loop {
             let before = pairs.len();
             let taken: HashSet<&str> = pairs.iter().map(|&(_, n)| news[n].rel).collect();
-            pairs.retain(|&(o, _)| o < first_changed || taken.contains(olds[o].rel));
+            pairs.retain(|&(o, _)| {
+                o < first_changed
+                    || taken.contains(olds[o].rel)
+                    || *replaced
+                        .entry(o)
+                        .or_insert_with(|| is_another_song(db, &self.changed[o - first_changed].0))
+            });
             if pairs.len() == before {
                 break;
             }
@@ -650,18 +751,14 @@ impl<'a> Moves<'a> {
     /// another disk is a copy and a deletion, and takes its time). Only a
     /// recent copy: an old duplicate is another track, and the one that is
     /// gone may be on a disk that comes back.
-    fn follow_copies(
-        &mut self,
-        db: &Db,
-        collected: &'a Collected,
-        known: &mut HashMap<String, (i64, i64)>,
-    ) -> Result<()> {
+    fn follow_copies(&mut self, db: &Db, known: &mut HashMap<String, (i64, i64)>) -> Result<()> {
         if self.gone.is_empty() {
             return Ok(());
         }
         let name = |rel: &str| rel.rsplit('/').next().unwrap_or(rel).to_string();
         let sizes: HashSet<i64> = self.gone.iter().map(|g| g.1).collect();
-        let copies: Vec<NewFile<'a>> = collected
+        let copies: Vec<NewFile<'a>> = self
+            .collected
             .files()
             .filter_map(|(path, rel, folder_key)| {
                 let &(size, mtime) = known.get(rel)?;
@@ -701,7 +798,6 @@ impl<'a> Moves<'a> {
     fn follow_same_songs(
         &mut self,
         db: &Db,
-        collected: &'a Collected,
         legacy_art: &HashMap<String, PathBuf>,
         embedded: &EmbeddedOptions,
         stats: &mut Stats,
@@ -709,6 +805,7 @@ impl<'a> Moves<'a> {
         if self.gone.is_empty() {
             return Ok(());
         }
+        let collected = self.collected;
         // A scan that was interrupted before this point has read files too.
         let earlier = match db.get_meta(UNFINISHED_KEY)? {
             Some(stamp) => db.tracks_added_since(&stamp)?,
@@ -772,6 +869,16 @@ fn file_ids<'f>(files: &[NewFile<'f>]) -> Vec<FileId<'f>> {
             mtime: f.mtime,
         })
         .collect()
+}
+
+/// Is what is at the path of a track now of another length?
+fn is_another_song(db: &Db, file: &NewFile<'_>) -> bool {
+    let Ok(Some(track)) = db.library_track_by_rel(file.rel) else {
+        return false;
+    };
+    let now = read_audio_meta(file.path, "", "", false, false).duration_ms;
+    let before = track.track.duration_ms;
+    now > 0 && before > 0 && (now - before).abs() > crate::moves::SONG_SLACK_MS
 }
 
 /// Not there any more, as opposed to on a disk that is not mounted: a link
