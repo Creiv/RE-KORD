@@ -48,9 +48,10 @@ are needed to ask for the key.
 - **Where it lives:** a key set in the panel is kept only as its SHA-256 digest in
   `settings.json` (`access_key_sha256`), so a backup carries the digest. A restore never
   opens a protected hub: the key set on it stays, whatever the backup has. A hub without a
-  key takes the backup's and asks for it at once. `REKORD_ACCESS_KEY`, when set, wins over the saved key and locks the
-  panel. If you lose a panel key, remove `access_key_sha256` from `settings.json` and
-  restart, or set `REKORD_ACCESS_KEY`.
+  key takes the backup's and asks for it at once. `REKORD_ACCESS_KEY`, when set, wins over
+  the saved key and locks the panel. If you lose a panel key, or do not know the one a
+  backup brought, remove `access_key_sha256` from `settings.json` and restart, or set
+  `REKORD_ACCESS_KEY`.
 - **Format and fail-closed start:** 32 to 256 characters from `A-Z a-z 0-9 . _ ~ -`
   (generate one with `openssl rand -hex 32`). Weak keys are refused too: fewer than 10
   different characters, or a shorter block written over and over (`aaaa…`, `abab…`, the
@@ -126,7 +127,7 @@ Refusals are `403` with `forbidden_remote` or `forbidden_default_account`.
 
 The **remote-admin switch** (admin panel, *Network › Machine operations › Also allow these
 operations remotely*, or `REKORD_ALLOW_REMOTE_ADMIN=1`) lifts the local requirement. It can
-only be turned on from the hub computer, and restoring a backup never turns it on.
+only be turned on from the hub computer, and restoring a backup leaves it as it is.
 
 With the switch on, anyone who reaches the hub, **including through the tunnel**, can use
 the Default account to change the music folder, delete files, read backups (which contain

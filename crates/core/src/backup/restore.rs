@@ -221,9 +221,10 @@ impl RestoredSettings {
 }
 
 /// Put the backup's `settings.json` in place of this hub's, except for what
-/// belongs to this machine: remote admin stays off and the access key set here
-/// stays set. A hub without a key takes the backup's, at once: a backup of a
-/// protected hub must not come back as an open one.
+/// belongs to this machine: remote admin stays as it is here (it can be turned on
+/// only from the hub machine) and the access key set here stays set. A hub without
+/// a key takes the backup's, at once: a backup of a protected hub must not come
+/// back as an open one.
 fn restore_settings(state: &AppState, raw: &str) -> Result<RestoredSettings> {
     use crate::access_key::{AccessGate, KeySource};
     let Some(mut settings) = legacy_config::sanitize_restored_settings(raw) else {
@@ -249,8 +250,14 @@ fn restore_settings(state: &AppState, raw: &str) -> Result<RestoredSettings> {
         (None, Some(_)) => Some(KeyOutcome::Restored),
         (None, None) => None,
     };
+    if from_env && mine.is_none() && theirs.is_some() {
+        info!(
+            "restore: the backup's access key is saved; REKORD_ACCESS_KEY decides while it is set"
+        );
+    }
     let digest = mine.or(theirs);
-    let body = settings.to_json(digest.as_deref())?;
+    let remote_admin = cfg.saved_allow_remote_admin();
+    let body = settings.to_json(digest.as_deref(), remote_admin)?;
 
     let dest = cfg.settings_path();
     if let Some(parent) = dest.parent() {
@@ -285,11 +292,12 @@ fn restore_settings(state: &AppState, raw: &str) -> Result<RestoredSettings> {
         }
         None => {}
     }
-    if settings.had_remote_admin {
-        warn!("restore: backup had allow_remote_admin=true; reset to false on this machine");
+    let remote_admin_ignored = settings.had_remote_admin && !remote_admin;
+    if remote_admin_ignored {
+        warn!("restore: backup had allow_remote_admin=true; it stays off on this machine");
     }
     Ok(RestoredSettings {
-        remote_admin_ignored: settings.had_remote_admin,
+        remote_admin_ignored,
         access_key: outcome,
     })
 }

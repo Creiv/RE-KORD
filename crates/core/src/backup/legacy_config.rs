@@ -207,7 +207,7 @@ pub fn import_legacy_config_from(cfg: &mut AppConfig, path: &Path) -> Option<Leg
 #[derive(Debug)]
 pub struct BackupSettings {
     values: serde_json::Map<String, Value>,
-    /// The backup allowed machine operations from remote clients; it no longer does.
+    /// The hub that made the backup allowed machine operations from remote clients.
     pub had_remote_admin: bool,
     /// Digest of the access key of the hub that made the backup, as found.
     pub access_key_digest: Option<String>,
@@ -215,11 +215,12 @@ pub struct BackupSettings {
 
 impl BackupSettings {
     /// The file to write, asking for the access key with this digest (or none).
-    pub fn to_json(&self, access_key_digest: Option<&str>) -> Result<String> {
+    pub fn to_json(&self, access_key_digest: Option<&str>, remote_admin: bool) -> Result<String> {
         let mut values = self.values.clone();
         if let Some(hex) = access_key_digest {
             values.insert("access_key_sha256".into(), Value::from(hex));
         }
+        values.insert("allow_remote_admin".into(), Value::Bool(remote_admin));
         Ok(serde_json::to_string_pretty(&values)?)
     }
 }
@@ -233,9 +234,7 @@ pub fn sanitize_restored_settings(raw: &str) -> Option<BackupSettings> {
     let Value::Object(mut values) = value else {
         return None;
     };
-    if values.contains_key("allow_remote_admin") {
-        values.insert("allow_remote_admin".into(), Value::Bool(false));
-    }
+    values.remove("allow_remote_admin");
     values.remove("access_key_sha256");
     Some(BackupSettings {
         values,
@@ -317,12 +316,15 @@ mod tests {
         let s =
             sanitize_restored_settings(r#"{"music_root":"/m","allow_remote_admin":true}"#).unwrap();
         assert!(s.had_remote_admin);
-        let v: Value = serde_json::from_str(&s.to_json(None).unwrap()).unwrap();
+        let v: Value = serde_json::from_str(&s.to_json(None, false).unwrap()).unwrap();
         assert_eq!(v["allow_remote_admin"], Value::Bool(false));
         assert_eq!(v["music_root"], Value::from("/m"));
 
         let s = sanitize_restored_settings(r#"{"music_root":"/m"}"#).unwrap();
         assert!(!s.had_remote_admin);
+        // Turned on here: a backup does not turn it off either.
+        let v: Value = serde_json::from_str(&s.to_json(None, true).unwrap()).unwrap();
+        assert_eq!(v["allow_remote_admin"], Value::Bool(true));
     }
 
     #[test]
@@ -330,9 +332,12 @@ mod tests {
         let raw = r#"{"access_key_sha256":" ab12 ","cloudflareLoggedIn":true}"#;
         let s = sanitize_restored_settings(raw).unwrap();
         assert_eq!(s.access_key_digest.as_deref(), Some("ab12"));
-        let v: Value = serde_json::from_str(&s.to_json(None).unwrap()).unwrap();
-        assert_eq!(v, serde_json::json!({ "cloudflareLoggedIn": true }));
-        let v: Value = serde_json::from_str(&s.to_json(Some("cd34")).unwrap()).unwrap();
+        let v: Value = serde_json::from_str(&s.to_json(None, false).unwrap()).unwrap();
+        assert_eq!(
+            v,
+            serde_json::json!({ "cloudflareLoggedIn": true, "allow_remote_admin": false })
+        );
+        let v: Value = serde_json::from_str(&s.to_json(Some("cd34"), false).unwrap()).unwrap();
         assert_eq!(v["access_key_sha256"], "cd34");
     }
 

@@ -900,7 +900,8 @@ cookies, so keep it private.
   "Restore…"*. The hub's settings, accounts and personal data are replaced; accounts are
   matched by name. Legacy RE-KORD backups are recognised automatically. The music folder
   must exist at the path recorded in the backup; if it does not, nothing is changed. The
-  access key set on this hub stays; a hub without one takes the backup's, and asks for it.
+  access key set on this hub stays, and so does remote administration; a hub without a key
+  takes the backup's, and asks for it.
 - **Theme files** exported from *Settings › Interface* are applied with **"Upload theme"**
   by any account; they change only that account's theme.
 

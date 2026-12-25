@@ -497,6 +497,11 @@ impl AppConfig {
         self.write_persisted(&s)
     }
 
+    /// The choice saved on this hub, whatever the environment says.
+    pub fn saved_allow_remote_admin(&self) -> bool {
+        self.read_persisted().allow_remote_admin.unwrap_or(false)
+    }
+
     pub fn save_allow_remote_admin(&mut self, enabled: bool) -> Result<()> {
         self.allow_remote_admin = enabled;
         let mut s = self.read_persisted();

@@ -186,6 +186,8 @@ async fn async_main(args: Args) -> Result<()> {
                 scanned_tracks = report.scanned_tracks,
                 album_meta_merged = report.album_meta_merged,
                 track_meta_merged = report.track_meta_merged,
+                // "kept" or "restored": which key the hub asks for from now on.
+                access_key = report.access_key.unwrap_or("unchanged"),
                 "restore finished"
             );
             if args.restore_exit {

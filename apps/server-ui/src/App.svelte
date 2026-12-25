@@ -77,6 +77,10 @@
     </header>
 
     {#if admin.keyNeeded}
+      <!-- A restore just made the hub ask for the backup's key: say so here too. -->
+      {#if admin.message}
+        <Banner tone="ok">{admin.message}</Banner>
+      {/if}
       <!-- The hub wants an access key: nothing else can load without it. -->
       {#key `${admin.keyNeeded}:${admin.keyRetryAfter ?? ""}`}
         <AccessKeyPrompt

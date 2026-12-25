@@ -8,7 +8,7 @@ mod support;
 use axum::http::{Method, StatusCode};
 use rekord_core::access_key::{AccessGate, KeySource};
 use rekord_core::backup::{build_backup_zip, restore_backup_zip};
-use rekord_core::{prepare_hub_state, HubOptions};
+use rekord_core::{prepare_hub_state, AppState, HubOptions};
 use serde_json::{json, Value};
 use std::io::Write;
 use support::{req, From, Hub};
@@ -43,16 +43,20 @@ fn running_key_is(hub: &Hub, key: &str) -> bool {
         .is_some_and(|gate| gate.matches(key))
 }
 
-/// The key asked for by the same data folder after a restart.
-fn key_after_restart_is(hub: &Hub, key: &str) -> bool {
+/// The same data folder after a restart.
+fn restarted(hub: &Hub) -> AppState {
     let opts = HubOptions {
         bind: "127.0.0.1:0".parse().unwrap(),
         data_dir: hub.data.clone(),
         client_ui_dir: None,
         admin_ui_dir: None,
     };
-    let state = prepare_hub_state(&opts, None, None).unwrap();
-    let gate = state.access_key.current();
+    prepare_hub_state(&opts, None, None).unwrap()
+}
+
+/// The key asked for by the same data folder after a restart.
+fn key_after_restart_is(hub: &Hub, key: &str) -> bool {
+    let gate = restarted(hub).access_key.current();
     gate.is_some_and(|gate| gate.matches(key))
 }
 
@@ -243,6 +247,35 @@ async fn a_refused_restore_changes_nothing() {
         .count();
     assert_eq!(copies, 0);
     assert!(!activity(&hub).contains("\"old\""));
+}
+
+/// Only the hub machine can turn it on: whoever runs a hub from afar would have
+/// lost it at the next restart, without a word.
+#[tokio::test]
+async fn remote_admin_turned_on_here_stays_on_and_the_backups_is_not_taken() {
+    for (mine, theirs, told) in [
+        (Some(true), json!(false), false),
+        (Some(true), Value::Null, false),
+        (Some(true), json!(true), false),
+        (Some(false), json!(true), true),
+        (None, json!(true), true),
+    ] {
+        let hub = Hub::new("restore-remote-admin");
+        if let Some(on) = mine {
+            let mut cfg = hub.state.config.lock().unwrap();
+            cfg.save_allow_remote_admin(on).unwrap();
+        }
+        let root = hub.root.to_string_lossy().into_owned();
+        let settings = json!({ "music_root": root, "allow_remote_admin": theirs });
+
+        restore(&hub, zip_with_settings(&root, &settings.to_string())).await;
+
+        let case = format!("here {mine:?}, backup {theirs}");
+        let on = restarted(&hub).config.lock().unwrap().allow_remote_admin;
+        assert_eq!(on, mine == Some(true), "{case}");
+        let log = activity(&hub);
+        assert_eq!(log.contains("remoteAdminIgnored"), told, "{case}: {log}");
+    }
 }
 
 /// The notes on what was not taken from the backup survive the backup's own log.
