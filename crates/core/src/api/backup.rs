@@ -274,16 +274,13 @@ pub(super) async fn upload_restore(
         false,
     );
     // Restore unzips and rewrites the DB/library: keep it off the async workers.
+    // It goes on if the page leaves, so the job is settled there and not here.
     let handle = tokio::runtime::Handle::current();
     let st = state.clone();
     let restored = tokio::task::spawn_blocking(move || {
-        handle.block_on(crate::backup::restore_backup(&st, file))
-    })
-    .await
-    .unwrap_or_else(|e| Err(anyhow::anyhow!(e.to_string())));
-    match restored {
-        Ok(report) => {
-            job.finish_coded(
+        let restored = handle.block_on(crate::backup::restore_backup(&st, file));
+        match &restored {
+            Ok(report) => job.finish_coded(
                 "restore.done",
                 json!({
                     "tracks": report.scanned_tracks,
@@ -294,12 +291,17 @@ pub(super) async fn upload_restore(
                     "{} tracce, {} preferiti, {} playlist",
                     report.scanned_tracks, report.favorites, report.playlists
                 ),
-            );
-            ok(report).into_response()
+            ),
+            Err(e) => job.fail(e.to_string()),
         }
+        restored
+    })
+    .await
+    .unwrap_or_else(|e| Err(anyhow::anyhow!(e.to_string())));
+    match restored {
+        Ok(report) => ok(report).into_response(),
         Err(e) => {
             let msg = e.to_string();
-            job.fail(msg.clone());
             let (status, code) = if msg == "open backup zip" {
                 (StatusCode::BAD_REQUEST, "not_a_zip")
             } else if msg.contains("unsupported")

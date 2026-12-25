@@ -11,10 +11,12 @@ use rekord_core::backup::{
     build_backup_zip, legacy_import_pending, restore_backup_zip, sync_legacy_library_data,
     LegacyAccountStatus,
 };
+use rekord_core::jobs::JobStatus;
 use rekord_core::podcasts::store::{self, NewSource, SourceKind};
 use serde_json::json;
 use std::io::{Cursor, Read, Write};
 use std::path::Path;
+use std::time::Duration;
 use support::{multipart_file, req, From, Hub};
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipArchive, ZipWriter};
@@ -272,6 +274,59 @@ async fn a_backup_goes_down_and_up_through_the_panel() {
     );
     assert_eq!(scratch_files(&new.data), Vec::<String>::new());
     assert!(!new.state.is_scanning());
+}
+
+/// The limit of a theme is not for the owner's backup.
+#[tokio::test]
+async fn a_full_restore_has_no_limit() {
+    let hub = Hub::new("bk-large");
+    let root = hub.root.to_string_lossy();
+    let manifest = json!({ "kordBackup": 3, "createdAt": "", "libraryRoot": root }).to_string();
+    let cover = vec![7u8; 40 * 1024 * 1024];
+    let mut zip = ZipWriter::new(Cursor::new(Vec::new()));
+    let stored = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
+    for (name, body) in [
+        ("config/manifest.json", manifest.as_bytes()),
+        ("libraries/shared/Artist/Album/cover.jpg", &cover),
+    ] {
+        zip.start_file(name, stored).unwrap();
+        zip.write_all(body).unwrap();
+    }
+    let zip = zip.finish().unwrap().into_inner();
+    let res = upload(&hub, From::Local, &zip).await;
+    assert_eq!(res.status, StatusCode::OK, "{}", res.json());
+    let back = std::fs::metadata(hub.root.join("Artist/Album/cover.jpg")).unwrap();
+    assert_eq!(back.len(), cover.len() as u64);
+}
+
+/// A restore goes on when the page that asked for it leaves: Jobs says how it
+/// ended, not that it was interrupted.
+#[tokio::test]
+async fn a_restore_whose_page_left_is_still_followed() {
+    let hub = Hub::new("bk-left");
+    let (zip, _) = build_backup_zip(&hub.state).unwrap();
+    let job = || hub.state.jobs.list().into_iter().next();
+    {
+        let asked = upload(&hub, From::Local, &zip);
+        let started = async {
+            while job().is_none() {
+                tokio::task::yield_now().await;
+            }
+        };
+        tokio::select! {
+            biased;
+            () = started => {}
+            res = asked => panic!("answered already: {}", res.json()),
+        }
+    }
+    for _ in 0..200 {
+        if job().unwrap().status != JobStatus::Running {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    let ended = job().unwrap();
+    assert_eq!(ended.status, JobStatus::Done, "{ended:?}");
 }
 
 /// From another device only a theme may be sent, up to 32 MB: more is refused
