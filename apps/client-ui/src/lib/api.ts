@@ -683,6 +683,15 @@ export const api = {
       `/api/v1/library/changes?lyrics=0${since ? `&since=${encodeURIComponent(since)}` : ""}`,
       { timeoutMs: 30_000, ...opts },
     ),
+  /**
+   * Where the tracks at these paths are now, for those renamed or moved on the
+   * hub's disk. A hub before 6.0 does not know.
+   */
+  movedTracks: (relPaths: string[]) =>
+    request<{ moved: Record<string, string> }>("/api/v1/library/moved", {
+      method: "POST",
+      body: JSON.stringify({ relPaths }),
+    }),
   /** Hub caps the limit at 500; the list is windowed, so ask for the full page. */
   search: (q: string, limit = 500, opts?: CallOptions) =>
     request<Track[]>(
