@@ -27,7 +27,7 @@ export type ChartLoaderDeps = {
     onProgress?: AnalyzeProgress,
     signal?: AbortSignal,
   ) => Promise<ChartSet>;
-  peekCached: (relPath: string) => ChartSet | null;
+  peekCached: (track: AnalyzableTrack) => ChartSet | null;
   prefetch?: (track: AnalyzableTrack) => void;
   errorCodeOf?: (err: unknown) => RhythmErrorCode;
 };
@@ -76,7 +76,7 @@ export class ChartLoader {
 
     this.cancel();
     const gen = ++this.gen;
-    const cached = this.deps.peekCached(relPath);
+    const cached = this.deps.peekCached(track);
     if (cached) {
       this.pendingRelPath = null;
       this.set({

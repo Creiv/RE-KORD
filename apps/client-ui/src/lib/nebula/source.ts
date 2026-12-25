@@ -22,7 +22,7 @@ function tagBpm(t: Track): number | null {
 export function nebulaInputsFromTracks(
   tracks: readonly Track[],
   savedMoods: Record<string, string[]>,
-  chartBpm?: (relPath: string) => number | null,
+  chartBpm?: (track: Track) => number | null,
 ): NebulaSourceTrack[] {
   return tracks.map((t) => ({
     relPath: t.rel_path,
@@ -32,7 +32,7 @@ export function nebulaInputsFromTracks(
     durationMs: t.duration_ms,
     genre: t.genre ?? null,
     moods: resolveTrackMoods(t.id, t.rel_path, savedMoods),
-    bpm: tagBpm(t) ?? chartBpm?.(t.rel_path) ?? null,
+    bpm: tagBpm(t) ?? chartBpm?.(t) ?? null,
     source: t,
   }));
 }

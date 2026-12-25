@@ -3,7 +3,7 @@
  * Sonic Nebula, that want the real tempo of tracks Plectr already analysed).
  * Nothing is analysed here: tracks never played in Plectr have no entry.
  */
-import { chartCacheKey, chartCacheScopePrefix } from "./cacheKey";
+import { chartCacheKey, chartCacheScopePrefix, type ChartTrack } from "./cacheKey";
 import { listDiskCharts, peekMemoryChart } from "./chartCache";
 import type { ChartSet } from "./types";
 
@@ -17,12 +17,12 @@ function bpmOf(chartSet: ChartSet | null | undefined): number | undefined {
 }
 
 /** BPM of a track whose chart is in the in-memory cache (synchronous, no LRU touch). */
-export function getCachedBpm(relPath: string): number | undefined {
-  return bpmOf(peekMemoryChart(chartCacheKey(relPath)));
+export function getCachedBpm(track: ChartTrack): number | undefined {
+  return bpmOf(peekMemoryChart(chartCacheKey(track)));
 }
 
 /**
- * rel_path → BPM for every chart cached on this device for the current hub
+ * `chartTrackKey` → BPM for every chart cached on this device for the current hub
  * (IndexedDB + memory). Side-effect free: no analysis, no LRU refresh.
  */
 export async function readAllCachedBpm(): Promise<Map<string, number>> {
