@@ -213,9 +213,10 @@ editor. At the next scan RE-KORD recognises the same files under the new name, a
 favourites, playlists, play counts, moods, shuffle exclusions, Plectr records and the details
 you typed (or emptied) stay with them, also when names are swapped, tracks are renumbered or
 two folders are put together. Files whose tags were rewritten at the same time are recognised
-by title and length, or by their exact length alone if they stay in the same album. One that
-goes to another album with another title and other tags, or that cannot be told apart from
-another, counts as new.
+by title and length. With another title too, one that stays in the same album is recognised by
+its exact length when something else says so: a name or a number in common, or other files that
+moved the same way. One that goes to another album with another title and other tags, or that
+cannot be told apart from another, counts as new.
 
 A new file with the very same path as one you deleted takes its place, and finds what was kept
 for it. A file you moved there does not: it brings its own.
