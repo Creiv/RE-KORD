@@ -1,9 +1,11 @@
 //! Catalog rows that follow a renamed or moved file (see [`crate::moves`]).
 
+use super::keys::{track_key, TrackKey};
 use super::{field, Db};
-use crate::moves::{PendingMoves, SongId, PENDING_KEY};
+use crate::moves::{remember, PendingMoves, SongId, MOVED_KEY, PENDING_KEY};
 use anyhow::Result;
 use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
+use serde::{de::DeserializeOwned, Serialize};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path;
 
@@ -158,11 +160,11 @@ fn move_albums(
     Ok(out)
 }
 
-fn read_pending(conn: &Connection) -> Result<PendingMoves> {
+fn read_meta<T: DeserializeOwned + Default>(conn: &Connection, key: &str) -> Result<T> {
     let raw: Option<String> = conn
         .query_row(
             "SELECT value FROM library_meta WHERE key = ?1",
-            params![PENDING_KEY],
+            params![key],
             |r| r.get(0),
         )
         .optional()?;
@@ -171,20 +173,28 @@ fn read_pending(conn: &Connection) -> Result<PendingMoves> {
         .unwrap_or_default())
 }
 
+fn write_meta<T: Serialize>(conn: &Connection, key: &str, value: &T) -> Result<()> {
+    conn.execute(
+        "INSERT INTO library_meta(key, value) VALUES (?1, ?2)
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        params![key, serde_json::to_string(value)?],
+    )?;
+    Ok(())
+}
+
+fn read_pending(conn: &Connection) -> Result<PendingMoves> {
+    read_meta(conn, PENDING_KEY)
+}
+
 fn write_pending(conn: &Connection, pending: &PendingMoves) -> Result<()> {
     if pending.is_empty() {
         conn.execute(
             "DELETE FROM library_meta WHERE key = ?1",
             params![PENDING_KEY],
         )?;
-    } else {
-        conn.execute(
-            "INSERT INTO library_meta(key, value) VALUES (?1, ?2)
-             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-            params![PENDING_KEY, serde_json::to_string(pending)?],
-        )?;
+        return Ok(());
     }
-    Ok(())
+    write_meta(conn, PENDING_KEY, pending)
 }
 
 impl Db {
@@ -199,6 +209,7 @@ impl Db {
         let mut conn = self.lock();
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let mut pending = read_pending(&tx)?;
+        let followed = pending.tracks.len();
         let mut left: BTreeMap<i64, HashMap<&str, usize>> = BTreeMap::new();
         let mut done = 0;
         for mv in moves {
@@ -244,8 +255,32 @@ impl Db {
         }
         pending.albums.extend(move_albums(&tx, &left)?);
         write_pending(&tx, &pending)?;
+        if done > 0 {
+            let mut log: Vec<(String, String)> = read_meta(&tx, MOVED_KEY)?;
+            remember(&mut log, &pending.tracks[followed..]);
+            write_meta(&tx, MOVED_KEY, &log)?;
+        }
         tx.commit()?;
         Ok(done)
+    }
+
+    /// The tracks that used to be at these paths and were seen moving, by old
+    /// path. A path the catalog has now is its own.
+    pub fn tracks_moved_from(&self, paths: &[String]) -> Result<Vec<(String, TrackKey)>> {
+        let conn = self.read();
+        let log: Vec<(String, String)> = read_meta(&conn, MOVED_KEY)?;
+        let log: HashMap<String, String> = log.into_iter().collect();
+        let mut out = Vec::new();
+        for old in paths {
+            let Some(new) = log.get(old) else { continue };
+            if track_id(&conn, old)?.is_some() {
+                continue;
+            }
+            if let Some(track) = track_key(&conn, new)? {
+                out.push((old.clone(), track));
+            }
+        }
+        Ok(out)
     }
 
     /// Moves the accounts' files have not followed yet.

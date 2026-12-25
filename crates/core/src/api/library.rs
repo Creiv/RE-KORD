@@ -6,6 +6,7 @@ use crate::db::{Db, LibraryTrack};
 use crate::selection::SelectionScope;
 use crate::studio::blocking;
 use serde_json::Value;
+use std::collections::BTreeMap;
 
 #[derive(Deserialize)]
 pub(super) struct ListQuery {
@@ -178,6 +179,45 @@ fn changed_track(track: &LibraryTrack, lyrics: bool) -> Value {
         }
     }
     row
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct MovedBody {
+    rel_paths: Vec<String>,
+}
+
+/// Where the tracks at these paths went, among those the account sees: for
+/// what a client keeps by path and was closed when the files were renamed.
+/// A read, asked with a body for the paths.
+pub(super) async fn library_moved(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(aq): Query<AccountQuery>,
+    Json(body): Json<MovedBody>,
+) -> impl IntoResponse {
+    let account_id = account_or_err!(&state, &headers, &aq);
+    let sel = match load_selection(&state, &account_id) {
+        Ok(s) => s,
+        Err(e) => return err(StatusCode::INTERNAL_SERVER_ERROR, e),
+    };
+    let db = state.db.clone();
+    let found = blocking(move || {
+        let scope = SelectionScope::load(&db, sel)?;
+        let mut moved = db.tracks_moved_from(&body.rel_paths)?;
+        moved.retain(|(_, track)| scope.has_track(&track.rel_path, track.album_id));
+        Ok(moved)
+    });
+    match found.await {
+        Ok(moved) => {
+            let moved: BTreeMap<String, String> = moved
+                .into_iter()
+                .map(|(old, track)| (old, track.rel_path))
+                .collect();
+            ok(json!({ "moved": moved })).into_response()
+        }
+        Err(e) => internal(e.to_string()),
+    }
 }
 
 /// Delta since a revision cursor: updated tracks + removed rel paths, only

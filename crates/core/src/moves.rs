@@ -34,6 +34,11 @@ const MAX_ALIKE: usize = 200;
 
 /// `library_meta` key: moves the accounts' files have not followed yet.
 pub(crate) const PENDING_KEY: &str = "pending_moves";
+/// `library_meta` key: where the files went, for the clients that were closed
+/// meanwhile (see [`remember`]).
+pub(crate) const MOVED_KEY: &str = "moved_files";
+/// A library of this size can be moved as a whole and still be remembered.
+const MAX_REMEMBERED: usize = 20_000;
 
 /// A file as the catalog last saw it, or as it is on disk now.
 #[derive(Debug, Clone)]
@@ -208,6 +213,27 @@ fn final_paths(pairs: &[(String, String)]) -> HashMap<&str, &str> {
     out
 }
 
+/// Add the moves of a scan to the list of every path that was left, with the
+/// place of now. A path left again, or taken by another file, has nothing more
+/// to say of the file that was there before.
+pub(crate) fn remember(log: &mut Vec<(String, String)>, moves: &[(String, String)]) {
+    let to: HashMap<&str, &str> = moves
+        .iter()
+        .map(|(old, new)| (old.as_str(), new.as_str()))
+        .collect();
+    let taken: HashSet<&str> = to.values().copied().collect();
+    for (_, now) in log.iter_mut() {
+        if let Some(new) = to.get(now.as_str()) {
+            *now = new.to_string();
+        }
+    }
+    log.retain(|(old, now)| {
+        old != now && !to.contains_key(old.as_str()) && !taken.contains(old.as_str())
+    });
+    log.extend(moves.iter().cloned());
+    log.drain(..log.len().saturating_sub(MAX_REMEMBERED));
+}
+
 fn recorded(db: &Db) -> Option<PendingMoves> {
     match db.pending_moves() {
         Ok(p) => Some(p).filter(|p| !p.is_empty()),
@@ -333,11 +359,12 @@ fn move_keys(
         .filter(|k| moved.contains_key(k.as_str()))
         .cloned()
         .collect();
-    for old in &olds {
-        let Some(value) = map.remove(old) else {
-            continue;
-        };
-        let new = moved[old.as_str()];
+    // All out first: a new path may be one that another file is leaving.
+    let leaving: Vec<(&str, Value)> = olds
+        .iter()
+        .filter_map(|old| Some((moved[old.as_str()], map.remove(old)?)))
+        .collect();
+    for (new, value) in leaving {
         let joined = match map.remove(new) {
             Some(there) => merge(there, value),
             None => value,
@@ -381,6 +408,65 @@ fn move_in_value(value: &mut Value, moved: &HashMap<&str, &str>) -> bool {
     }
 }
 
+/// The better of two Plectr records of a track, as the client joins them
+/// (`pickBetterRaw` in `plectr/records.ts`): score, then accuracy; a full
+/// combo stays a full combo. One from before the reset counts for nothing.
+fn better_record(there: Value, moved: Value, reset_at: Option<&str>) -> Value {
+    let fresh = |v: &Value| {
+        reset_at.is_none_or(|reset| v["updatedAt"].as_str().is_some_and(|at| at > reset))
+    };
+    match (fresh(&there), fresh(&moved)) {
+        (true, false) => return there,
+        (false, true) => return moved,
+        _ => {}
+    }
+    let rank = |v: &Value| {
+        let number = |key: &str| v[key].as_f64().unwrap_or(0.0);
+        (number("score"), number("accuracy"))
+    };
+    let flags = ["fc", "ap"].map(|flag| (flag, there[flag] == true || moved[flag] == true));
+    let mut best = if rank(&moved) > rank(&there) {
+        moved
+    } else {
+        there
+    };
+    if let Some(best) = best.as_object_mut() {
+        for (flag, _) in flags.iter().filter(|(_, on)| *on) {
+            best.insert(flag.to_string(), Value::Bool(true));
+        }
+    }
+    best
+}
+
+/// Plectr keeps its records in objects keyed by path: `bests`, and
+/// `byDifficulty` with one per level. Nowhere else in the settings is a key a
+/// path, whatever it looks like.
+fn move_in_plectr(store: &mut Value, moved: &HashMap<&str, &str>) -> bool {
+    let reset_at = store["resetAt"].as_str().map(str::to_string);
+    let better = |there, moved| better_record(there, moved, reset_at.as_deref());
+    let mut changed = false;
+    if let Some(bests) = store.get_mut("bests").and_then(Value::as_object_mut) {
+        changed |= move_keys(bests, moved, better);
+    }
+    if let Some(levels) = store.get_mut("byDifficulty").and_then(Value::as_object_mut) {
+        changed |= move_keys(levels, moved, |there, moved| match (there, moved) {
+            (Value::Object(mut there), Value::Object(moved)) => {
+                for (level, record) in moved {
+                    let joined = match there.remove(&level) {
+                        Some(cur) => better(cur, record),
+                        None => record,
+                    };
+                    there.insert(level, joined);
+                }
+                Value::Object(there)
+            }
+            (there, moved) if there.is_object() || !moved.is_object() => there,
+            (_, moved) => moved,
+        });
+    }
+    changed
+}
+
 fn move_in_state(
     state: &mut UserStateV1,
     tracks: &HashMap<&str, &str>,
@@ -395,7 +481,11 @@ fn move_in_state(
     let settings = state.settings.values_mut().fold(false, |hit, v| {
         move_in_value(v, tracks) | move_in_value(v, albums) | hit
     });
-    plays | moods | recent | excluded | settings
+    let records = state
+        .settings
+        .get_mut("plectr")
+        .is_some_and(|store| move_in_plectr(store, tracks));
+    plays | moods | recent | excluded | settings | records
 }
 
 /// Artists and albums of the catalog after the scan.
@@ -613,6 +703,101 @@ mod tests {
         );
         assert_eq!(state.settings["legacyExcludedAlbumKeys"], json!(["A/C"]));
         assert!(!move_in_state(&mut state, &tracks, &albums), "only once");
+    }
+
+    #[test]
+    fn two_moves_followed_at_once_do_not_mix() {
+        let moved = pairs(&[("b", "c"), ("a", "b")]);
+        let mut state = UserStateV1::default();
+        state.play_counts.insert("a".into(), json!(1));
+        state.play_counts.insert("b".into(), json!(20));
+        assert!(move_in_state(
+            &mut state,
+            &final_paths(&moved),
+            &HashMap::new()
+        ));
+        assert_eq!(json!(state.play_counts), json!({ "b": 1, "c": 20 }));
+    }
+
+    /// `[score, accuracy, day]` of a Plectr record.
+    fn best(score: i64, accuracy: f64, day: u8) -> Value {
+        let at = format!("2026-01-{day:02}T00:00:00.000Z");
+        json!({ "score": score, "accuracy": accuracy, "hits": 1, "updatedAt": at })
+    }
+
+    fn move_records(plectr: Value) -> Value {
+        let moved = pairs(&[("old", "new")]);
+        let mut state = UserStateV1::default();
+        state.settings.insert("plectr".into(), plectr);
+        assert!(move_in_state(
+            &mut state,
+            &final_paths(&moved),
+            &HashMap::new()
+        ));
+        state.settings["plectr"].clone()
+    }
+
+    #[test]
+    fn plectr_records_of_the_same_track_are_joined() {
+        let mut full_combo = best(5, 0.5, 2);
+        full_combo["fc"] = json!(true);
+        let mut joined = best(9, 0.9, 1);
+        joined["fc"] = json!(true);
+        let after = move_records(json!({
+            "bests": { "old": best(9, 0.9, 1), "new": full_combo, "else": best(1, 0.1, 1) },
+            "byDifficulty": {
+                "old": { "easy": best(3, 0.3, 1), "hard": best(9, 0.8, 1) },
+                "new": { "easy": best(5, 0.5, 2), "hard": best(9, 0.9, 2), "expert": best(1, 0.1, 2) },
+            },
+            "keys": { "old": "d" },
+        }));
+        assert_eq!(
+            after,
+            json!({
+                "bests": { "new": joined, "else": best(1, 0.1, 1) },
+                "byDifficulty": {
+                    "new": { "easy": best(5, 0.5, 2), "hard": best(9, 0.9, 2), "expert": best(1, 0.1, 2) },
+                },
+                "keys": { "old": "d" },
+            })
+        );
+    }
+
+    #[test]
+    fn a_plectr_record_from_before_a_reset_beats_none_after_it() {
+        let after = move_records(json!({
+            "resetAt": "2026-01-10T00:00:00.000Z",
+            "bests": { "old": best(900, 0.9, 1), "new": best(5, 0.5, 11) },
+            "byDifficulty": {
+                "old": { "easy": best(5, 0.5, 11) }, "new": { "easy": best(900, 0.9, 1) },
+            },
+        }));
+        assert_eq!(after["bests"], json!({ "new": best(5, 0.5, 11) }));
+        assert_eq!(
+            after["byDifficulty"],
+            json!({ "new": { "easy": best(5, 0.5, 11) } })
+        );
+    }
+
+    #[test]
+    fn the_list_of_moves_says_where_a_file_is_now() {
+        let mut log = Vec::new();
+        remember(&mut log, &pairs(&[("a", "b"), ("x", "y")]));
+        remember(&mut log, &pairs(&[("b", "c")]));
+        assert_eq!(log, pairs(&[("a", "c"), ("x", "y"), ("b", "c")]));
+        remember(&mut log, &pairs(&[("y", "x")]));
+        assert_eq!(log, pairs(&[("a", "c"), ("b", "c"), ("y", "x")]), "back");
+        remember(&mut log, &pairs(&[("n", "a")]));
+        assert_eq!(
+            log,
+            pairs(&[("b", "c"), ("y", "x"), ("n", "a")]),
+            "a new file"
+        );
+        let many: Vec<_> = (0..MAX_REMEMBERED)
+            .map(|i| (format!("o{i}"), format!("n{i}")))
+            .collect();
+        remember(&mut log, &many);
+        assert_eq!(log, many, "the oldest are forgotten");
     }
 
     fn catalog(tracks: &[&str]) -> CatalogNames {

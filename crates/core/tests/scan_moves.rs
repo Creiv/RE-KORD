@@ -440,3 +440,97 @@ async fn play_counts_queue_and_selection_follow_and_clients_hear_of_it() {
     assert_eq!(updated, [new]);
     assert_eq!(delta["data"]["removed"], json!([old]));
 }
+
+/// Plectr records as the clients keep them, one track played on two levels.
+fn records(rel: &str, easy: u32, hard: u32, at: &str) -> Value {
+    let best = |score: u32, level: &str| json!({ "score": score, "accuracy": 0.9, "hits": 10, "difficulty": level, "updatedAt": at });
+    let top = if easy > hard {
+        best(easy, "easy")
+    } else {
+        best(hard, "hard")
+    };
+    json!({
+        "version": 2, "runs": 3, "resetAt": null,
+        "bests": { rel: top },
+        "byDifficulty": { rel: { "easy": best(easy, "easy"), "hard": best(hard, "hard") } },
+    })
+}
+
+async fn moved(hub: &Hub, account: &str, paths: &[&str]) -> Value {
+    let uri = format!("/api/v1/library/moved?accountId={account}");
+    let body = json!({ "relPaths": paths });
+    let res = hub.send(req(Method::POST, &uri).json(body).build()).await;
+    assert_eq!(res.status, StatusCode::OK);
+    res.json()["data"]["moved"].clone()
+}
+
+#[tokio::test]
+async fn plectr_records_follow_and_a_client_closed_meanwhile_can_ask() {
+    let hub = Hub::new("moves-plectr");
+    let root = hub.root.clone();
+    let (old, mid, new) = ("ArtA/Albun/01.wav", "ArtA/Album/01.wav", "ArtA/Best/1.wav");
+    let other = "ArtB/Album/01.wav";
+    put(&root, old, 1000);
+    put(&root, other, 1500);
+    hub.state.run_scan_blocking().await.unwrap();
+    let kid = rekord_core::accounts::create_account(&hub.data, "Kid").unwrap();
+    let kid = kid.created_account_id.unwrap();
+    let chosen = LibrarySelection {
+        artists: vec!["ArtB".into()],
+        ..Default::default()
+    };
+    selection::write_library_selection(&hub.data, &kid, &chosen).unwrap();
+    update_user_state(&hub.data, "default", None, |s| {
+        s.settings.insert(
+            "plectr".into(),
+            records(old, 500, 900, "2026-01-01T00:00:00.000Z"),
+        );
+        // Looks like a path, and is the name of something else.
+        s.settings.insert("notes".into(), json!({ old: 1 }));
+    })
+    .unwrap();
+    assert_eq!(
+        moved(&hub, "default", &[old]).await,
+        json!({}),
+        "still there"
+    );
+
+    let rename = |from: &str, to: &str| {
+        let to = root.join(to);
+        fs::create_dir_all(to.parent().unwrap()).unwrap();
+        fs::rename(root.join(from), to).unwrap();
+    };
+    rename(old, mid);
+    hub.state.run_scan_blocking().await.unwrap();
+    let state = load_user_state(&hub.data, "default");
+    assert_eq!(
+        state.settings["plectr"],
+        records(mid, 500, 900, "2026-01-01T00:00:00.000Z")
+    );
+    assert_eq!(state.settings["notes"], json!({ old: 1 }));
+    assert_eq!(
+        moved(&hub, "default", &[old, other, "no/such.wav"]).await,
+        json!({ old: mid })
+    );
+
+    rename(mid, new);
+    hub.state.run_scan_blocking().await.unwrap();
+    assert_eq!(
+        moved(&hub, "default", &[old, mid]).await,
+        json!({ old: new, mid: new }),
+        "where it is now"
+    );
+    assert_eq!(
+        moved(&hub, &kid, &[old]).await,
+        json!({}),
+        "not in their library"
+    );
+
+    // Another song takes the old name: it is not the one that left.
+    put(&root, old, 3000);
+    hub.state.run_scan_blocking().await.unwrap();
+    assert_eq!(
+        moved(&hub, "default", &[old, mid]).await,
+        json!({ mid: new })
+    );
+}
