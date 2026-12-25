@@ -364,6 +364,8 @@ class ClientSession {
   private syncBaseMem: { account: string; base: SyncBase } | null = null;
   /** The hub said it takes `playCountsChanged` (≥ 6.0), at the last push. */
   private hubMergesCounts = false;
+  /** Last revision of the account's state the event stream spoke of. */
+  private announcedRevision: unknown = null;
   private suppressUserStatePush = false;
   private prefsListenerBound = false;
   /**
@@ -1518,11 +1520,7 @@ class ClientSession {
     let selectionEdited = false;
     const offEvents = hubEvents.on((kind, data) => {
       if (kind === "userState") {
-        const account = getSelectedAccountId() || "default";
-        if (data.accountId !== account) return;
-        const stored = this.readSyncBase(account);
-        if (stored?.revision != null && data.revision === stored.revision) return;
-        this.pullIfStale(0);
+        void this.onUserStateSaved(data.accountId, data.revision);
       } else if (kind === "library") {
         // An account edited what its library shows: only its own clients care.
         if (data.accountId != null) {
@@ -1568,6 +1566,19 @@ class ClientSession {
   }
 
   /** Quiet user-state pull when the last one is older than `gapMs`. */
+  /** Somebody saved this account's state: read it again, unless it was this client. */
+  private async onUserStateSaved(accountId: unknown, revision: unknown) {
+    const account = () => getSelectedAccountId() || "default";
+    if (accountId !== account()) return;
+    this.announcedRevision = revision;
+    // The event of a save made here comes before its answer.
+    while (this.pushTask) await this.pushTask;
+    if (this.announcedRevision !== revision || accountId !== account()) return;
+    const stored = this.readSyncBase(accountId);
+    if (stored?.revision != null && revision === stored.revision) return;
+    this.pullIfStale(0);
+  }
+
   private pullIfStale(gapMs: number) {
     if (typeof document !== "undefined" && document.visibilityState !== "visible") return;
     if (this.hubDown || this.refreshing || this.switchTask) return;
