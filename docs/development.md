@@ -88,6 +88,10 @@ without extra configuration.
 | `pnpm docker:build` | Builds the `rekord:<version>` image |
 | `pnpm fetch:tools` | Downloads verified yt-dlp, QuickJS-ng (`qjs`), cloudflared and ffmpeg into `release/bin/<platform>/` |
 
+Release builds are optimised as a whole (`[profile.release]` in `Cargo.toml`) and take about
+twice as long. For a quick one, not to be packaged:
+`CARGO_PROFILE_RELEASE_LTO=off CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 pnpm build:server`.
+
 In debug builds the hub also looks for tools in `release/bin/<platform>/`, so after
 `pnpm fetch:tools` a development hub uses the same versions as the packages.
 
