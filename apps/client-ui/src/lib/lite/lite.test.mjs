@@ -265,7 +265,7 @@ const scenarios = {
   },
 
   "the hub inside did not start: its reason, then another try": async () => {
-    ownHub({ root: MUSIC });
+    const hub = ownHub({ root: MUSIC });
     const android = phone({ access: "all", hub: { error: { code: "disk_full", detail: "os error 28" } } });
     const first = await start();
     assert.equal(await first.open(), false);
@@ -275,8 +275,12 @@ const scenarios = {
     const again = first.open(true);
     assert.deepEqual([first.step, first.error?.code, first.busy], ["failed", "disk_full", true], "still said, while it tries");
     assert.equal(await first.open(true), false, "a second tap does not start another one");
+    hub.delay = () => 500;
+    await tick(250);
+    assert.deepEqual([first.step, first.error?.code], ["failed", "disk_full"], "until the folder is known too");
+    await tick(500);
     assert.equal(await again, true);
-    assert.equal(first.busy, false);
+    assert.deepEqual([first.step, first.error, first.busy], ["ready", null, false]);
     assert.deepEqual(android.asked, ["hub", "hub again"]);
   },
 

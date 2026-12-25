@@ -102,16 +102,17 @@ class LiteStart {
     if (!retry) this.step = "starting";
     const picked = phoneStorage.init();
     if (picked && "path" in picked) this.picked = picked.path;
-    this.error = await askShell(retry);
+    let error = await askShell(retry);
     let root: string | null = null;
-    if (!this.error) {
+    if (!error) {
       try {
         root = await phoneStorage.loadFolder();
       } catch (e) {
-        this.error = { code: "hub_failed", detail: describeError(e) };
+        error = { code: "hub_failed", detail: describeError(e) };
       }
     }
-    if (this.error) {
+    this.error = error;
+    if (error) {
       this.step = "failed";
       return false;
     }
