@@ -935,8 +935,8 @@ It can be installed next to the Client app.
 - **Folders.** Songs may be anywhere in the folder you choose: artists and albums come from
   their tags. Folders already used by RE-KORD on a computer keep their own
   [layout](supported-formats.md#library-layout).
-- **New songs** copied to the phone appear by themselves, at the latest when you come back
-  to the app.
+- **New songs** copied to the phone appear by themselves. If the phone does not announce
+  them, the app looks for them when you come back to it after five minutes or more.
 - **SD card taken out, or access taken back:** the library, favorites and playlists stay, and
   the songs play again when they are back.
 - **Your data is in the app.** Uninstalling it deletes favorites, playlists and statistics:
