@@ -68,6 +68,7 @@ use std::future::{Future, IntoFuture};
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::time::Duration;
+use tower::util::MapRequest;
 use tower::ServiceExt;
 use tower_http::services::{ServeDir, ServeFile};
 use tower_http::trace::TraceLayer;
@@ -221,6 +222,22 @@ fn is_page(path: &str) -> bool {
         || name.ends_with(".webmanifest")
 }
 
+type OnRequest = fn(Request<Body>) -> Request<Body>;
+
+/// Asked for whole, whatever the browser has.
+fn without_date(mut req: Request<Body>) -> Request<Body> {
+    req.headers_mut()
+        .remove(axum::http::header::IF_MODIFIED_SINCE);
+    req
+}
+
+/// The page of the app, which stands for every address that is not a file. By its
+/// date it would confirm what the browser has for *that* address: another page, or a
+/// build file that is not here.
+fn page_of(dir: &std::path::Path) -> MapRequest<ServeFile, OnRequest> {
+    MapRequest::new(ServeFile::new(dir.join("index.html")), without_date)
+}
+
 /// Cache policy of the served UIs: Vite's hashed `/assets/*` never change
 /// (cache for a year), the pages and `sw.js` are asked for every time so a new
 /// build is picked up at once. Their date says nothing: after going back to an
@@ -235,7 +252,7 @@ async fn static_cache_headers(mut req: Request<Body>, next: axum::middleware::Ne
     }
     let page = is_page(&path);
     if page {
-        req.headers_mut().remove(header::IF_MODIFIED_SINCE);
+        req = without_date(req);
     }
     let mut res = next.run(req).await;
     if res.headers().contains_key(header::CACHE_CONTROL)
@@ -301,8 +318,7 @@ pub fn build_router(state: AppState, ui: UiDirs) -> Router {
 
     if let Some(dir) = ui.admin.filter(|d| d.is_dir()) {
         info!(path = %dir.display(), "serving admin panel at /admin");
-        let index = dir.join("index.html");
-        let serve = ServeDir::new(dir).fallback(ServeFile::new(index));
+        let serve = ServeDir::new(&dir).fallback(page_of(&dir));
         app = app.nest_service("/admin", serve);
     }
 
@@ -311,7 +327,7 @@ pub fn build_router(state: AppState, ui: UiDirs) -> Router {
             info!(path = %dir.display(), "serving public UI");
             // Same-origin SPA for LAN / Cloudflare tunnel (API is relative when base URL empty).
             // API misses must not fall through to ServeDir (empty 404 → client `.json()` crash).
-            let serve = ServeDir::new(&dir).fallback(ServeFile::new(dir.join("index.html")));
+            let serve = ServeDir::new(&dir).fallback(page_of(&dir));
             app = app.fallback(move |req: Request<Body>| {
                 let serve = serve.clone();
                 async move {

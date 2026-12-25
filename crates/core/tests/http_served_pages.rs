@@ -35,7 +35,14 @@ fn hub_with_pages(tag: &str) -> Hub {
 #[tokio::test]
 async fn the_page_of_another_version_is_never_confirmed_by_its_date() {
     let hub = hub_with_pages("pages-date");
-    for path in ["/", "/index.html", "/library", "/sw.js", "/admin/"] {
+    for path in [
+        "/",
+        "/index.html",
+        "/library",
+        "/Vol.%202",
+        "/sw.js",
+        "/admin/",
+    ] {
         let res = hub
             .send(
                 req(Method::GET, path)
@@ -46,7 +53,7 @@ async fn the_page_of_another_version_is_never_confirmed_by_its_date() {
         assert_eq!(res.status, StatusCode::OK, "{path}");
         assert!(!res.body.is_empty(), "{path}");
         assert_eq!(res.header("cache-control").as_deref(), Some("no-cache"));
-        // Hubs up to 5.5 compare the date: without one they send their page.
+        // Hubs up to 5.4 compare the date: without one they send their page.
         assert_eq!(res.header("last-modified"), None, "{path}");
     }
 }
@@ -74,9 +81,16 @@ async fn files_that_do_not_change_are_still_confirmed() {
 async fn a_file_of_another_version_is_not_there() {
     let hub = hub_with_pages("pages-missing");
     for path in ["/assets/PodcastsView-old.js", "/admin/assets/index-old.css"] {
-        let res = hub.send(req(Method::GET, path).build()).await;
-        assert_eq!(res.status, StatusCode::NOT_FOUND, "{path}");
-        assert!(res.body.is_empty(), "{path}");
-        assert_eq!(res.header("cache-control"), None, "{path}");
+        // Hubs up to 5.4 did send the page: a browser that has it asks by its date.
+        for date in [None, Some(LATER)] {
+            let mut ask = req(Method::GET, path);
+            if let Some(date) = date {
+                ask = ask.header("if-modified-since", date);
+            }
+            let res = hub.send(ask.build()).await;
+            assert_eq!(res.status, StatusCode::NOT_FOUND, "{path} {date:?}");
+            assert!(res.body.is_empty(), "{path}");
+            assert_eq!(res.header("cache-control"), None, "{path}");
+        }
     }
 }
