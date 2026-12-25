@@ -103,6 +103,12 @@ Object.defineProperty(globalThis, "navigator", {
   configurable: true,
 });
 
+// Node's own would keep the test process alive.
+globalThis.BroadcastChannel = class extends EventTarget {
+  postMessage() {}
+  close() {}
+};
+
 /** What the browser tells this tab when another one writes `key`. */
 export function otherTabWrites(key, value) {
   if (value == null) storage.removeItem(key);
@@ -316,6 +322,8 @@ globalThis.fetch = async (input, init = {}) => {
   hub.calls.push(`${method} ${url.pathname}${url.search}`);
   const headers = init.headers instanceof Headers ? Object.fromEntries(init.headers) : { ...init.headers };
   const account = accountOf(url, headers);
+  // Never answered from inside the call, like any request.
+  await Promise.resolve();
   const wait = hub.delay(url.pathname + url.search, method);
   const respond = () => {
     const out = hub.handle(method, url, account, init.body ? JSON.parse(init.body) : null);

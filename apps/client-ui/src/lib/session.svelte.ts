@@ -344,6 +344,8 @@ class ClientSession {
   /** The push loop currently running (single flight). */
   private pushTask: Promise<void> | null = null;
   private pushAgain = false;
+  /** Newest account revision the hub announced while a push was out. */
+  private announcedRevision: number | null = null;
   /** Local edits since the last successful push (a hint: the diff decides). */
   private userStateDirty = false;
   /**
@@ -650,6 +652,7 @@ class ClientSession {
     this.dirtySettingKeys.clear();
     this.settingEditSeq.clear();
     this.pushAgain = false;
+    this.announcedRevision = null;
     this.pushFailures = 0;
     if (this.pushTimer != null) {
       clearTimeout(this.pushTimer);
@@ -1007,7 +1010,34 @@ class ClientSession {
       await task;
     } finally {
       if (this.pushTask === task) this.pushTask = null;
+      this.settleAnnouncedRevision();
     }
+  }
+
+  /**
+   * The hub says the account state changed, and to which revision. It says so
+   * before it answers whoever wrote it, so during a push it most likely is that
+   * very push coming back: wait for the answer before calling it news.
+   */
+  private onUserStateEvent(data: Record<string, unknown>) {
+    const account = getSelectedAccountId() || "default";
+    if (data.accountId !== account) return;
+    const revision = typeof data.revision === "number" ? data.revision : null;
+    if (revision != null && this.pushTask) {
+      this.announcedRevision = Math.max(this.announcedRevision ?? 0, revision);
+      return;
+    }
+    if (revision != null && revision === this.readSyncBase(accountKey())?.revision) return;
+    this.pullIfStale(0);
+  }
+
+  /** The push is over: anything newer than its answer came from another device. */
+  private settleAnnouncedRevision() {
+    const announced = this.announcedRevision;
+    if (announced == null || this.pushTask) return;
+    this.announcedRevision = null;
+    const agreed = this.readSyncBase(accountKey())?.revision;
+    if (agreed == null || announced > agreed) this.pullIfStale(0);
   }
 
   private async runPushLoop() {
@@ -1503,11 +1533,7 @@ class ClientSession {
     let deltaTimer: ReturnType<typeof setTimeout> | null = null;
     const offEvents = hubEvents.on((kind, data) => {
       if (kind === "userState") {
-        const account = getSelectedAccountId() || "default";
-        if (data.accountId !== account) return;
-        const stored = this.readSyncBase(account);
-        if (stored?.revision != null && data.revision === stored.revision) return;
-        this.pullIfStale(0);
+        this.onUserStateEvent(data);
       } else if (kind === "library") {
         // A scan finished (or the stream lagged): apply the catalog delta once
         // things settle, not for every one of a burst.
