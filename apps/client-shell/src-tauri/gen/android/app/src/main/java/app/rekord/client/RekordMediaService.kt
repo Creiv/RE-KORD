@@ -117,6 +117,8 @@ class RekordMediaService : MediaBrowserServiceCompat() {
     /** A command from outside, to whoever has the sound. */
     private fun command(action: String, value: Double? = null, source: String = "") {
         if (!standbyServes()) {
+            if (action == "nexttrack") remotePlay.onSkip(forward = true)
+            if (action == "previoustrack") remotePlay.onSkip(forward = false)
             RekordMediaBridge.send(action, value, source)
             return
         }
@@ -707,13 +709,16 @@ class RekordMediaService : MediaBrowserServiceCompat() {
             main.postDelayed(silentPageCheck, left)
             return
         }
-        if (castTarget != null || !standby.available || RekordMediaBridge.webView == null) return
+        // On the screen the page is not frozen, only slow.
+        if (MainActivity.inFront || castTarget != null || !standby.available || RekordMediaBridge.webView == null) return
         RekordLog.w("play: no sign of life from the page, playing here")
         cancelRemotePlay("the standby player")
         // The play is still in the frozen page: without this it would start there too,
         // from the old second, as soon as the page wakes up.
         RekordMediaBridge.send("pause")
         standby.play(latest)
+        val skips = remotePlay.skips
+        repeat(kotlin.math.abs(skips)) { standby.skip(forward = skips > 0) }
     }
 
     private fun handOver() {
@@ -1432,6 +1437,8 @@ class RekordMediaService : MediaBrowserServiceCompat() {
          * the car keeps the title, and the notification offers to open the app.
          */
         fun onPageGone() {
+            // It was not the one playing: nothing stopped.
+            if (running?.standby?.active == true) return
             val state = latest ?: return
             if (state.playing || state.wantsPlay) lostWhilePlayingAt = SystemClock.elapsedRealtime()
             latest = state.copy(playing = false, wantsPlay = false, pauseReason = "")

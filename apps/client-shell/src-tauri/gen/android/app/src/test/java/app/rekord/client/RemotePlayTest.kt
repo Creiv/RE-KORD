@@ -69,6 +69,24 @@ class RemotePlayTest {
     }
 
     @Test
+    fun nextPressedWhileThePageIsSilentIsNotForgotten() {
+        val r = RemotePlayRequest(silentMs = 5_000L)
+        r.onSkip(forward = true)
+        assertEquals("the page has it", 0, r.skips)
+        r.begin(now = 0L, pageAlive = true)
+        r.onSkip(forward = true)
+        r.begin(now = 1_000L, pageAlive = true)
+        r.onSkip(forward = true)
+        r.onSkip(forward = false)
+        assertEquals(1, r.skips)
+        // Whoever plays instead of the page cancels the request first, then asks.
+        r.cancel()
+        assertEquals(1, r.skips)
+        r.begin(now = 60_000L, pageAlive = true)
+        assertEquals(0, r.skips)
+    }
+
+    @Test
     fun aPageStillLoadingIsNotASilentOne() {
         val r = RemotePlayRequest(silentMs = 5_000L)
         r.begin(now = 0L, pageAlive = false)

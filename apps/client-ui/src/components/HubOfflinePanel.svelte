@@ -11,6 +11,7 @@
   import { embeddedHub } from "../lib/embeddedHub.svelte";
   import { isThisComputer } from "../lib/hubAddress";
   import { t } from "../lib/i18n.svelte";
+  import { pageInBackground } from "../lib/nativeMedia";
   import { session } from "../lib/session.svelte";
 
   /** A network that changes hands (Wi-Fi to mobile) is back before this. */
@@ -27,7 +28,7 @@
     if (since == null) return;
     const tick = () => {
       offlineFor = Math.max(0, Math.round((Date.now() - since) / 1000));
-      if (document.visibilityState === "visible") seenFor += 1;
+      if (!pageInBackground()) seenFor += 1;
     };
     const timer = window.setInterval(tick, 1000);
     return () => window.clearInterval(timer);

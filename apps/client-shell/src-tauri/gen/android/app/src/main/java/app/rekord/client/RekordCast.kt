@@ -127,6 +127,9 @@ object RekordCast {
     var isConnected = false
         private set
 
+    /** A session was on, or starting, at the last change of state. */
+    private var wasBusy = false
+
     private val castStateListener = CastStateListener { emitStatus() }
 
     private val mediaCallback = object : RemoteMediaClient.Callback() {
@@ -348,8 +351,10 @@ object RekordCast {
             lastStateKey = key
             wakeBriefly()
             // The page is silent while casting, hence frozen when hidden: it could
-            // not go on to the next track.
-            main.post { RekordMediaBridge.wake() }
+            // not go on to the next track. Receivers that come and go are no reason.
+            val busy = isConnected || status.opt("castState") == "CONNECTING"
+            if (busy || wasBusy) main.post { RekordMediaBridge.wake() }
+            wasBusy = busy
         }
         dispatch(JSONObject().put("type", "status").put("status", status))
     }

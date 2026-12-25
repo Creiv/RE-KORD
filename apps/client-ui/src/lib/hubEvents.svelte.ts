@@ -10,6 +10,7 @@
  */
 import { apiUrl, getServerBaseUrl } from "./config";
 import { isAccessKeyRefused } from "./accessKey";
+import { onPageInView, pageInBackground } from "./nativeMedia";
 
 export type HubEventKind = "hello" | "jobs" | "library" | "userState" | "remoteAccess" | "downloads";
 export type HubEventHandler = (kind: HubEventKind, data: Record<string, unknown>) => void;
@@ -25,12 +26,10 @@ class HubEvents {
   private base = "";
 
   constructor() {
-    if (typeof document !== "undefined") {
-      document.addEventListener("visibilitychange", () => {
-        if (document.visibilityState === "visible") this.open();
-        else this.close();
-      });
-    }
+    onPageInView((inView) => {
+      if (inView) this.open();
+      else this.close();
+    });
   }
 
   /** Subscribe; returns the unsubscribe function. */
@@ -61,7 +60,7 @@ class HubEvents {
 
   private open() {
     if (!this.wanted || typeof EventSource === "undefined") return;
-    if (typeof document !== "undefined" && document.visibilityState !== "visible") return;
+    if (pageInBackground()) return;
     const base = getServerBaseUrl();
     if (this.source && this.base === base) return;
     this.close();

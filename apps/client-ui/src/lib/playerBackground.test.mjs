@@ -696,6 +696,57 @@ test("a play sent twice in a row starts the track, it does not pause it again", 
   assert.ok(!a.paused, "a late one changes nothing");
 });
 
+test("every play from the car is answered, also when nothing changes", async () => {
+  // Silence means a frozen page: the shell would play by itself and pause this one.
+  const a = await start();
+  await advance(a, 22);
+  hubUp = false;
+  a.error = { code: 2 };
+  a.fire("error");
+  await tick(400);
+  assert.equal(player.waitingForHub, true);
+  let sent = updates.length;
+  command("play");
+  await tick(400);
+  assert.ok(updates.length > sent, "waiting for the hub already");
+  assert.equal(lastUpdate().wantsPlay, true);
+
+  hubUp = true;
+  await start();
+  hung.add("Song 2.mp3");
+  void player.next();
+  await tick(400);
+  sent = updates.length;
+  command("play");
+  await tick(400);
+  assert.ok(updates.length > sent, "a track is loading slowly already");
+  assert.equal(lastUpdate().wantsPlay, true);
+
+  hung.clear();
+});
+
+test("a page kept awake by the shell knows when it is really looked at", async () => {
+  const { onPageInView } = await import("./nativeMedia.ts");
+  const seen = [];
+  const off = onPageInView((v) => seen.push(v));
+  try {
+    hide(true);
+    doc.dispatchEvent(new Event("visibilitychange"));
+    appInFront = false;
+    hide(false);
+    doc.dispatchEvent(new Event("visibilitychange"));
+    assert.deepEqual(seen, [false, false], "visible for Chromium, nobody is looking");
+    appInFront = true;
+    dispatchEvent(new Event("rekord:in-front"));
+    assert.deepEqual(seen, [false, false, true]);
+  } finally {
+    off();
+    appInFront = true;
+  }
+  dispatchEvent(new Event("rekord:in-front"));
+  assert.equal(seen.length, 3);
+});
+
 test("a play sent twice while the hub is away keeps meaning 'play'", async () => {
   const a = await start();
   await advance(a, 22);

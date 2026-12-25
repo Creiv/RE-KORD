@@ -155,6 +155,16 @@ export function pushNativeIntent(wantsPlay: boolean, pauseReason: string): void 
 }
 
 /**
+ * A play from outside was taken: say how things stand even if nothing changed (already
+ * waiting for the hub, a track already loading). To the shell silence means a frozen
+ * page, and after a few seconds it plays by itself; a frozen page never gets to run this.
+ */
+export function answerNativePlay(): void {
+  lastSent = "";
+  schedule();
+}
+
+/**
  * Playback diagnostics (stalls, retries, reconnects) into the Android logcat,
  * next to the shell's own lines: `adb logcat -s RekordMedia`. Elsewhere a no-op,
  * so callers need not check the platform; keep it to transitions, never per frame.
@@ -184,6 +194,21 @@ export function pageInBackground(): boolean {
   } catch {
     return false;
   }
+}
+
+/**
+ * Tells when the page comes into view or leaves it. The shell says so too: a page it was
+ * keeping awake believes it is visible already, and gets no `visibilitychange`.
+ */
+export function onPageInView(fn: (inView: boolean) => void): () => void {
+  if (typeof document === "undefined") return () => {};
+  const tell = () => fn(!pageInBackground());
+  document.addEventListener("visibilitychange", tell);
+  window.addEventListener("rekord:in-front", tell);
+  return () => {
+    document.removeEventListener("visibilitychange", tell);
+    window.removeEventListener("rekord:in-front", tell);
+  };
 }
 
 /** One queued track as the shell needs it to play without the page. */

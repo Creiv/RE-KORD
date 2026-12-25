@@ -12,6 +12,7 @@ const native = { queue: null };
 globalThis.RekordMediaNative = new Proxy({}, {
   get: (_, name) => (...args) => {
     if (name === "queue") native.queue = JSON.parse(args[0]);
+    if (name === "inFront") return true;
   },
 });
 

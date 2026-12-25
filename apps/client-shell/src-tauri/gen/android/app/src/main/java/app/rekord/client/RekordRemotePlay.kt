@@ -31,6 +31,10 @@ class RemotePlayRequest(
     var coldStart = false
         private set
 
+    /** Next (+1) and previous (-1) asked while the page had given no sign of life. */
+    var skips = 0
+        private set
+
     private var deadline = 0L
     private var askedAt = 0L
 
@@ -41,7 +45,10 @@ class RemotePlayRequest(
      */
     fun begin(now: Long, pageAlive: Boolean): Long {
         val window = if (pageAlive) windowMs else coldStartWindowMs
-        if (!pending || coldStart == pageAlive) askedAt = now
+        if (!pending || coldStart == pageAlive) {
+            askedAt = now
+            skips = 0
+        }
         pending = true
         coldStart = !pageAlive
         deadline = now + window
@@ -58,6 +65,10 @@ class RemotePlayRequest(
         if (!pending || !(playing || wantsPlay)) return false
         pending = false
         return true
+    }
+
+    fun onSkip(forward: Boolean) {
+        if (pending) skips += if (forward) 1 else -1
     }
 
     /** A pause or stop from anywhere: the play is no longer wanted. */

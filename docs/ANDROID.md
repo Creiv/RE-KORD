@@ -301,7 +301,10 @@ tracks), and Wi-Fi drops into power save. What the app does about it:
   changes do the same while the page should sound and does not (a tunnel, a dead zone), and so
   do Cast events, since the page is silent while casting. Because of this `visibilityState`
   may say `visible` with the phone in a pocket: code that wants to know whether somebody is
-  looking uses `pageInBackground()` (`nativeMedia.ts`), which asks the shell.
+  looking uses `pageInBackground()` and `onPageInView()` (`nativeMedia.ts`), which ask the
+  shell. Without that, each command from the car would also refresh the library over the
+  mobile network. A page that was held awake gets no `visibilitychange` when the app is
+  opened: `MainActivity.onResume` sends it `rekord:in-front`.
 
 - **Foreground across pauses.** Before 5.1 the service left the foreground at every pause.
   A call or another app pausing the track, then the track resuming from the background,
@@ -426,8 +429,11 @@ What happens now (`RekordMediaService.requestPlay`):
   itself. Playing it is a remote play as above. No queue is listed: the queue lives in the
   page.
 
-**A page that gives no sign of life.** Five seconds after a play from outside (repeating it
-does not put it off) a page that has neither played nor said that it is loading is left alone:
+**A page that gives no sign of life.** The page answers every play with its state, also when
+nothing changes (it is waiting for the hub, a track is loading): in a frozen one the timer
+that sends it does not run, so silence is a reliable sign. Five seconds after a play from
+outside (repeating it does not put it off) a page that has neither played nor said that it
+means to, with the app not on the screen, is left alone:
 the standby player described below plays, the page is sent a pause, so that the play it still
 holds does not start a second music, and takes over from that second when the app is on the
 screen again (`onPageInFront`).

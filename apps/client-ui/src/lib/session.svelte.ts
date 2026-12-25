@@ -28,6 +28,7 @@ import { hubModules } from "./hubModules.svelte";
 import { cleanHubId, hubScope, localAccountId, noteHub } from "./hubScope";
 import { isExternalTrack } from "./externalItems";
 import { i18n, t, tp } from "./i18n.svelte";
+import { onPageInView, pageInBackground } from "./nativeMedia";
 import { player, type QueueSnapshot, type QueueSyncChange } from "./player";
 import { playlistCoverOf } from "./playlistCovers";
 import { parseHubQueue } from "./queueSync";
@@ -1714,9 +1715,6 @@ class ClientSession {
         void this.recoverNow();
       }, RECOVERY_DEBOUNCE_MS);
     };
-    const onVisibility = () => {
-      if (document.visibilityState === "visible") schedule();
-    };
     const onOffline = () => {
       if (networkGone()) this.markHubUnreachable();
     };
@@ -1755,7 +1753,7 @@ class ClientSession {
         if (deltaTimer != null) clearTimeout(deltaTimer);
         deltaTimer = setTimeout(() => {
           deltaTimer = null;
-          if (this.hubDown || document.visibilityState !== "visible") return;
+          if (this.hubDown || pageInBackground()) return;
           const lists = selectionEdited;
           selectionEdited = false;
           void this.syncCatalogDelta().then((changed) => {
@@ -1766,7 +1764,9 @@ class ClientSession {
       }
     });
     hubEvents.start();
-    document.addEventListener("visibilitychange", onVisibility);
+    const offInView = onPageInView((inView) => {
+      if (inView) schedule();
+    });
     window.addEventListener("pageshow", schedule);
     window.addEventListener("online", onOnline);
     window.addEventListener("offline", onOffline);
@@ -1780,7 +1780,7 @@ class ClientSession {
       if (deltaTimer != null) clearTimeout(deltaTimer);
       offEvents();
       hubEvents.stop();
-      document.removeEventListener("visibilitychange", onVisibility);
+      offInView();
       window.removeEventListener("pageshow", schedule);
       window.removeEventListener("online", onOnline);
       window.removeEventListener("offline", onOffline);
@@ -1790,7 +1790,7 @@ class ClientSession {
 
   /** Quiet user-state pull when the last one is older than `gapMs`. */
   private pullIfStale(gapMs: number) {
-    if (typeof document !== "undefined" && document.visibilityState !== "visible") return;
+    if (pageInBackground()) return;
     if (this.hubDown || this.refreshing || this.switchTask) return;
     if (!this.userStateHydrated) return;
     if (Date.now() - this.lastPullAt < gapMs) return;
@@ -1799,7 +1799,9 @@ class ClientSession {
   }
 
   private async recoverNow() {
-    if (typeof document !== "undefined" && document.hidden) return;
+    // Also while the Android shell keeps the page awake for a command from the car:
+    // the network is needed for the track.
+    if (pageInBackground()) return;
     if (this.refreshing) return;
     if (networkGone()) {
       this.markHubUnreachable();

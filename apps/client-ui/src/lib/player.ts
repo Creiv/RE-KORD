@@ -41,6 +41,7 @@ import {
 import { PlaybackGuards } from "./playbackGuards";
 import { PlaybackWatch } from "./playbackWatch";
 import {
+  answerNativePlay,
   forgetNativeQueue,
   nativeLog,
   nativeQueueWanted,
@@ -659,7 +660,10 @@ class PlayerController {
 
   private mediaBridge(): MediaSessionBridge {
     return {
-      play: () => void this.play(),
+      play: () => {
+        void this.play();
+        answerNativePlay();
+      },
       pause: () => {
         // From the notification, the headset or the car: a user pause even when
         // the track is already silent (interrupted, waiting for the hub), so the
