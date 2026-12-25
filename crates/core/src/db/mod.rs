@@ -6,6 +6,7 @@
 //! - `user_data`: favorites and playlists
 //! - `curated`: curated (sidecar / legacy / Studio) metadata writes
 //! - `genres`: genre tokens and canonical labels
+//! - `keys`: light rows for the per-account selection
 //! - `quality`: the library quality checks (dashboard alerts)
 //! - `text`: display titles, dates, genre parsing, search folding
 //! - this file: connection, read queries, studio metadata writes
@@ -14,6 +15,7 @@ mod catalog;
 mod curated;
 mod embedded;
 mod genres;
+mod keys;
 mod migrations;
 mod moves;
 pub mod quality;
@@ -24,6 +26,7 @@ pub use catalog::{CatalogBatch, Mp3SeekHeaderRow, PruneOutcome, TrackRow};
 pub use curated::{CuratedAlbumMeta, CuratedTrackMeta, CuratedWrite};
 pub use embedded::{PendingCoverAlbum, PendingTrack};
 pub use genres::{count_genres, GenreCount};
+pub use keys::{AlbumKey, TrackKey};
 
 pub use migrations::SCHEMA_VERSION;
 pub use moves::TrackMove;

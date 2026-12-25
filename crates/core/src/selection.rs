@@ -2,7 +2,7 @@
 //! Persisted under `data_dir/accounts/{id}/library-selection.json`.
 
 use crate::accounts::{self, DEFAULT_ACCOUNT_ID};
-use crate::db::{Album, Artist, Track};
+use crate::db::{Album, AlbumKey, Artist, Track};
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
@@ -166,6 +166,8 @@ pub fn write_library_selection(
     let tmp = path.with_extension("json.tmp");
     fs::write(&tmp, &body)?;
     fs::rename(&tmp, &path)?;
+    // No track changed: the account's open clients would not notice otherwise.
+    crate::events::publish("library", serde_json::json!({ "accountId": account_id }));
     Ok(sanitized)
 }
 
@@ -180,6 +182,107 @@ pub fn get_selection_filter_mode(selection: &LibrarySelection) -> SelectionFilte
         SelectionFilterMode::Filter
     } else {
         SelectionFilterMode::Empty
+    }
+}
+
+/// Fingerprint of a selection that hides something (`None`: the whole library),
+/// whatever the order of its entries.
+fn selection_tag(sel: &LibrarySelection) -> Option<String> {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    match get_selection_filter_mode(sel) {
+        SelectionFilterMode::All => None,
+        SelectionFilterMode::Empty => Some("0".into()),
+        SelectionFilterMode::Filter => {
+            let lists = [&sel.artists, &sel.albums, &sel.tracks];
+            let sum = lists.iter().enumerate().fold(0u64, |acc, (kind, list)| {
+                list.iter().fold(acc, |acc, entry| {
+                    let mut h = DefaultHasher::new();
+                    (kind, entry).hash(&mut h);
+                    acc.wrapping_add(h.finish())
+                })
+            });
+            Some(format!("{sum:016x}"))
+        }
+    }
+}
+
+/// Delta cursor of an account: the catalog revision and, for a selection, its
+/// fingerprint. Editing the selection changes no track, so the cursor is what
+/// tells a client to load its library again. Opaque to clients.
+pub fn delta_cursor(revision: Option<String>, sel: &LibrarySelection) -> Option<String> {
+    let revision = revision?;
+    Some(match selection_tag(sel) {
+        Some(tag) => format!("{revision}~{tag}"),
+        None => revision,
+    })
+}
+
+/// The catalog revision inside `cursor`, or `None` when it was made for
+/// another selection.
+pub fn cursor_revision<'a>(cursor: &'a str, sel: &LibrarySelection) -> Option<&'a str> {
+    let (revision, tag) = match cursor.split_once('~') {
+        Some((revision, tag)) => (revision, Some(tag)),
+        None => (cursor, None),
+    };
+    (selection_tag(sel).as_deref() == tag).then_some(revision)
+}
+
+/// What an account sees, decided from the light [`AlbumKey`] rows.
+pub struct SelectionScope {
+    mode: SelectionFilterMode,
+    album_ids: HashSet<i64>,
+    artists: HashSet<String>,
+    albums: HashSet<String>,
+    tracks: HashSet<String>,
+}
+
+impl SelectionScope {
+    pub fn new(sel: LibrarySelection, albums: &[AlbumKey]) -> Self {
+        let mode = get_selection_filter_mode(&sel);
+        let artists: HashSet<String> = sel.artists.into_iter().collect();
+        let folders: HashSet<String> = sel.albums.into_iter().collect();
+        let album_ids = albums
+            .iter()
+            .filter(|a| folders.contains(&a.folder_key) || artists.contains(&a.artist_name))
+            .map(|a| a.id)
+            .collect();
+        Self {
+            mode,
+            album_ids,
+            artists,
+            albums: folders,
+            tracks: sel.tracks.into_iter().collect(),
+        }
+    }
+
+    /// Same rule as [`filter_tracks`].
+    pub fn has_track(&self, rel_path: &str, album_id: Option<i64>) -> bool {
+        match self.mode {
+            SelectionFilterMode::All => true,
+            SelectionFilterMode::Empty => false,
+            SelectionFilterMode::Filter => {
+                self.tracks.contains(rel_path)
+                    || album_id.is_some_and(|id| self.album_ids.contains(&id))
+            }
+        }
+    }
+
+    /// Whether a track that is no longer indexed was in the selection. Its
+    /// album row may be gone too: the path says artist and album folder.
+    pub fn had_path(&self, rel_path: &str) -> bool {
+        match self.mode {
+            SelectionFilterMode::All => true,
+            SelectionFilterMode::Empty => false,
+            SelectionFilterMode::Filter => {
+                self.tracks.contains(rel_path)
+                    || rel_path
+                        .split_once('/')
+                        .is_some_and(|(artist, _)| self.artists.contains(artist))
+                    || rel_path
+                        .match_indices('/')
+                        .any(|(end, _)| self.albums.contains(&rel_path[..end]))
+            }
+        }
     }
 }
 

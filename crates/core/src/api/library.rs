@@ -189,23 +189,46 @@ pub(super) async fn artists_page(
 
 #[derive(Deserialize, Default)]
 pub(super) struct ChangesQuery {
-    /// RFC3339 cursor from a previous response (`revision`).
+    /// Cursor from a previous response (`revision`).
     since: Option<String>,
     limit: Option<i64>,
+    #[serde(rename = "accountId")]
+    account_id: Option<String>,
 }
 
-/// Delta since a revision cursor: updated tracks + removed rel paths.
+/// Delta since a revision cursor: updated tracks + removed rel paths, only
+/// those of the account's library selection. A cursor made for another
+/// selection gets `full`: what changed is what the account sees, not a track.
 pub(super) async fn library_changes(
     State(state): State<AppState>,
+    headers: HeaderMap,
     Query(q): Query<ChangesQuery>,
 ) -> impl IntoResponse {
+    let account_id = account_or_err!(
+        &state,
+        &headers,
+        &AccountQuery {
+            account_id: q.account_id.clone(),
+        }
+    );
+    let sel = match load_selection(&state, &account_id) {
+        Ok(s) => s,
+        Err(e) => return err(StatusCode::INTERNAL_SERVER_ERROR, e),
+    };
     let revision = match state.db.library_revision() {
-        Ok(r) => r,
+        Ok(r) => selection::delta_cursor(r, &sel),
         Err(e) => return internal(e.to_string()),
     };
     let limit = q.limit.unwrap_or(2_000).clamp(1, 10_000);
-    let Some(since) = q.since.as_deref().map(str::trim).filter(|s| !s.is_empty()) else {
-        // No cursor: tell the client to do a full page-through.
+    let since = q
+        .since
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .and_then(|c| selection::cursor_revision(c, &sel))
+        .map(str::to_string);
+    let Some(since) = since else {
+        // No usable cursor: tell the client to do a full page-through.
         return ok(json!({
             "revision": revision,
             "full": true,
@@ -214,8 +237,28 @@ pub(super) async fn library_changes(
         }))
         .into_response();
     };
-    match state.db.tracks_changed_since(since, limit) {
-        Ok((updated, removed)) => {
+    let db = state.db.clone();
+    let computed = tokio::task::spawn_blocking(move || {
+        if selection::get_selection_filter_mode(&sel) == SelectionFilterMode::All {
+            return db.tracks_changed_since(&since, limit);
+        }
+        // Filtered before the limit: other people's changes do not count.
+        let scope = selection::SelectionScope::new(sel, &db.album_keys()?);
+        let ids: Vec<i64> = db
+            .track_keys_changed_since(&since)?
+            .into_iter()
+            .filter(|t| scope.has_track(&t.rel_path, t.album_id))
+            .take(limit as usize)
+            .map(|t| t.id)
+            .collect();
+        let mut removed = db.paths_removed_since(&since)?;
+        removed.retain(|p| scope.had_path(p));
+        removed.truncate(limit as usize);
+        Ok((db.library_tracks_by_ids(&ids)?, removed))
+    })
+    .await;
+    match computed {
+        Ok(Ok((updated, removed))) => {
             let truncated = updated.len() as i64 >= limit || removed.len() as i64 >= limit;
             ok(json!({
                 "revision": revision,
@@ -226,6 +269,7 @@ pub(super) async fn library_changes(
             }))
             .into_response()
         }
+        Ok(Err(e)) => internal(e.to_string()),
         Err(e) => internal(e.to_string()),
     }
 }
