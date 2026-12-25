@@ -480,13 +480,6 @@ fn follow_in_accounts(db: &Db, data_dir: &Path, mut complete: bool) {
             return;
         }
     };
-    let places = match db.track_places() {
-        Ok(p) => p,
-        Err(e) => {
-            warn!(error = %e, "accounts could not follow the moved files; will retry");
-            return;
-        }
-    };
     let known = followed.insert(ACCOUNTS.into(), rounds.len()).unwrap_or(0);
     for account in &accounts {
         followed.entry(account.id.clone()).or_insert(known);
@@ -494,6 +487,16 @@ fn follow_in_accounts(db: &Db, data_dir: &Path, mut complete: bool) {
     if known < rounds.len() {
         note_followed(db, &followed);
     }
+    if scan_cut_short(db) {
+        return;
+    }
+    let places = match db.track_places() {
+        Ok(p) => p,
+        Err(e) => {
+            warn!(error = %e, "accounts could not follow the moved files; will retry");
+            return;
+        }
+    };
     let catalog = Catalog::new(&places);
     for account in &accounts {
         let seen = followed[&account.id];

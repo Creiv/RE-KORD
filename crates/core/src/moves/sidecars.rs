@@ -100,10 +100,11 @@ pub(super) fn follow(db: &Db, root: &Path, moved: &Moved<'_>) -> Result<bool> {
         if !dir.is_dir() {
             continue;
         }
-        let known = db.curated_tracks_in(at)?;
         done &= written(
             &dir,
             sidecar::mutate_tracks(&dir, |rows| {
+                // Not before: what is typed meanwhile waits for this file.
+                let known = db.curated_tracks_in(at)?;
                 let mut now = folder.rows(at, rows, &known, &away);
                 // A row of nobody may have come with the files, and be of one
                 // that went elsewhere or stayed where they were.

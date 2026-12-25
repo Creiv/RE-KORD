@@ -553,6 +553,38 @@ async fn an_account_made_after_the_moves_has_nothing_to_follow() {
     assert_eq!(json!(state.play_counts), json!({ "ArtA/One/01.wav": 7 }));
 }
 
+/// The same when it was the scan that did not finish.
+#[tokio::test]
+async fn an_account_made_after_a_scan_cut_short_has_nothing_to_follow() {
+    let hub = Hub::new("an-account-made-after-a-cut");
+    for i in 1..=2 {
+        put(&hub.root, &format!("ArtA/One/0{i}.wav"), 1000 * i);
+    }
+    scan(&hub).await;
+    let plays = |account: &str| {
+        update_user_state(&hub.data, account, None, |s| {
+            s.play_counts.insert("ArtA/One/01.wav".into(), json!(7));
+        })
+        .unwrap();
+    };
+    plays("default");
+    swap(&hub.root, "ArtA/One/01.wav", "ArtA/One/02.wav");
+    scan_library(&hub.state.db, &hub.root).unwrap();
+    let unfinished = "2021-01-01T00:00:00.000Z";
+    hub.state
+        .db
+        .set_meta("unfinished_scan", unfinished)
+        .unwrap();
+    rekord_core::moves::follow_moves(&hub.state.db, &hub.data, Some(&hub.root));
+    let kid = rekord_core::accounts::create_account(&hub.data, "Kid").unwrap();
+    let kid = kid.created_account_id.unwrap();
+    plays(&kid);
+    scan(&hub).await;
+    let now = |account: &str| json!(load_user_state(&hub.data, account).play_counts);
+    assert_eq!(now("default"), json!({ "ArtA/One/02.wav": 7 }));
+    assert_eq!(now(&kid), json!({ "ArtA/One/01.wav": 7 }));
+}
+
 /// Deleted and renumbered before one scan, nothing typed: what was the deleted
 /// track's own must not go to the song that has its name now.
 #[tokio::test]
