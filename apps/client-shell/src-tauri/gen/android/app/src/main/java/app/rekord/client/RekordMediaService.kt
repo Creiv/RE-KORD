@@ -39,6 +39,8 @@ import androidx.media.MediaBrowserServiceCompat
 import androidx.media.MediaSessionManager
 import androidx.media.VolumeProviderCompat
 import androidx.media.session.MediaButtonReceiver
+import java.io.FileDescriptor
+import java.io.PrintWriter
 import java.net.HttpURLConnection
 import java.net.URL
 import java.util.concurrent.Executors
@@ -1122,6 +1124,31 @@ class RekordMediaService : MediaBrowserServiceCompat() {
             lockscreenVisibility = Notification.VISIBILITY_PUBLIC
         }
         getSystemService(NotificationManager::class.java).createNotificationChannel(channel)
+    }
+
+    /**
+     * `adb shell dumpsys activity service app.rekord.client/.RekordMediaService`: the
+     * state now and the kept log, which logcat has long forgotten after a car trip.
+     * With `expire-grace` it also ends the pause grace now instead of in an hour, to
+     * test what comes after it (only the shell and the system may call this).
+     */
+    override fun dump(fd: FileDescriptor?, writer: PrintWriter, args: Array<out String>?) {
+        if (args?.contains("expire-grace") == true) {
+            main.post {
+                RekordLog.i("test: pause grace ended by dumpsys")
+                lastActiveAt = 0L
+                latest?.let { render(it) }
+            }
+        }
+        val state = latest
+        writer.println("track: ${state?.title ?: "none"}, playing=${state?.playing}, wantsPlay=${state?.wantsPlay}, pause=${state?.pauseReason}")
+        writer.println("service: started=$started foreground=$inForeground locks=$locksHeld session active=${session.isActive}")
+        writer.println(
+            "page: view=${RekordMediaBridge.webView != null} seen=${RekordMediaBridge.pageSeen} " +
+                "unresponsive=${RekordMediaBridge.unresponsive} lost=${RekordRenderer.lost} inFront=${MainActivity.inFront}",
+        )
+        writer.println("--- kept log ---")
+        writer.println(RekordLog.recent())
     }
 
     /** If the app is closed from recents the WebView dies, and the audio with it. */
