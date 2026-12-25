@@ -2,7 +2,9 @@
 //! and per-account personal data (`.kord/{account}_info`).
 
 use super::*;
-use std::collections::BTreeSet;
+use crate::db::field;
+use crate::metadata::sidecar::{row_emptied, row_user_edited};
+use std::collections::{BTreeSet, HashMap};
 
 pub(super) fn playlists_from_legacy_user_state(
     raw: &str,
@@ -303,19 +305,28 @@ fn millis_to_rfc3339(ms: Option<f64>) -> Option<String> {
 
 /// Curated album values of a sidecar (`kord-albuminfo.json`). A title that
 /// only repeats the folder name is not a curated title.
-pub(super) fn curated_album_from_sidecar(
+pub(crate) fn curated_album_from_sidecar(
     json: &Value,
     folder_key: &str,
 ) -> Option<CuratedAlbumMeta> {
-    let meta = album_meta_from_sidecar_json(json)?;
+    let removed_mask = sidecar_mask(json, row_emptied);
+    let meta = album_meta_from_sidecar_json(json);
+    if meta.is_none() && removed_mask == 0 {
+        return None;
+    }
+    let meta = meta.unwrap_or_default();
+    // An emptied field may still have a value under an older name.
+    let kept = |bit: i64| removed_mask & bit == 0;
     let folder_name = folder_key.rsplit('/').next().unwrap_or(folder_key);
     Some(CuratedAlbumMeta {
         title: meta.title.filter(|t| t.trim() != folder_name.trim()),
-        release_date: meta.release_date,
+        release_date: meta.release_date.filter(|_| kept(field::RELEASE_DATE)),
         genre: meta.genre,
         label: meta.label,
         country: meta.country,
-        musicbrainz_release_id: meta.musicbrainz_release_id,
+        musicbrainz_release_id: meta
+            .musicbrainz_release_id
+            .filter(|_| kept(field::MUSICBRAINZ)),
         discogs_release_id: meta.discogs_release_id,
         discogs_extra_json: meta.discogs_extra_json,
         expected_track_count: json_i64_field(json, &["expectedTrackCount", "expected_track_count"])
@@ -325,46 +336,42 @@ pub(super) fn curated_album_from_sidecar(
                     .map(|a| a.len() as i64)
                     .filter(|n| *n > 0)
             }),
-        user_mask: sidecar_user_mask(json),
+        user_mask: sidecar_mask(json, row_user_edited),
+        removed_mask,
         ..Default::default()
     })
 }
 
-/// `db::field` bits of the fields a sidecar row marks as typed by a person
-/// (`userEdited`, or a manual save).
-fn sidecar_user_mask(row: &Value) -> i64 {
-    use crate::db::field;
-    use crate::metadata::sidecar::row_user_edited;
-    [
-        ("title", field::TITLE),
-        ("releaseDate", field::RELEASE_DATE),
-        ("genre", field::GENRE),
-        ("trackNumber", field::TRACK_NUMBER),
-        ("discNumber", field::DISC_NUMBER),
-    ]
-    .iter()
-    .filter(|(key, _)| row_user_edited(row, key))
-    .fold(0, |mask, (_, bit)| mask | bit)
+/// `db::field` bits of the fields of a sidecar row for which `test` holds:
+/// typed by a person ([`row_user_edited`]) or emptied by one ([`row_emptied`]).
+fn sidecar_mask(row: &Value, test: fn(&Value, &str) -> bool) -> i64 {
+    crate::metadata::sidecar::FIELDS
+        .iter()
+        .filter(|(key, _)| test(row, key))
+        .fold(0, |mask, (_, bit)| mask | bit)
 }
 
 /// Curated track values of one `kord-trackinfo.json` entry.
-pub(super) fn curated_track_from_sidecar(
+pub(crate) fn curated_track_from_sidecar(
     json: &Value,
     file_name: &str,
 ) -> Option<CuratedTrackMeta> {
+    let removed_mask = sidecar_mask(json, row_emptied);
+    let kept = |bit: i64| removed_mask & bit == 0;
     let numbers = (
-        json_i64_field(json, &["trackNumber", "track_number"]),
-        json_i64_field(json, &["discNumber", "disc_number"]),
+        json_i64_field(json, &["trackNumber", "track_number"])
+            .filter(|_| kept(field::TRACK_NUMBER)),
+        json_i64_field(json, &["discNumber", "disc_number"]).filter(|_| kept(field::DISC_NUMBER)),
     );
     let meta = track_meta_from_sidecar_json(json);
-    if meta.is_none() && numbers == (None, None) {
+    if meta.is_none() && numbers == (None, None) && removed_mask == 0 {
         return None;
     }
     let stem = file_stem_of(file_name);
     let meta = meta.unwrap_or_default();
     Some(CuratedTrackMeta {
         title: meta.title.filter(|t| t.trim() != stem),
-        release_date: meta.release_date,
+        release_date: meta.release_date.filter(|_| kept(field::RELEASE_DATE)),
         genre: meta.genre,
         track_number: numbers.0,
         disc_number: numbers.1,
@@ -372,7 +379,8 @@ pub(super) fn curated_track_from_sidecar(
         source: meta.source,
         url: meta.url,
         duration_ms: meta.duration_ms,
-        user_mask: sidecar_user_mask(json),
+        user_mask: sidecar_mask(json, row_user_edited),
+        removed_mask,
         ..Default::default()
     })
 }
@@ -387,6 +395,28 @@ pub fn import_sidecar_metadata(db: &Db, music_root: &Path) -> Result<(u32, u32)>
 
 /// Same, reading only the sidecars inside `folders` of the library.
 pub fn import_sidecars_in(db: &Db, music_root: &Path, folders: &[PathBuf]) -> Result<(u32, u32)> {
+    fill_from_sidecars(db, &read_sidecars(db, music_root, folders)?)
+}
+
+fn fill_from_sidecars(db: &Db, found: &SidecarMeta) -> Result<(u32, u32)> {
+    let (a, t) =
+        db.apply_curated_batch(&found.albums, &found.tracks, CuratedWrite::FillUncurated)?;
+    if a > 0 || t > 0 {
+        db.rebuild_genres()?;
+        db.rebuild_fts()?;
+    }
+    Ok((a, t))
+}
+
+/// What the sidecars say of the catalog's albums (by `folder_key`) and tracks
+/// (by `rel_path`).
+#[derive(Default)]
+struct SidecarMeta {
+    albums: Vec<(String, CuratedAlbumMeta)>,
+    tracks: Vec<(String, CuratedTrackMeta)>,
+}
+
+fn read_sidecars(db: &Db, music_root: &Path, folders: &[PathBuf]) -> Result<SidecarMeta> {
     let mut albums: Vec<(String, CuratedAlbumMeta)> = Vec::new();
     let mut tracks: Vec<(String, CuratedTrackMeta)> = Vec::new();
     // By tags a folder is an album's when it is alone in it; the others have
@@ -420,6 +450,14 @@ pub fn import_sidecars_in(db: &Db, music_root: &Path, folders: &[PathBuf]) -> Re
         let Some(parent) = abs.parent() else {
             continue;
         };
+        // The legacy file was copied into the new one, which has been edited
+        // since: its old values must not come back.
+        if name
+            .strip_prefix("wpp-")
+            .is_some_and(|rest| parent.join(format!("kord-{rest}")).is_file())
+        {
+            continue;
+        }
         let Ok(folder_rel) = parent.strip_prefix(music_root) else {
             continue;
         };
@@ -461,12 +499,7 @@ pub fn import_sidecars_in(db: &Db, music_root: &Path, folders: &[PathBuf]) -> Re
             }
         }
     }
-    let (a, t) = db.apply_curated_batch(&albums, &tracks, CuratedWrite::FillUncurated)?;
-    if a > 0 || t > 0 {
-        db.rebuild_genres()?;
-        db.rebuild_fts()?;
-    }
-    Ok((a, t))
+    Ok(SidecarMeta { albums, tracks })
 }
 
 fn table_has_column(conn: &Connection, table: &str, col: &str) -> bool {
@@ -487,6 +520,15 @@ fn table_has_column(conn: &Connection, table: &str, col: &str) -> bool {
 /// Legacy values replace tag-derived ones (they are what legacy showed), but
 /// never what a person typed in next.
 pub fn import_legacy_library_db_metadata(db: &Db, legacy_db_path: &Path) -> Result<(u32, u32)> {
+    import_legacy_db_except(db, legacy_db_path, &SidecarMeta::default())
+}
+
+/// Same, without the fields a person typed or emptied in the sidecars.
+fn import_legacy_db_except(
+    db: &Db,
+    legacy_db_path: &Path,
+    sidecars: &SidecarMeta,
+) -> Result<(u32, u32)> {
     if !legacy_db_path.is_file() {
         return Ok((0, 0));
     }
@@ -572,7 +614,7 @@ pub fn import_legacy_library_db_metadata(db: &Db, legacy_db_path: &Path) -> Resu
                     added_at: millis_to_rfc3339(added_at),
                     updated_at: millis_to_rfc3339(updated_at),
                     user_edited: user_edited.unwrap_or(0) != 0,
-                    user_mask: 0,
+                    ..Default::default()
                 },
             ));
         }
@@ -641,10 +683,42 @@ pub fn import_legacy_library_db_metadata(db: &Db, legacy_db_path: &Path) -> Resu
                     duration_ms: None,
                     added_at: millis_to_rfc3339(added_at),
                     user_edited,
-                    user_mask: 0,
+                    ..Default::default()
                 },
             ));
         }
+    }
+    // Legacy also knows the values of before RE-KORD 5.
+    let marks: HashMap<&str, i64> = sidecars
+        .albums
+        .iter()
+        .map(|(key, m)| (key.as_str(), m.user_mask | m.removed_mask))
+        .collect();
+    for (key, m) in &mut albums {
+        let mask = marks.get(key.as_str()).copied().unwrap_or(0);
+        let theirs = |bit: i64| mask & bit != 0;
+        m.title.take_if(|_| theirs(field::TITLE));
+        m.release_date.take_if(|_| theirs(field::RELEASE_DATE));
+        m.genre.take_if(|_| theirs(field::GENRE));
+        m.label.take_if(|_| theirs(field::LABEL));
+        m.country.take_if(|_| theirs(field::COUNTRY));
+        m.musicbrainz_release_id
+            .take_if(|_| theirs(field::MUSICBRAINZ));
+    }
+    let marks: HashMap<&str, i64> = sidecars
+        .tracks
+        .iter()
+        .map(|(key, m)| (key.as_str(), m.user_mask | m.removed_mask))
+        .collect();
+    for (key, m) in &mut tracks {
+        let mask = marks.get(key.as_str()).copied().unwrap_or(0);
+        let theirs = |bit: i64| mask & bit != 0;
+        m.title.take_if(|_| theirs(field::TITLE));
+        m.release_date.take_if(|_| theirs(field::RELEASE_DATE));
+        m.genre.take_if(|_| theirs(field::GENRE));
+        m.lyrics.take_if(|_| theirs(field::LYRICS));
+        m.track_number.take_if(|_| theirs(field::TRACK_NUMBER));
+        m.disc_number.take_if(|_| theirs(field::DISC_NUMBER));
     }
     let out = db.apply_curated_batch(&albums, &tracks, CuratedWrite::Override)?;
     db.rebuild_genres()?;
@@ -653,11 +727,13 @@ pub fn import_legacy_library_db_metadata(db: &Db, legacy_db_path: &Path) -> Resu
 }
 
 /// Legacy library metadata (`.kord/rekord.db`, wins over tags) then sidecars
-/// (fill what is still uncurated). Used by restore and the manual sync.
+/// (fill what is still uncurated; what a person typed or emptied there wins
+/// over legacy too). Used by restore and the manual sync.
 pub fn sync_restored_library_metadata(db: &Db, music_root: &Path) -> Result<(u32, u32)> {
     let legacy_db = music_root.join(".kord").join("rekord.db");
-    let (mut albums, mut tracks) = import_legacy_library_db_metadata(db, &legacy_db)?;
-    let (a2, t2) = import_sidecar_metadata(db, music_root)?;
+    let sidecars = read_sidecars(db, music_root, &[music_root.to_path_buf()])?;
+    let (mut albums, mut tracks) = import_legacy_db_except(db, &legacy_db, &sidecars)?;
+    let (a2, t2) = fill_from_sidecars(db, &sidecars)?;
     albums += a2;
     tracks += t2;
     Ok((albums, tracks))

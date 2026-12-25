@@ -1,9 +1,14 @@
 //! Catalog rows that follow a renamed or moved file (see [`crate::moves`]).
 
+use super::keys::{track_key, TrackKey};
 use super::{field, Db};
-use crate::moves::{MovedFiles, MovedTrack, Place, SongId, FOLLOWED_KEY, PENDING_KEY};
+use crate::moves::{
+    album_before, remember, renamed_folders, MovedFiles, MovedTrack, Place, SongId, FOLLOWED_KEY,
+    MOVED_KEY, PENDING_KEY,
+};
 use anyhow::Result;
 use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
+use std::cmp::Reverse;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path;
 
@@ -15,6 +20,23 @@ pub struct TrackMove<'a> {
     pub new_path: &'a Path,
     /// `folder_key` of the album it is in now.
     pub new_folder: &'a str,
+    /// Another file was at the new path, and has gone: what is kept under it
+    /// is not this one's.
+    pub taken: bool,
+}
+
+/// What the scan saw around the files it found again.
+#[derive(Debug)]
+pub struct MoveScene<'a> {
+    /// The moves with the same mark happened together.
+    pub scan: &'a str,
+    /// Files of the catalog that are nowhere, also when there is another one at
+    /// their path.
+    pub gone: HashSet<&'a str>,
+    /// Folders the moved files were in: not there any more.
+    pub gone_folders: HashSet<&'a str>,
+    /// Folders they were in or are in now: with a file they had before.
+    pub kept_folders: HashSet<&'a str>,
 }
 
 fn track_id(conn: &Connection, rel: &str) -> Result<Option<i64>> {
@@ -57,14 +79,16 @@ fn attach_parked_links(conn: &Connection, rel: &str, id: i64) -> Result<()> {
            AND EXISTS (SELECT 1 FROM playlists pl WHERE pl.id = p.playlist_id)",
         params![rel, id],
     )?;
-    conn.execute(
-        "DELETE FROM parked_favorites WHERE rel_path = ?1",
-        params![rel],
-    )?;
-    conn.execute(
-        "DELETE FROM parked_playlist_tracks WHERE rel_path = ?1",
-        params![rel],
-    )?;
+    drop_parked_links(conn, rel)
+}
+
+fn drop_parked_links(conn: &Connection, rel: &str) -> Result<()> {
+    for table in ["parked_favorites", "parked_playlist_tracks"] {
+        conn.execute(
+            &format!("DELETE FROM {table} WHERE rel_path = ?1"),
+            params![rel],
+        )?;
+    }
     Ok(())
 }
 
@@ -100,6 +124,19 @@ fn between(id: i64) -> String {
     format!("//moving/{id}")
 }
 
+/// The key of an album whose folder is another's now, while its files are still
+/// looked for: it may be the same one under another name.
+fn aside(id: i64, key: &str) -> String {
+    format!("{}/{key}", between(id))
+}
+
+/// The key an album had before it was put [`aside`].
+fn own_key(key: &str) -> &str {
+    let rest = key.strip_prefix("//moving/");
+    rest.and_then(|rest| rest.split_once('/'))
+        .map_or(key, |(_, own)| own)
+}
+
 /// The old path is free, for another row of the same round too (01 becomes 02
 /// while 02 becomes 03). Clients key their copy of the catalog by path.
 fn leave(conn: &Connection, id: i64, old: &str) -> Result<()> {
@@ -115,7 +152,12 @@ fn leave(conn: &Connection, id: i64, old: &str) -> Result<()> {
 
 fn arrive(conn: &Connection, id: i64, mv: &TrackMove<'_>) -> Result<()> {
     let new = mv.new_rel;
-    attach_parked_links(conn, new, id)?;
+    if mv.taken {
+        // They wait for the file that was there.
+        drop_parked_links(conn, new)?;
+    } else {
+        attach_parked_links(conn, new, id)?;
+    }
     rename_row(conn, &between(id), new)?;
     conn.execute(
         "UPDATE tracks SET file_path = ?2 WHERE id = ?1",
@@ -144,12 +186,13 @@ struct AlbumMove<'a> {
 /// An album all of whose tracks went to a folder of its own keeps its row:
 /// typed values, "added" date and the accounts' exclusions, which go by id.
 /// Tracks whose files are `gone` altogether do not hold it back, as long as
-/// they are not most of it.
+/// they are not most of it. `earlier`: what was found before in the same scan.
 fn move_albums(
     conn: &Connection,
     left: &BTreeMap<i64, HashMap<&str, usize>>,
     moved: &HashSet<i64>,
     gone: &HashSet<&str>,
+    earlier: &[MovedTrack],
 ) -> Result<Vec<(String, String)>> {
     let mut tracks = conn.prepare("SELECT id, rel_path FROM tracks WHERE album_id = ?1")?;
     let mut key = conn.prepare("SELECT folder_key FROM albums WHERE id = ?1")?;
@@ -171,11 +214,17 @@ fn move_albums(
         if stay || lost > arrived {
             continue;
         }
+        let old_key: Option<String> = key
+            .query_row(params![id], |r| {
+                Ok(own_key(r.get_ref(0)?.as_str()?).to_string())
+            })
+            .optional()?;
+        // Where most of them are; its own folder before another.
+        let at_home = |folder: &str| old_key.as_deref() == Some(folder);
         let main = folders
             .iter()
-            .max_by(|a, b| a.1.cmp(b.1).then_with(|| b.0.cmp(a.0)))
+            .max_by_key(|(folder, n)| (**n, at_home(folder), Reverse(**folder)))
             .map(|(folder, _)| *folder);
-        let old_key: Option<String> = key.query_row(params![id], |r| r.get(0)).optional()?;
         if let (Some(folder), Some(old_key)) = (main, old_key) {
             if old_key != folder && !going.iter().any(|a| a.folder == folder) {
                 going.push(AlbumMove {
@@ -186,12 +235,16 @@ fn move_albums(
             }
         }
     }
-    // Not into a folder that has an album of its own, unless that one leaves.
-    // A row made for the new folder a moment ago has no tracks left.
-    let mut holder = conn.prepare(
-        "SELECT id FROM albums WHERE folder_key = ?1
-         AND EXISTS (SELECT 1 FROM tracks t WHERE t.album_id = albums.id)",
-    )?;
+    // Not into a folder that has an album of its own, unless that one leaves:
+    // one whose tracks got other names in there does not.
+    // A row made for the new folder a moment ago has no tracks left, or those of
+    // the same album that were found first; one whose files have all gone or
+    // moved is of an album that was.
+    let found_first: HashMap<&str, &str> = earlier
+        .iter()
+        .map(|t| (t.new.as_str(), t.from.album.as_str()))
+        .collect();
+    let mut holder = conn.prepare("SELECT id FROM albums WHERE folder_key = ?1")?;
     loop {
         let leaving: HashSet<i64> = going.iter().map(|a| a.id).collect();
         let mut blocked = HashSet::new();
@@ -199,8 +252,21 @@ fn move_albums(
             let there: Option<i64> = holder
                 .query_row(params![a.folder], |r| r.get(0))
                 .optional()?;
-            if there.is_some_and(|there| !leaving.contains(&there)) {
+            let Some(there) = there.filter(|there| !leaving.contains(there)) else {
+                continue;
+            };
+            if left.get(&there).is_some_and(|to| to.contains_key(a.folder)) {
                 blocked.insert(a.id);
+                continue;
+            }
+            let mut rows = tracks.query(params![there])?;
+            while let Some(r) = rows.next()? {
+                let rel = r.get_ref(1)?.as_str()?;
+                let is_ours = found_first.get(rel) == Some(&a.old_key.as_str());
+                if !moved.contains(&r.get(0)?) && !gone.contains(rel) && !is_ours {
+                    blocked.insert(a.id);
+                    break;
+                }
             }
         }
         if blocked.is_empty() {
@@ -212,11 +278,29 @@ fn move_albums(
     for a in &going {
         rename.execute(params![a.id, between(a.id)])?;
     }
+    let mut place = conn.prepare("UPDATE tracks SET album_id = ?2 WHERE id = ?1")?;
     for a in &going {
-        conn.execute(
-            "DELETE FROM albums WHERE folder_key = ?1",
-            params![a.folder],
-        )?;
+        let there: Option<i64> = holder
+            .query_row(params![a.folder], |r| r.get(0))
+            .optional()?;
+        if let Some(there) = there {
+            let theirs = tracks.query_map(params![there], |r| {
+                let is_missing = gone.contains(r.get_ref(1)?.as_str()?);
+                Ok((r.get::<_, i64>(0)?, is_missing))
+            })?;
+            let (missing, here): (Vec<_>, Vec<_>) = theirs
+                .collect::<rusqlite::Result<Vec<_>>>()?
+                .into_iter()
+                .partition(|(id, is_missing)| *is_missing && !moved.contains(id));
+            for (id, _) in here {
+                place.execute(params![id, a.id])?;
+            }
+            if missing.is_empty() {
+                conn.execute("DELETE FROM albums WHERE id = ?1", params![there])?;
+            } else {
+                rename.execute(params![there, aside(there, a.folder)])?;
+            }
+        }
         rename.execute(params![a.id, a.folder])?;
     }
     Ok(going
@@ -252,47 +336,63 @@ fn read_meta<T: serde::de::DeserializeOwned + Default>(conn: &Connection, key: &
 
 impl Db {
     /// Rows follow their files to the new paths, all at once and in one
-    /// transaction with the record of it for the accounts' files. A row
-    /// already indexed at the new path gives way, unless it holds edits of its
-    /// own: then it stays and takes over the favorites and playlists. `gone`:
-    /// files of the catalog that are nowhere. Returns how many moved.
-    pub fn move_tracks(&self, moves: &[TrackMove<'_>], gone: &HashSet<&str>) -> Result<u64> {
+    /// transaction with the record of it for the accounts' files and the
+    /// sidecars. The same file already indexed at the new path gives way,
+    /// unless it holds edits of its own: then it stays and takes over the
+    /// favorites and playlists. Another file that was there takes its own away.
+    /// Returns how many moved, and the albums that did (`folder_key` before and
+    /// after).
+    pub fn move_tracks(
+        &self,
+        moves: &[TrackMove<'_>],
+        scene: &MoveScene<'_>,
+    ) -> Result<(u64, Vec<(String, String)>)> {
         let mut conn = self.lock();
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let mut log: Vec<(String, String)> = read_meta(&tx, MOVED_KEY)?;
+        let mut pending: Vec<MovedFiles> = read_meta(&tx, PENDING_KEY)?;
+        // Found in the same scan, by what tells more.
+        let earlier = pending.last().filter(|round| round.scan == scene.scan);
+        let earlier = earlier.cloned().unwrap_or_default();
         let mut rows: Vec<(i64, Option<i64>, &TrackMove<'_>)> = Vec::with_capacity(moves.len());
-        let mut done = MovedFiles::default();
+        let mut done: Vec<MovedTrack> = Vec::with_capacity(moves.len());
         {
             let mut row = tx.prepare(
                 "SELECT t.id, t.album_id, COALESCE(a.folder_key, ''),
-                        COALESCE(a.artist_name, t.artist_name)
+                        COALESCE(a.artist_name, t.artist_name), t.artist_name
                  FROM tracks t LEFT JOIN albums a ON a.id = t.album_id
                  WHERE t.rel_path = ?1",
             )?;
             for mv in moves.iter().filter(|mv| mv.old_rel != mv.new_rel) {
                 let found = row
                     .query_row(params![mv.old_rel], |r| {
-                        Ok((
-                            r.get(0)?,
-                            r.get(1)?,
-                            Place {
-                                album: r.get(2)?,
-                                artist: r.get(3)?,
-                            },
-                        ))
+                        let mut from = Place {
+                            album: own_key(r.get_ref(2)?.as_str()?).to_string(),
+                            artist: r.get(3)?,
+                        };
+                        let before = album_before(&earlier.albums, &mv.old_rel, &from.album);
+                        if let Some(old) = before {
+                            from = Place {
+                                album: old.to_string(),
+                                artist: r.get(4)?,
+                            };
+                        }
+                        Ok((r.get(0)?, r.get(1)?, from))
                     })
                     .optional()?;
                 if let Some((id, album_id, from)) = found {
                     rows.push((id, album_id, mv));
-                    done.tracks.push(MovedTrack {
+                    done.push(MovedTrack {
                         old: mv.old_rel.clone(),
                         new: mv.new_rel.to_string(),
                         from,
+                        taken: mv.taken,
                     });
                 }
             }
         }
         if rows.is_empty() {
-            return Ok(0);
+            return Ok((0, Vec::new()));
         }
         let ids: HashSet<i64> = rows.iter().map(|r| r.0).collect();
         let mut left: BTreeMap<i64, HashMap<&str, usize>> = BTreeMap::new();
@@ -300,18 +400,21 @@ impl Db {
         for (id, album_id, mv) in rows {
             // One that moves as well is not in the way.
             if let Some(there) = track_id(&tx, mv.new_rel)?.filter(|there| !ids.contains(there)) {
-                let edited: i64 = tx.query_row(
-                    "SELECT edited_fields | user_fields FROM tracks WHERE id = ?1",
-                    params![there],
-                    |r| r.get(0),
-                )?;
-                // Lyrics count as edited on rows from before 5.1.
-                if edited & !field::LYRICS != 0 {
-                    copy_user_links(&tx, id, there)?;
-                    drop_row(&tx, &mv.old_rel, id)?;
-                    continue;
+                if !mv.taken {
+                    // Lyrics count as edited on rows from before 5.1: only those
+                    // a person typed (or emptied) do here.
+                    let edited: i64 = tx.query_row(
+                        "SELECT (edited_fields & ~?2) | user_fields FROM tracks WHERE id = ?1",
+                        params![there, field::LYRICS],
+                        |r| r.get(0),
+                    )?;
+                    if edited != 0 {
+                        copy_user_links(&tx, id, there)?;
+                        drop_row(&tx, &mv.old_rel, id)?;
+                        continue;
+                    }
+                    copy_user_links(&tx, there, id)?;
                 }
-                copy_user_links(&tx, there, id)?;
                 drop_row(&tx, mv.new_rel, there)?;
             }
             moving.push((id, mv));
@@ -329,13 +432,106 @@ impl Db {
         for (id, mv) in &moving {
             arrive(&tx, *id, mv)?;
         }
-        done.albums = move_albums(&tx, &left, &ids, gone)?;
-        let count = done.tracks.len() as u64;
-        let mut pending: Vec<MovedFiles> = read_meta(&tx, PENDING_KEY)?;
-        pending.push(done);
+        let albums = move_albums(&tx, &left, &ids, &scene.gone, &earlier.tracks)?;
+        let count = done.len() as u64;
+        let news: Vec<(String, String)> = done
+            .iter()
+            .map(|t| (t.old.clone(), t.new.clone()))
+            .collect();
+        remember(&mut log, &news);
+        put_meta(&tx, MOVED_KEY, &log)?;
+        if pending.is_empty() {
+            // Nobody can have followed what was not there (or cannot be read).
+            tx.execute(
+                "DELETE FROM library_meta WHERE key = ?1",
+                params![FOLLOWED_KEY],
+            )?;
+        }
+        if pending.last().is_none_or(|round| round.scan != scene.scan) {
+            pending.push(MovedFiles {
+                scan: scene.scan.to_string(),
+                ..Default::default()
+            });
+        }
+        let round = pending.last_mut().expect("pushed above");
+        round.tracks.extend(done);
+        round.albums.extend(albums.iter().cloned());
+        round.folders = renamed_folders(round, &scene.gone_folders, &scene.kept_folders);
         put_meta(&tx, PENDING_KEY, &pending)?;
         tx.commit()?;
-        Ok(count)
+        Ok((count, albums))
+    }
+
+    /// The scan has looked everywhere: what is left of the albums that were put
+    /// aside goes to the one that has the folder. Its missing tracks may be
+    /// kept, should their disk come back.
+    pub fn settle_albums(&self) -> Result<()> {
+        let mut conn = self.lock();
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let waiting: Vec<(i64, String)> = {
+            let mut stmt = tx.prepare(
+                "SELECT id, folder_key FROM albums WHERE folder_key > '//' AND folder_key < '/0'",
+            )?;
+            let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
+            rows.collect::<rusqlite::Result<_>>()?
+        };
+        if waiting.is_empty() {
+            return Ok(());
+        }
+        for (id, key) in &waiting {
+            let own = own_key(key);
+            let there: Option<i64> = tx
+                .query_row(
+                    "SELECT id FROM albums WHERE folder_key = ?1",
+                    params![own],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            let Some(there) = there else {
+                tx.execute(
+                    "UPDATE albums SET folder_key = ?2 WHERE id = ?1",
+                    params![id, own],
+                )?;
+                continue;
+            };
+            tx.execute(
+                "UPDATE tracks SET album_id = ?2 WHERE album_id = ?1",
+                params![id, there],
+            )?;
+            tx.execute("DELETE FROM albums WHERE id = ?1", params![id])?;
+        }
+        Ok(tx.commit()?)
+    }
+
+    /// The paths, among these, that were a track's and are not any more.
+    pub fn paths_used_once<'a>(
+        &self,
+        rels: impl IntoIterator<Item = &'a str>,
+    ) -> Result<HashSet<String>> {
+        let conn = self.read();
+        let mut stmt = conn.prepare("SELECT 1 FROM track_tombstones WHERE rel_path = ?1")?;
+        let mut out = HashSet::new();
+        for rel in rels {
+            if stmt.exists(params![rel])? {
+                out.insert(rel.to_string());
+            }
+        }
+        Ok(out)
+    }
+
+    /// The tracks that left these paths are not looked for there any more: the
+    /// files that are there now are others.
+    pub fn forget_moves_from(&self, rels: &HashSet<&str>) -> Result<()> {
+        let mut conn = self.lock();
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let mut log: Vec<(String, String)> = read_meta(&tx, MOVED_KEY)?;
+        let before = log.len();
+        log.retain(|(old, _)| !rels.contains(old.as_str()));
+        if log.len() < before {
+            put_meta(&tx, MOVED_KEY, &log)?;
+            tx.commit()?;
+        }
+        Ok(())
     }
 
     /// Moves some account has not followed yet, oldest first, and how many of
@@ -346,6 +542,25 @@ impl Db {
             read_meta(&conn, PENDING_KEY)?,
             read_meta(&conn, FOLLOWED_KEY)?,
         ))
+    }
+
+    /// The tracks that used to be at these paths and were seen moving, by old
+    /// path. A path the catalog has now is its own.
+    pub fn tracks_moved_from(&self, paths: &[String]) -> Result<Vec<(String, TrackKey)>> {
+        let conn = self.read();
+        let log: Vec<(String, String)> = read_meta(&conn, MOVED_KEY)?;
+        let log: HashMap<String, String> = log.into_iter().collect();
+        let mut out = Vec::new();
+        for old in paths {
+            let Some(new) = log.get(old) else { continue };
+            if track_id(&conn, old)?.is_some() {
+                continue;
+            }
+            if let Some(track) = track_key(&conn, new)? {
+                out.push((old.clone(), track));
+            }
+        }
+        Ok(out)
     }
 
     pub fn set_moves_followed(&self, followed: &HashMap<String, usize>) -> Result<()> {
@@ -403,30 +618,41 @@ impl Db {
     /// What [`crate::moves::match_same_song`] compares, for the given paths.
     pub fn song_ids<'a>(&self, rels: impl IntoIterator<Item = &'a str>) -> Result<Vec<SongId>> {
         let conn = self.read();
-        let mut stmt = conn.prepare(
-            "SELECT t.rel_path, t.title, t.duration_ms, t.artist_name, t.tag_artist,
-                    t.mb_recording_id, t.tag_album, a.folder_key
-             FROM tracks t LEFT JOIN albums a ON a.id = t.album_id
-             WHERE t.rel_path = ?1",
-        )?;
-        let mut out = Vec::new();
-        for rel in rels {
-            let row = stmt
-                .query_row(params![rel], |r| {
-                    Ok(SongId {
-                        rel: r.get(0)?,
-                        title: r.get(1)?,
-                        duration_ms: r.get(2)?,
-                        artist: r.get(3)?,
-                        tag_artist: r.get(4)?,
-                        mb_recording_id: r.get(5)?,
-                        tag_album: r.get(6)?,
-                        folder: r.get::<_, Option<String>>(7)?.unwrap_or_default(),
-                    })
-                })
-                .optional()?;
-            out.extend(row);
-        }
-        Ok(out)
+        let ids = rels.into_iter().map(|rel| song_id(&conn, rel).transpose());
+        ids.flatten().collect()
     }
+
+    /// Does the album of one of these two have another track as long as they are?
+    pub fn has_another_as_long(&self, a: &SongId, b: &SongId) -> Result<bool> {
+        Ok(self.read().query_row(
+            "SELECT EXISTS (
+               SELECT 1 FROM tracks t JOIN albums a ON a.id = t.album_id
+               WHERE a.folder_key IN (?1, ?2) AND t.duration_ms = ?3
+                 AND t.rel_path NOT IN (?4, ?5))",
+            params![a.folder, b.folder, a.duration_ms, a.rel, b.rel],
+            |r| r.get(0),
+        )?)
+    }
+}
+
+pub(super) fn song_id(conn: &Connection, rel: &str) -> Result<Option<SongId>> {
+    let mut stmt = conn.prepare_cached(
+        "SELECT t.rel_path, t.title, t.duration_ms, t.artist_name, t.tag_artist,
+                t.mb_recording_id, t.tag_album, a.folder_key
+         FROM tracks t LEFT JOIN albums a ON a.id = t.album_id
+         WHERE t.rel_path = ?1",
+    )?;
+    let row = stmt.query_row(params![rel], |r| {
+        Ok(SongId {
+            rel: r.get(0)?,
+            title: r.get(1)?,
+            duration_ms: r.get(2)?,
+            artist: r.get(3)?,
+            tag_artist: r.get(4)?,
+            mb_recording_id: r.get(5)?,
+            tag_album: r.get(6)?,
+            folder: own_key(r.get_ref(7)?.as_str_or_null()?.unwrap_or_default()).to_string(),
+        })
+    });
+    Ok(row.optional()?)
 }

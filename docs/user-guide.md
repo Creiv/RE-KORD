@@ -213,9 +213,15 @@ Albums made of loose files are labelled **"Loose tracks"**.
 
 You can rename or move files and folders in the music folder with a file manager or a tag
 editor. At the next scan RE-KORD recognises the same files under the new name, and
-favourites, playlists, play counts, moods, shuffle exclusions and the details you typed stay
-with them. A file changed in every respect at once (name, title and length), or one that
-cannot be told apart from another, counts as new.
+favourites, playlists, play counts, moods, shuffle exclusions, Plectr records and the details
+you typed (or emptied) stay with them, also when names are swapped, tracks are renumbered or
+two folders are put together. Files whose tags were rewritten at the same time are recognised
+by title and length, or by their exact length alone if they stay in the same album. One that
+goes to another album with another title and other tags, or that cannot be told apart from
+another, counts as new.
+
+A new file with the very same path as one you deleted takes its place, and finds what was kept
+for it. A file you moved there does not: it brings its own.
 
 ### Track actions
 
@@ -247,7 +253,10 @@ actions"**.
   from LRCLIB. When no synced version exists, plain lyrics are saved instead.
 
 Fields you edit by hand are protected: later rescans, metadata fetches and the tags in the
-file never overwrite them (see [Embedded metadata and covers](#the-admin-panel)).
+file never overwrite them (see [Embedded metadata and covers](#the-admin-panel)). The same
+goes for a field you empty: lyrics, genres or a date you remove stay removed until you fill
+them again, or fetch the metadata of that album in Studio. An emptied title goes back to the
+one of the file. Albums work the same way.
 
 **"Delete from disk"** (in the track editor and the album editor) erases the file or the
 album folder. Its favorites, playlist entries and play counts go with it. There is no undo.
@@ -590,7 +599,8 @@ Pick an **"Artist"** and **"Album"**, or **"Fill from playback"** for the curren
   selected album or with **"Scan all tracks"**.
 - **"Clean orphan track meta"** removes stored metadata for files that no longer exist.
 
-Hand-edited fields are never overwritten; the log lists the ones it left alone.
+Hand-edited fields are never overwritten; the log lists the ones it left alone. Fields you
+emptied are filled again only by a fetch for the selected album, not by the automatic scan.
 
 **"Optional"**
 

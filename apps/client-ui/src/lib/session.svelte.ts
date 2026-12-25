@@ -30,6 +30,7 @@ import { phoneStorage } from "./lite/storage.svelte";
 import { cleanHubId, hubScope, localAccountId, noteHub } from "./hubScope";
 import { isExternalTrack } from "./externalItems";
 import { i18n, t, tp } from "./i18n.svelte";
+import { savedAlbumPatch } from "./metaEdits";
 import { onPageInView, pageInBackground } from "./nativeMedia";
 import { player, type QueueSnapshot, type QueueSyncChange } from "./player";
 import { playlistCoverOf } from "./playlistCovers";
@@ -2089,6 +2090,9 @@ class ClientSession {
         // Track covers of albums known to have none are not requested.
         noteAlbumCovers(v);
         this.allAlbums = v;
+        // In place, with what is no longer there: a label emptied elsewhere.
+        const open = v.find((a) => a.id === this.selectedAlbum?.id);
+        if (open && this.selectedAlbum) Object.assign(this.selectedAlbum, savedAlbumPatch({}, open));
         if (changed.length) {
           this.applyLibraryChange(
             {
@@ -2213,8 +2217,10 @@ class ClientSession {
     // Edited tracks (here, in Studio or on another client) also reach the
     // lists on screen and the player queue / bar / OS media controls.
     if (changes.updated.length) {
-      // Without the words of before: they may be the ones that changed.
-      const tracks = changes.updated.map((track) => ({ lyrics: null, ...track }));
+      // Without the words of before: they may be the ones that changed. Nor a
+      // genre or a date that a hub before 6.0 leaves out because it is gone.
+      const none = { lyrics: null, genre: null, release_date: null };
+      const tracks = changes.updated.map((track) => ({ ...none, ...track }));
       this.applyLibraryChange({ tracks }, { broadcast: false });
     }
     this.catalogTracks = [...byPath.values()].sort(

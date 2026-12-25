@@ -111,6 +111,11 @@ impl CatalogBatch<'_> {
         self.conn
     }
 
+    /// What tells a song from another, see [`crate::moves::SongId`].
+    pub(crate) fn song_id(&self, rel_path: &str) -> Result<Option<crate::moves::SongId>> {
+        super::moves::song_id(self.conn, rel_path)
+    }
+
     /// Store (or, with `None`, drop) the synthetic Xing frame `/media`
     /// splices into an MP3 at `insert_at`; valid while size and mtime match.
     pub fn set_mp3_seek_header(
@@ -847,7 +852,8 @@ pub(super) fn backfill_album_meta_from_tracks(
         }
     }
     let album_artist = most_common_track_value(conn, album_id, "tag_album_artist")?;
-    if cur_mb.as_deref().map(str::trim).unwrap_or("").is_empty() {
+    let mb_empty = cur_mb.as_deref().map(str::trim).unwrap_or("").is_empty();
+    if mb_empty && user & field::MUSICBRAINZ == 0 {
         if let Some(mb) = most_common_track_value(conn, album_id, "mb_release_id")? {
             conn.execute(
                 "UPDATE albums SET musicbrainz_release_id = ?2 WHERE id = ?1",

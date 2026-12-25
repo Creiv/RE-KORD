@@ -3,7 +3,7 @@
 
 use crate::db::text::fold_search;
 use crate::db::{Db, SongName};
-use crate::moves::{self, path_affinity, Place};
+use crate::moves::{self, path_affinity, Paths, Place};
 use crate::selection::LibrarySelection;
 use crate::user_state::UserStateV1;
 use anyhow::Result;
@@ -90,11 +90,6 @@ impl Relocated {
         self.tracks.is_empty()
     }
 
-    fn map(&self) -> HashMap<&str, &str> {
-        let pairs = self.tracks.iter();
-        pairs.map(|(o, n)| (o.as_str(), n.as_str())).collect()
-    }
-
     pub fn in_path(&self, path: &mut String) {
         if let Some(new) = self.tracks.get(path) {
             path.clone_from(new);
@@ -102,11 +97,11 @@ impl Relocated {
     }
 
     pub fn in_paths(&self, paths: &mut Vec<String>) {
-        moves::move_in_list(paths, &self.map());
+        moves::move_in_list(paths, &Paths::elsewhere(&self.tracks));
     }
 
     pub fn in_state(&self, state: &mut UserStateV1) {
-        moves::move_in_state(state, &self.map(), &HashMap::new());
+        moves::move_in_state(state, &Paths::elsewhere(&self.tracks));
     }
 
     pub fn in_selection(&self, sel: &mut LibrarySelection) {

@@ -232,7 +232,9 @@
           appendLog("warn", t("ui.studioMeta.log.discogsUnavailable", { error: studioErrorText(e) }));
         }
       }
-      const r = (await api.albumInfoFetch(selectedAlbum.folder_key, artist, album)) as AlbumFetchResult;
+      // Asked for this album: it may also fill what was emptied by hand.
+      const found = await api.albumInfoFetch(selectedAlbum.folder_key, artist, album, { fillRemoved: true });
+      const r = found as AlbumFetchResult;
       const source = String((r.meta as { source?: string })?.source || "");
       appendLog(
         "ok",
@@ -325,7 +327,7 @@
     err = null;
     trackScanProg = { current: 0, total: 1 };
     try {
-      const r = (await api.trackInfoFetchAlbum(selectedAlbum.folder_key)) as {
+      const r = (await api.trackInfoFetchAlbum(selectedAlbum.folder_key, { fillRemoved: true })) as {
         fetched: number;
         failed: number;
         noMatch?: number;

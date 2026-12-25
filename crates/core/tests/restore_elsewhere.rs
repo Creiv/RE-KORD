@@ -229,6 +229,44 @@ async fn to_the_phone_and_back() {
     assert_eq!(plays(&old, "default"), count);
 }
 
+/// The files of the phone changed names since its last scan: the one of the restore
+/// finds out, and what the backup brings goes once to where the songs are now.
+#[tokio::test]
+async fn songs_that_changed_names_are_looked_for_once() {
+    let old = computer("else-names-old").await;
+    user_state::update_user_state(&old.data, "anna", None, |s| {
+        s.play_counts
+            .insert(format!("{OPERA}/02 Lazing.mp3"), json!(4));
+    })
+    .unwrap();
+    let zip = leave(&old);
+    let (phone, _) = Hub::lite("else-names");
+    for song in ["01 Death.mp3", "02 Lazing.mp3"] {
+        let bytes = std::fs::read(old.base.join("gone").join(OPERA).join(song)).unwrap();
+        phone.file(&format!("Download/{song}"), &bytes);
+    }
+    let scan = phone.state.run_scan_mode(ScanMode::Incremental).await;
+    assert_eq!(scan.unwrap().indexed_tracks, 2);
+    let at = |name: &str| phone.root.join("Download").join(name);
+    std::fs::rename(at("01 Death.mp3"), at("x")).unwrap();
+    std::fs::rename(at("02 Lazing.mp3"), at("01 Death.mp3")).unwrap();
+    std::fs::rename(at("x"), at("02 Lazing.mp3")).unwrap();
+
+    let report = restore(&phone, zip).await;
+
+    // The other has nothing left to be known by: its title was typed.
+    assert_eq!(report["relocated_tracks"], 1, "{report}");
+    let lazing = "Download/01 Death.mp3";
+    assert_eq!(title(&phone, lazing), "Lazing");
+    let count = json!({ lazing: 4, format!("{OPERA}/01 Death.mp3"): 7, ELSEWHERE: 2 });
+    for when in ["restored", "after a scan"] {
+        assert_eq!(mix(&phone, "anna"), [lazing], "{when}");
+        assert_eq!(plays(&phone, "anna"), count, "{when}");
+        let scan = phone.state.run_scan_mode(ScanMode::Incremental).await;
+        assert_eq!(scan.unwrap().scanned_files, 2);
+    }
+}
+
 /// Only listening is allowed: people's data, and what was typed about the songs,
 /// come back; nothing is written among the music.
 #[cfg(unix)]

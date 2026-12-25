@@ -208,7 +208,7 @@ impl AppState {
     }
 
     /// Autoscan when music_root is set and the library was never indexed, or
-    /// was indexed from another folder.
+    /// was indexed from another folder, or a scan was not followed to the end.
     pub fn needs_initial_scan(&self) -> bool {
         let root = {
             let cfg = self.config.lock_or_recover();
@@ -233,7 +233,7 @@ impl AppState {
                 )?)
             })
             .unwrap_or(false);
-        if stale || self.music_root_changed() {
+        if stale || self.music_root_changed() || crate::moves::sidecars_are_behind(&self.db) {
             return true;
         }
         match self.db.stats(None) {
@@ -375,8 +375,8 @@ impl AppState {
     }
 
     /// Re-index some folders and nothing else (see [`scan::scan_folders`]),
-    /// after any scan already running. When files are gone from them, a scan
-    /// of the whole library follows: it knows whether they moved.
+    /// after any scan already running. When files are gone from them, or came
+    /// from others, a scan of the whole library follows: it knows how they moved.
     pub async fn rescan_folders(&self, folders: Vec<String>) -> anyhow::Result<scan::ScanReport> {
         // By tags, the album of a file depends on the files next to it and on
         // the ones of its album elsewhere: the whole library is looked at, and
@@ -405,14 +405,16 @@ impl AppState {
         let (report, folders) = tokio::task::spawn_blocking(move || {
             let _lease = lease;
             let report = scan::scan_folders(&db, &root, &folders, &embedded)?;
-            post_scan_metadata(&db, &data_dir, &root, Some(&folders));
+            if !report.left_to_library {
+                post_scan_metadata(&db, &data_dir, &root, Some(&folders));
+            }
             Ok::<_, anyhow::Error>((report, folders))
         })
         .await??;
         self.watcher.indexed(Some(&folders), since);
         // Also for the first music in a new music folder, empty until now: the
         // library of the previous one goes.
-        if report.missing_tracks > 0 || self.music_root_changed() {
+        if report.missing_tracks > 0 || report.left_to_library || self.music_root_changed() {
             self.request_rescan();
         }
         Ok(report)
@@ -433,7 +435,7 @@ impl AppState {
     pub fn spawn_library_scan(&self) {
         let state = self.clone();
         tokio::spawn(async move {
-            info!("music folder never indexed — starting background scan");
+            info!("music folder not indexed, or not to the end — starting background scan");
             if let Err(e) = state.rescan_after_change().await {
                 error!(error = %e, "background library scan failed");
             }
@@ -484,7 +486,10 @@ fn post_scan_metadata(
     root: &std::path::Path,
     folders: Option<&[String]>,
 ) {
-    crate::moves::follow_in_accounts(db, data_dir);
+    if !crate::moves::follow_moves(db, data_dir, Some(root)) {
+        // A row under the old name of a file could be read for a new one.
+        return;
+    }
     match crate::backup::auto_import_legacy_once(db, data_dir, root) {
         Ok(Some(_)) => return,
         Ok(None) => {}

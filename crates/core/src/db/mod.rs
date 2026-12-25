@@ -26,13 +26,13 @@ pub(crate) use catalog::cover_version_of;
 pub use catalog::{
     CatalogBatch, Mp3SeekHeaderRow, PruneOutcome, SongName, TagNames, TrackFiles, TrackRow,
 };
-pub use curated::{CuratedAlbumMeta, CuratedTrackMeta, CuratedWrite};
+pub use curated::{Curated, CuratedAlbumMeta, CuratedTrackMeta, CuratedWrite, FieldValues};
 pub use embedded::{PendingCoverAlbum, PendingTrack};
 pub use genres::{count_genres, GenreCount};
 pub use keys::{AlbumKey, TrackKey};
 
 pub use migrations::SCHEMA_VERSION;
-pub use moves::TrackMove;
+pub use moves::{MoveScene, TrackMove};
 
 use anyhow::{Context, Result};
 use rusqlite::{params, Connection, OptionalExtension};
@@ -125,13 +125,17 @@ pub mod field {
     /// Curated once a fetch, a sidecar or a person stored them (5.1).
     pub const LYRICS: i64 = 32;
     pub const BPM: i64 = 64;
-    /// Only ever from the tags (`embedded_fields`).
+    /// Only ever from the tags (`embedded_fields`), but for an album's
+    /// `MUSICBRAINZ` id that a person emptied.
     pub const ALBUM: i64 = 128;
     pub const ARTIST: i64 = 256;
     pub const ALBUM_ARTIST: i64 = 512;
     pub const TRACK_TOTAL: i64 = 1024;
     pub const DISC_TOTAL: i64 = 2048;
     pub const MUSICBRAINZ: i64 = 4096;
+    /// Albums only, when a person typed or emptied it.
+    pub const LABEL: i64 = 8192;
+    pub const COUNTRY: i64 = 16384;
 
     /// API names of the bits set in `mask`.
     pub fn names(mask: i64) -> Vec<&'static str> {
@@ -149,6 +153,8 @@ pub mod field {
             (TRACK_TOTAL, "track_total"),
             (DISC_TOTAL, "disc_total"),
             (MUSICBRAINZ, "musicbrainz"),
+            (LABEL, "label"),
+            (COUNTRY, "country"),
         ]
         .iter()
         .filter(|(bit, _)| mask & bit != 0)
@@ -948,6 +954,13 @@ impl Db {
     pub fn get_library_track(&self, id: i64) -> Result<Option<LibraryTrack>> {
         Ok(self
             .query_library_tracks("WHERE t.id = ?1", params![id])?
+            .into_iter()
+            .next())
+    }
+
+    pub fn library_track_by_rel(&self, rel: &str) -> Result<Option<LibraryTrack>> {
+        Ok(self
+            .query_library_tracks("WHERE t.rel_path = ?1", params![rel])?
             .into_iter()
             .next())
     }
@@ -1897,47 +1910,32 @@ impl Db {
         Ok(n > 0)
     }
 
-    /// Resolve a track under an album folder by file name (case-insensitive basename).
+    /// The track of a file right in `folder_key`, by name (whatever its case).
     pub fn resolve_track_rel_in_album(
         &self,
         folder_key: &str,
         file_name: &str,
     ) -> Result<Option<String>> {
         let conn = self.read();
+        let folder = folder_key.trim_end_matches('/').replace('\\', "/");
+        let rel = format!("{folder}/{file_name}");
+        if catalog::track_id_by_rel(&conn, &rel)?.is_some() {
+            return Ok(Some(rel));
+        }
+        // Written otherwise, on a disk that does not tell the difference. Never
+        // the file of the same name in a folder inside this one: another disc.
         let want = file_name.to_ascii_lowercase();
         let mut stmt = conn.prepare(
-            r#"
-            SELECT t.rel_path FROM tracks t
-            JOIN albums a ON a.id = t.album_id
-            WHERE a.folder_key = ?1
-            "#,
+            "SELECT rel_path FROM tracks WHERE rel_path > ?1 || '/' AND rel_path < ?1 || '0'",
         )?;
-        let rows = stmt.query_map(params![folder_key], |r| r.get::<_, String>(0))?;
+        let rows = stmt.query_map(params![folder], |r| r.get::<_, String>(0))?;
         for rel in rows.flatten() {
-            let base = Path::new(&rel)
-                .file_name()
-                .and_then(|n| n.to_str())
-                .unwrap_or("")
-                .to_ascii_lowercase();
-            if base == want {
+            let name = rel.get(folder.len() + 1..).unwrap_or_default();
+            if name.to_ascii_lowercase() == want {
                 return Ok(Some(rel));
             }
         }
-        // Fallback: relative path already includes folder
-        let joined = format!(
-            "{}/{}",
-            folder_key.trim_end_matches('/').replace('\\', "/"),
-            file_name
-        );
-        let exists: bool = conn
-            .query_row(
-                "SELECT 1 FROM tracks WHERE rel_path = ?1",
-                params![joined],
-                |_| Ok(true),
-            )
-            .optional()?
-            .unwrap_or(false);
-        Ok(if exists { Some(joined) } else { None })
+        Ok(None)
     }
 
     /// Point an album at its new cover file. Returns the new `cover_version`

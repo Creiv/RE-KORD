@@ -12,11 +12,11 @@
     normalizeGenreKey,
     parseTrackGenres,
     serializeTrackGenres,
-    trackGenres,
   } from "../lib/genres";
   import { edition } from "../lib/edition";
   import { i18n, t, tp } from "../lib/i18n.svelte";
   import { phoneStorage } from "../lib/lite/storage.svelte";
+  import { changedBoxes, savedAlbumPatch, savedTrackPatch } from "../lib/metaEdits";
   import { session } from "../lib/session.svelte";
   import { toasts } from "../lib/toasts.svelte";
   import { trackLyricsKind, wordsMissing } from "../lib/trackLyrics";
@@ -66,6 +66,21 @@
   let draftAlbumCountry = $state("");
   let coverFile = $state<File | null>(null);
 
+  const trackBoxes = () => ({
+    title: draftTitle,
+    genre: serializeTrackGenres(draftGenres) ?? "",
+    releaseDate: draftRelease,
+  });
+  const albumBoxes = () => ({
+    title: draftAlbumTitle,
+    releaseDate: draftAlbumRelease,
+    label: draftAlbumLabel,
+    country: draftAlbumCountry,
+  });
+  /** What the boxes said when the dialog opened. */
+  let firstTrack = trackBoxes();
+  let firstAlbum = albumBoxes();
+
   /**
    * What is being edited. The drafts are filled when this changes and at no other
    * time: the track and the album are live objects, and lyrics just saved or a
@@ -101,6 +116,7 @@
       genreQuery = "";
       genreListOpen = false;
       editError = "";
+      firstTrack = trackBoxes();
       if (!lyricsReady) void readLyrics();
     }
     if (session.editDialog === "album" && session.selectedAlbum) {
@@ -109,6 +125,7 @@
       draftAlbumRelease = toDateInputValue(a.release_date);
       draftAlbumLabel = a.label ?? "";
       draftAlbumCountry = a.country ?? "";
+      firstAlbum = albumBoxes();
       editError = "";
     }
     if (session.editDialog === "cover") {
@@ -207,35 +224,17 @@
     busy = true;
     editError = "";
     try {
-      const genre = serializeTrackGenres(draftGenres);
-      const releaseDate = draftRelease.trim();
-      if (!locked) {
-        await api.trackInfoSave(tr.rel_path, {
-          title: draftTitle.trim() || tr.title,
-          genre: genre ?? "",
-          releaseDate: releaseDate || undefined,
-          ...(lyricsReady ? { lyrics: draftLyrics } : {}),
-        });
-      }
+      // The words are saved in their own dialog.
+      const edit = locked ? {} : changedBoxes(firstTrack, trackBoxes());
+      const saved = Object.keys(edit).length ? await api.trackInfoSave(tr.rel_path, edit) : null;
       const prev = { ...loadUserPrefs().trackMoods };
       // Stable key = rel_path (legacy parity / survives a re-scan).
       delete prev[String(tr.id)];
       const trackMoods = { ...prev, [tr.rel_path]: $state.snapshot(draftMoods) };
       patchUserPrefs({ trackMoods });
       session.bumpMoodPrefs();
-      if (locked) {
-        session.closeEdit();
-        return;
-      }
       // Lists, the queue, the player bar and the OS media controls follow.
-      session.patchTrack(tr.rel_path, {
-        title: draftTitle.trim() || tr.title,
-        genre,
-        // Views read the hub's `genres` list first: keep it in step.
-        genres: trackGenres({ genre }),
-        ...(lyricsReady ? { lyrics: draftLyrics || null } : {}),
-        ...(releaseDate ? { release_date: releaseDate } : {}),
-      });
+      if (saved) session.patchTrack(tr.rel_path, savedTrackPatch(edit, saved.track));
       session.closeEdit();
     } catch (e) {
       editError = e instanceof Error ? e.message : String(e);
@@ -267,10 +266,12 @@
     busy = true;
     lyricsErr = "";
     try {
-      await api.trackInfoSave(tr.rel_path, { lyrics: lyricsDraft });
-      draftLyrics = lyricsDraft;
-      tr.lyrics = lyricsDraft || null;
-      session.patchTrack(tr.rel_path, { lyrics: tr.lyrics });
+      const edit = { lyrics: lyricsDraft };
+      const saved = await api.trackInfoSave(tr.rel_path, edit);
+      const patch = savedTrackPatch(edit, saved.track);
+      if (patch.lyrics !== undefined) tr.lyrics = patch.lyrics;
+      draftLyrics = tr.lyrics ?? "";
+      session.patchTrack(tr.rel_path, patch);
       lyricsOpen = false;
     } catch (e) {
       lyricsErr = e instanceof Error ? e.message : String(e);
@@ -335,28 +336,13 @@
     busy = true;
     editError = "";
     try {
-      const releaseDate = draftAlbumRelease.trim();
-      const label = draftAlbumLabel.trim();
-      const country = draftAlbumCountry.trim();
-      await api.albumInfoSave(a.folder_key, {
-        title: draftAlbumTitle.trim() || a.name,
-        releaseDate: releaseDate || undefined,
-        label: label || undefined,
-        country: country || undefined,
-      });
-      // Album page, grids, its tracks (album name) and the player bar follow.
-      session.applyLibraryChange({
-        albums: [
-          {
-            id: a.id,
-            name: draftAlbumTitle.trim() || a.name,
-            ...(releaseDate ? { release_date: releaseDate } : {}),
-            label: label || null,
-            country: country || null,
-            has_album_meta: true,
-          },
-        ],
-      });
+      const edit = changedBoxes(firstAlbum, albumBoxes());
+      if (Object.keys(edit).length) {
+        const saved = await api.albumInfoSave(a.folder_key, edit);
+        // Album page, grids, its tracks (album name) and the player bar follow.
+        const patch = savedAlbumPatch(edit, saved.libraryAlbum);
+        session.applyLibraryChange({ albums: [{ ...patch, id: a.id }] });
+      }
       session.closeEdit();
     } catch (e) {
       editError = e instanceof Error ? e.message : String(e);

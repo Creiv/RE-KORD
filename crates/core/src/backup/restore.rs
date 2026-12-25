@@ -371,6 +371,38 @@ fn has_song(root: &Path, rel: &str) -> bool {
         }
 }
 
+/// The restore's own scan may have found the files of this library under other names.
+fn follow_in_bundles(db: &Db, accounts: &mut BTreeMap<String, AccountRestoreBundle>) -> Result<()> {
+    let places = db.track_places()?;
+    let catalog = crate::moves::Catalog::new(&places);
+    for (id, bundle) in accounts {
+        let rounds = crate::moves::rounds_to_follow(db, id);
+        if rounds.is_empty() {
+            continue;
+        }
+        let now = crate::moves::paths_now(&rounds);
+        let follow = |rel: &mut String| match now.get(rel.as_str()) {
+            Some(Some(now)) => {
+                *rel = now.to_string();
+                true
+            }
+            Some(None) => false,
+            None => true,
+        };
+        bundle.favorites.retain_mut(follow);
+        for playlist in &mut bundle.playlists {
+            playlist.tracks.retain_mut(|t| follow(&mut t.rel_path));
+        }
+        if let Some(sel) = &mut bundle.selection {
+            crate::moves::follow_in_selection(sel, &rounds, &catalog);
+        }
+        if let Some(ustate) = &mut bundle.user_state {
+            crate::moves::follow_in_state(ustate, &rounds);
+        }
+    }
+    Ok(())
+}
+
 /// The songs of the backup under the folders of this library: favorites, playlists,
 /// play counts and the rest follow. What is not here keeps its old path.
 fn relocate(
@@ -997,6 +1029,12 @@ pub async fn restore_backup(state: &AppState, zip: impl Read + Seek) -> Result<R
         None => 0,
     };
 
+    // The sidecars just written go by the names the catalog has now: to be read
+    // before the scan, which may find the files under others.
+    if let Err(e) = import_sidecar_metadata(&state.db, unpack.root()) {
+        warn!(error = %e, "restore: sidecars not read before the scan");
+    }
+
     // Full library scan then re-link favorites/playlists
     info!(root = %music_root.display(), "restore: scanning library");
     let db = state.db.clone();
@@ -1019,6 +1057,7 @@ pub async fn restore_backup(state: &AppState, zip: impl Read + Seek) -> Result<R
 
     // Legacy v2 stores fetched album/track meta in `.kord/rekord.db` (and sparsely in sidecars).
     // Next scans into its own hub DB — merge those fields after indexing paths.
+    crate::moves::follow_in_sidecars(&state.db, &music_root);
     let (album_meta_merged, track_meta_merged) =
         match sync_restored_library_metadata(&state.db, unpack.root()) {
             Ok(v) => v,
@@ -1032,6 +1071,11 @@ pub async fn restore_backup(state: &AppState, zip: impl Read + Seek) -> Result<R
         track_meta_merged, "restore: library metadata synced"
     );
 
+    // Files this scan found under another name: what the accounts have follows,
+    // and so does what the backup brings them, before it is looked for in other
+    // folders. After that a name of now could be taken for one of before.
+    follow_in_bundles(&state.db, &mut per_account)?;
+    crate::moves::follow_moves(&state.db, &data_dir, Some(&music_root));
     // On a phone the folder has the same name as on any other.
     let relocated_tracks = if moved || state.edition.is_lite() {
         relocate(&state.db, &songs, &mut per_account)?
@@ -1099,9 +1143,8 @@ pub async fn restore_backup(state: &AppState, zip: impl Read + Seek) -> Result<R
         }
     }
 
-    // Files this scan found under another name: the accounts just restored may
-    // still know them by the old one.
-    crate::moves::follow_in_accounts(&state.db, &data_dir);
+    // If anyone could not follow, the rounds are still there for the next time.
+    crate::moves::note_accounts_followed(&state.db, per_account.keys());
 
     // Activity from extracted .kord if hub config lacked it.
     let activity_dest = data_dir.join("activity.jsonl");

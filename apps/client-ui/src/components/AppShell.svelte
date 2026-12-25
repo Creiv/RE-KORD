@@ -8,6 +8,7 @@
   import { isExternalTrack } from "../lib/externalItems";
   import { reloadWithFreshShell } from "../lib/platform/pwa";
   import { player } from "../lib/player";
+  import { plectrRecords } from "../lib/plectr/persist.svelte";
   import { session, type ViewId } from "../lib/session.svelte";
 
   import {
@@ -134,6 +135,15 @@
   $effect(() => {
     if (!hubModules.podcasts || !isExternalTrack(session.current)) return;
     void import("../lib/podcasts/store.svelte").then((m) => m.podcasts.bindTracker());
+  });
+
+  // Plectr records follow the files renamed or moved on the hub's disk. Not at
+  // once: a large catalog comes in pages, and a scan changes it more than once.
+  $effect(() => {
+    void session.catalogTracks;
+    if (!session.catalogLoaded || !session.userStateHydrated) return;
+    const timer = setTimeout(() => void plectrRecords.followMovedFiles(), 2000);
+    return () => clearTimeout(timer);
   });
 
   // The hub switched the module off (or never had it): leave its view.

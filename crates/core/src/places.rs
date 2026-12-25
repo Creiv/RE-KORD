@@ -8,9 +8,10 @@
 
 use crate::db::text::collapse_spaces;
 use crate::db::Db;
+use crate::moves::Place;
 use anyhow::Result;
 use rusqlite::params;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 /// `library_meta` key: how the last scan of the library grouped it.
@@ -24,7 +25,11 @@ const MAX_NAME: usize = 100;
 /// Folder of a song inside the library, without the one of its disc
 /// (`Album/CD2`). Empty for a file in the music folder itself.
 pub(crate) fn song_dir(rel: &str) -> &str {
-    let dir = rel.rsplit_once('/').map_or("", |(dir, _)| dir);
+    without_disc(rel.rsplit_once('/').map_or("", |(dir, _)| dir))
+}
+
+/// The folder of the album whose disc this folder is, or itself.
+pub(crate) fn without_disc(dir: &str) -> &str {
     match dir.rsplit_once('/') {
         Some((album, disc)) if is_disc_folder(disc) => album,
         _ => dir,
@@ -179,6 +184,28 @@ pub(crate) fn album_home(db: &Db, music_root: &Path, album_key: &str) -> Result<
         Some(_) => music_root.join(dir),
         None => own_home(music_root, album_key),
     }))
+}
+
+/// The same for all the albums of these songs at once: the folder each has for
+/// itself, `None` for those with a home made up for them.
+pub(crate) fn album_folders(songs: &[(String, Place)]) -> BTreeMap<&str, Option<&str>> {
+    let mut folders: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
+    let mut albums: HashMap<&str, HashSet<&str>> = HashMap::new();
+    for (rel, place) in songs {
+        let (dir, album) = (song_dir(rel), place.album.as_str());
+        folders.entry(album).or_default().insert(dir);
+        albums.entry(dir).or_default().insert(album);
+    }
+    folders
+        .into_iter()
+        .filter(|(album, _)| !album.ends_with(LOOSE))
+        .map(|(album, dirs)| {
+            let mut dirs = dirs.into_iter();
+            let alone = |dir: &&str| !dir.is_empty() && albums[*dir].len() == 1;
+            let own = dirs.next().filter(alone).filter(|_| dirs.next().is_none());
+            (album, own)
+        })
+        .collect()
 }
 
 /// Same for an artist: a folder with their name, when there is one.

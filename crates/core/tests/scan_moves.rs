@@ -237,6 +237,102 @@ fn a_file_retagged_and_renamed_is_recognised_by_its_music() {
     assert_eq!(scan_library(&lib.db, &lib.root).unwrap().unchanged, 2);
 }
 
+/// `path = genre`, where the genre is the path every track had at first.
+fn owners(lib: &Lib) -> Vec<String> {
+    lib.sql("SELECT rel_path || ' = ' || COALESCE(genre, '-') FROM tracks ORDER BY 1")
+}
+
+fn own_everything(lib: &Lib) {
+    lib.sql("UPDATE tracks SET genre = rel_path, edited_fields = 4, user_fields = 4");
+}
+
+/// A tag editor that writes the new number in the tags and in the name: every
+/// path has a file it knew, and none has the date or the size of before.
+#[test]
+fn renumbered_and_retagged_files_take_their_own_along() {
+    let lib = Lib::new("retag-renumber");
+    for n in 1..=4 {
+        put(&lib.root, &format!("A/B/0{n}.wav"), 1000 + 1500 * n);
+    }
+    scan_library(&lib.db, &lib.root).unwrap();
+    own_everything(&lib);
+    lib.love("A/B/02.wav");
+    // The first goes last, the others one up; the third keeps its tags.
+    lib.rename("A/B/01.wav", "A/B/x.wav");
+    for n in 2..=4 {
+        lib.rename(&format!("A/B/0{n}.wav"), &format!("A/B/0{}.wav", n - 1));
+    }
+    lib.rename("A/B/x.wav", "A/B/04.wav");
+    for n in [1, 3, 4] {
+        retag(&lib.root.join(format!("A/B/0{n}.wav")));
+    }
+    let report = scan_library(&lib.db, &lib.root).unwrap();
+    assert_eq!((report.moved_tracks, report.removed_tracks), (4, 0));
+    let now = ["01.wav = A/B/02", "02.wav = A/B/03", "03.wav = A/B/04"];
+    let mut now: Vec<String> = now.iter().map(|n| format!("A/B/{n}.wav")).collect();
+    now.push("A/B/04.wav = A/B/01.wav".into());
+    assert_eq!(owners(&lib), now);
+    assert_eq!(lib.favorites(), ["A/B/01.wav"]);
+    assert_eq!(scan_library(&lib.db, &lib.root).unwrap().unchanged, 4);
+}
+
+/// Another file takes the name, as it is, of one that was tagged and renamed.
+#[test]
+fn a_retagged_file_whose_name_was_taken_is_still_found() {
+    let lib = Lib::new("retag-pushed");
+    put(&lib.root, "A/B/01.wav", 1000);
+    put(&lib.root, "A/B/02.wav", 2500);
+    put(&lib.root, "A/B/03.wav", 4000);
+    scan_library(&lib.db, &lib.root).unwrap();
+    own_everything(&lib);
+    lib.rename("A/B/03.wav", "A/B/04 - Last.wav");
+    lib.rename("A/B/02.wav", "A/B/03.wav");
+    lib.rename("A/B/01.wav", "A/B/02.wav");
+    retag(&lib.root.join("A/B/04 - Last.wav"));
+    let report = scan_library(&lib.db, &lib.root).unwrap();
+    assert_eq!((report.moved_tracks, report.removed_tracks), (3, 0));
+    assert_eq!(
+        owners(&lib),
+        [
+            "A/B/02.wav = A/B/01.wav",
+            "A/B/03.wav = A/B/02.wav",
+            "A/B/04 - Last.wav = A/B/03.wav"
+        ]
+    );
+}
+
+/// A longer version in the place of a track is that track again.
+#[test]
+fn another_version_takes_the_place_of_a_track() {
+    let lib = Lib::new("version");
+    put(&lib.root, "A/B/01.wav", 1000);
+    put(&lib.root, "A/B/02.wav", 2500);
+    scan_library(&lib.db, &lib.root).unwrap();
+    own_everything(&lib);
+    put(&lib.root, "A/B/01.wav", 7000);
+    let report = scan_library(&lib.db, &lib.root).unwrap();
+    assert_eq!((report.moved_tracks, report.removed_tracks), (0, 0));
+    let same = ["A/B/01.wav = A/B/01.wav", "A/B/02.wav = A/B/02.wav"];
+    assert_eq!(owners(&lib), same);
+}
+
+/// Parts of a recording cut every so many minutes: the length says nothing.
+#[test]
+fn files_all_of_a_length_are_not_told_apart_by_it() {
+    let lib = Lib::new("parts");
+    for n in 1..=3 {
+        put(&lib.root, &format!("A/B/0{n}.wav"), 3000);
+    }
+    scan_library(&lib.db, &lib.root).unwrap();
+    own_everything(&lib);
+    fs::remove_file(lib.root.join("A/B/02.wav")).unwrap();
+    put(&lib.root, "A/B/09.wav", 3000);
+    retag(&lib.root.join("A/B/09.wav"));
+    let report = scan_library(&lib.db, &lib.root).unwrap();
+    assert_eq!((report.moved_tracks, report.removed_tracks), (0, 1));
+    assert_eq!(owners(&lib)[2], "A/B/09.wav = -");
+}
+
 /// Moving to another disk: the copy is indexed before the original goes.
 #[test]
 fn a_copy_indexed_before_the_original_goes_takes_over() {
@@ -296,9 +392,10 @@ fn different_music_is_never_taken_for_a_rename() {
     );
 }
 
-/// The folder scan after a download also meets a renamed folder.
+/// Only the new place was looked at: what else moved is not to be seen from
+/// there, and a scan of the library does it all.
 #[test]
-fn a_folder_scan_finds_the_row_left_elsewhere() {
+fn a_folder_scan_leaves_what_came_from_elsewhere_to_the_library() {
     let lib = Lib::new("subtree");
     put(&lib.root, "ArtA/Albun/01.wav", 1000);
     put(&lib.root, "ArtA/Other/01.wav", 1500);
@@ -307,7 +404,10 @@ fn a_folder_scan_finds_the_row_left_elsewhere() {
     lib.love("ArtA/Albun/01.wav");
     lib.rename("ArtA/Albun", "ArtA/Album");
     let report = scan_subtree(&lib.db, &lib.root, "ArtA/Album", &Default::default()).unwrap();
-    assert_eq!(report.moved_tracks, 1);
+    assert!(report.left_to_library);
+    assert_eq!(lib.id("ArtA/Albun/01.wav"), Some(id));
+    let report = scan_library(&lib.db, &lib.root).unwrap();
+    assert_eq!((report.moved_tracks, report.left_to_library), (1, false));
     assert_eq!(lib.id("ArtA/Album/01.wav"), Some(id));
     assert_eq!(lib.favorites(), ["ArtA/Album/01.wav"]);
     assert!(lib.id("ArtA/Other/01.wav").is_some());
@@ -504,9 +604,9 @@ async fn accounts_wait_for_a_scan_that_was_interrupted() {
         .set_meta("unfinished_scan", "2021-01-01T00:00:00.000Z")
         .unwrap();
 
-    rekord_core::moves::follow_in_accounts(&hub.state.db, &hub.data);
+    rekord_core::moves::follow_moves(&hub.state.db, &hub.data, Some(&hub.root));
     scan_library(&hub.state.db, &hub.root).unwrap();
-    rekord_core::moves::follow_in_accounts(&hub.state.db, &hub.data);
+    rekord_core::moves::follow_moves(&hub.state.db, &hub.data, Some(&hub.root));
     assert_eq!(
         visible(&hub, &kid).await,
         ["ArtA/One/01.wav", "ArtA/Two/02.wav"]
@@ -816,4 +916,192 @@ fn discs_that_are_albums_follow_a_renamed_folder() {
         lib.sql("SELECT folder_key || ' was ' || label FROM albums ORDER BY 1"),
         ["A/C was A/B", "A/C/CD2 was A/B/CD2"]
     );
+}
+
+/// Plectr records as the clients keep them, one track played on two levels.
+fn records(rel: &str, easy: u32, hard: u32, at: &str) -> Value {
+    let best = |score: u32, level: &str| json!({ "score": score, "accuracy": 0.9, "hits": 10, "difficulty": level, "updatedAt": at });
+    let top = if easy > hard {
+        best(easy, "easy")
+    } else {
+        best(hard, "hard")
+    };
+    json!({
+        "version": 2, "runs": 3, "resetAt": null,
+        "bests": { rel: top },
+        "byDifficulty": { rel: { "easy": best(easy, "easy"), "hard": best(hard, "hard") } },
+    })
+}
+
+async fn moved(hub: &Hub, account: &str, paths: &[&str]) -> Value {
+    let uri = format!("/api/v1/library/moved?accountId={account}");
+    let body = json!({ "relPaths": paths });
+    let res = hub.send(req(Method::POST, &uri).json(body).build()).await;
+    assert_eq!(res.status, StatusCode::OK);
+    res.json()["data"]["moved"].clone()
+}
+
+#[tokio::test]
+async fn plectr_records_follow_and_a_client_closed_meanwhile_can_ask() {
+    let hub = Hub::new("moves-plectr");
+    let root = hub.root.clone();
+    let (old, mid, new) = ("ArtA/Albun/01.wav", "ArtA/Album/01.wav", "ArtA/Best/1.wav");
+    let other = "ArtB/Album/01.wav";
+    put(&root, old, 1000);
+    put(&root, other, 1500);
+    hub.state.run_scan_blocking().await.unwrap();
+    let kid = rekord_core::accounts::create_account(&hub.data, "Kid").unwrap();
+    let kid = kid.created_account_id.unwrap();
+    let chosen = LibrarySelection {
+        artists: vec!["ArtB".into()],
+        ..Default::default()
+    };
+    selection::write_library_selection(&hub.data, &kid, &chosen).unwrap();
+    update_user_state(&hub.data, "default", None, |s| {
+        s.settings.insert(
+            "plectr".into(),
+            records(old, 500, 900, "2026-01-01T00:00:00.000Z"),
+        );
+        // Looks like a path, and is the name of something else.
+        s.settings.insert("notes".into(), json!({ old: 1 }));
+    })
+    .unwrap();
+    assert_eq!(
+        moved(&hub, "default", &[old]).await,
+        json!({}),
+        "still there"
+    );
+
+    let rename = |from: &str, to: &str| {
+        let to = root.join(to);
+        fs::create_dir_all(to.parent().unwrap()).unwrap();
+        fs::rename(root.join(from), to).unwrap();
+    };
+    rename(old, mid);
+    hub.state.run_scan_blocking().await.unwrap();
+    let state = load_user_state(&hub.data, "default");
+    assert_eq!(
+        state.settings["plectr"],
+        records(mid, 500, 900, "2026-01-01T00:00:00.000Z")
+    );
+    assert_eq!(state.settings["notes"], json!({ old: 1 }));
+    assert_eq!(
+        moved(&hub, "default", &[old, other, "no/such.wav"]).await,
+        json!({ old: mid })
+    );
+
+    rename(mid, new);
+    hub.state.run_scan_blocking().await.unwrap();
+    assert_eq!(
+        moved(&hub, "default", &[old, mid]).await,
+        json!({ old: new, mid: new }),
+        "where it is now"
+    );
+    assert_eq!(
+        moved(&hub, &kid, &[old]).await,
+        json!({}),
+        "not in their library"
+    );
+
+    // Another song takes the old name: it is not the one that left.
+    put(&root, old, 3000);
+    hub.state.run_scan_blocking().await.unwrap();
+    assert_eq!(
+        moved(&hub, "default", &[old, mid]).await,
+        json!({ mid: new })
+    );
+}
+
+fn typed(hub: &Hub, folder: &str, titles: &[(&str, &str)]) {
+    let rows: serde_json::Map<String, Value> = titles
+        .iter()
+        .map(|(file, title)| {
+            let row = json!({ "title": title, "userEdited": ["title"] });
+            (file.to_string(), row)
+        })
+        .collect();
+    let file = hub.root.join(folder).join("kord-trackinfo.json");
+    fs::write(file, Value::Object(rows).to_string()).unwrap();
+}
+
+/// File names and typed titles in the sidecar of a folder.
+fn titles(hub: &Hub, folder: &str) -> Value {
+    let raw = fs::read(hub.root.join(folder).join("kord-trackinfo.json")).unwrap();
+    let rows: serde_json::Map<String, Value> = serde_json::from_slice(&raw).unwrap();
+    rows.into_iter()
+        .map(|(file, row)| (file, row["title"].clone()))
+        .collect::<serde_json::Map<_, _>>()
+        .into()
+}
+
+fn swap(root: &Path, a: &str, b: &str) {
+    fs::rename(root.join(a), root.join("away")).unwrap();
+    fs::rename(root.join(b), root.join(a)).unwrap();
+    fs::rename(root.join("away"), root.join(b)).unwrap();
+}
+
+#[tokio::test]
+async fn typed_values_in_the_folder_follow_names_that_go_round() {
+    let hub = Hub::new("moves-sidecar-round");
+    put(&hub.root, "ArtA/One/01.wav", 1000);
+    put(&hub.root, "ArtA/One/02.wav", 2000);
+    typed(
+        &hub,
+        "ArtA/One",
+        &[("01.wav", "First"), ("02.wav", "Second")],
+    );
+    hub.state.run_scan_blocking().await.unwrap();
+
+    swap(&hub.root, "ArtA/One/01.wav", "ArtA/One/02.wav");
+    let swapped = json!({ "01.wav": "Second", "02.wav": "First" });
+    for _ in 0..2 {
+        hub.state.run_scan_blocking().await.unwrap();
+        assert_eq!(titles(&hub, "ArtA/One"), swapped, "once");
+    }
+
+    // The folder gets another name as well, and takes its sidecar along.
+    swap(&hub.root, "ArtA/One/01.wav", "ArtA/One/02.wav");
+    fs::rename(hub.root.join("ArtA/One"), hub.root.join("ArtA/Two")).unwrap();
+    hub.state.run_scan_blocking().await.unwrap();
+    assert_eq!(
+        titles(&hub, "ArtA/Two"),
+        json!({ "01.wav": "First", "02.wav": "Second" })
+    );
+}
+
+#[tokio::test]
+async fn folders_that_swap_names_keep_their_own_typed_values() {
+    let hub = Hub::new("moves-sidecar-swap");
+    put(&hub.root, "ArtA/One/01.wav", 1000);
+    put(&hub.root, "ArtA/Two/01.wav", 2000);
+    typed(&hub, "ArtA/One", &[("01.wav", "First")]);
+    typed(&hub, "ArtA/Two", &[("01.wav", "Second")]);
+    hub.state.run_scan_blocking().await.unwrap();
+    swap(&hub.root, "ArtA/One", "ArtA/Two");
+    hub.state.run_scan_blocking().await.unwrap();
+    assert_eq!(titles(&hub, "ArtA/One"), json!({ "01.wav": "Second" }));
+    assert_eq!(titles(&hub, "ArtA/Two"), json!({ "01.wav": "First" }));
+}
+
+/// The accounts can follow with the disk away, what is on the disk cannot.
+#[tokio::test]
+async fn typed_values_in_the_folder_wait_for_the_disk() {
+    let hub = Hub::new("moves-sidecar-away");
+    put(&hub.root, "ArtA/One/01.wav", 1000);
+    typed(&hub, "ArtA/One", &[("01.wav", "First")]);
+    hub.state.run_scan_blocking().await.unwrap();
+    fs::rename(
+        hub.root.join("ArtA/One/01.wav"),
+        hub.root.join("ArtA/One/1.wav"),
+    )
+    .unwrap();
+    scan_library(&hub.state.db, &hub.root).unwrap();
+    let follow = |root: &Path| {
+        rekord_core::moves::follow_moves(&hub.state.db, &hub.data, Some(root));
+    };
+    follow(&hub.root.join("not mounted"));
+    assert_eq!(titles(&hub, "ArtA/One"), json!({ "01.wav": "First" }));
+    follow(&hub.root);
+    assert_eq!(titles(&hub, "ArtA/One"), json!({ "1.wav": "First" }));
+    assert!(hub.state.db.pending_moves().unwrap().0.is_empty());
 }

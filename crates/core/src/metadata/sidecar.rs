@@ -3,6 +3,7 @@
 //! per file so metadata fetches, manual saves and curiosità saves never
 //! interleave their read-modify-write cycles (legacy `withMetaMutation`).
 
+use crate::db::field;
 use anyhow::{Context, Result};
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -163,26 +164,80 @@ pub fn mutate_tracks<T>(
     mutate_object(&write, Some(&read), f)
 }
 
-/// Fields of a sidecar row the user set by hand: `userEdited` may be `true`
-/// (everything), a list of field names, or an object `{field: true}`.
-/// Rows saved by the manual editor (`source: "manual"`) count as edited for
-/// every field they carry.
-pub fn row_user_edited(row: &Value, field: &str) -> bool {
-    match row.get("userEdited") {
-        Some(Value::Bool(true)) => return true,
-        Some(Value::Array(a)) if a.iter().any(|v| v.as_str() == Some(field)) => return true,
-        Some(Value::Object(o)) if o.get(field).and_then(Value::as_bool) == Some(true) => {
-            return true
-        }
-        _ => {}
+/// Keys of the rows and the [`field`] bits of their values.
+pub const FIELDS: [(&str, i64); 9] = [
+    ("title", field::TITLE),
+    ("releaseDate", field::RELEASE_DATE),
+    ("genre", field::GENRE),
+    ("trackNumber", field::TRACK_NUMBER),
+    ("discNumber", field::DISC_NUMBER),
+    ("lyrics", field::LYRICS),
+    ("label", field::LABEL),
+    ("country", field::COUNTRY),
+    ("musicbrainzReleaseId", field::MUSICBRAINZ),
+];
+
+/// The file's tags took the place of what a person had typed or emptied, as
+/// they asked (`fields`, bits of [`field`]): out of the sidecar too, or the
+/// next scan would bring it back.
+pub fn forget_track_fields(file: &Path, fields: i64) -> Result<()> {
+    let (Some(dir), Some(name)) = (file.parent(), file.file_name().and_then(|n| n.to_str())) else {
+        return Ok(());
+    };
+    if !track_read_path(dir).is_file() {
+        return Ok(());
     }
-    row.get("source").and_then(Value::as_str) == Some("manual")
-        && row.get(field).is_some_and(|v| !v.is_null())
+    mutate_tracks(dir, |rows| {
+        let Some(row) = rows.get_mut(name).and_then(Value::as_object_mut) else {
+            return Ok((false, ()));
+        };
+        for (key, _) in FIELDS.iter().filter(|(_, bit)| fields & bit != 0) {
+            unmark_user_edited(row, key);
+            row.remove(*key);
+        }
+        Ok((true, ()))
+    })
 }
 
-/// Add `fields` to a row's `userEdited` list.
-pub fn mark_user_edited(row: &mut serde_json::Map<String, Value>, fields: &[&str]) {
-    let mut list: Vec<String> = match row.get("userEdited") {
+/// The `userEdited` list (or object) of a row, where it has one.
+fn listed_as_edited(row: &Value, field: &str) -> Option<bool> {
+    match row.get("userEdited")? {
+        Value::Array(a) => Some(a.iter().any(|v| v.as_str() == Some(field))),
+        Value::Object(o) => Some(o.get(field).and_then(Value::as_bool) == Some(true)),
+        _ => None,
+    }
+}
+
+/// Fields of a sidecar row the user set by hand: `userEdited` may be `true`
+/// (everything), a list of field names, or an object `{field: true}`. A legacy
+/// row saved by the manual editor (`source: "manual"`) has no list: every
+/// field it carries counts. Not with a list, or what a fetch had found would
+/// be typed once a person saves the title. An empty text says nothing: up to
+/// 5.4 every save wrote one for each box left blank.
+pub fn row_user_edited(row: &Value, field: &str) -> bool {
+    let value = row.get(field);
+    if value
+        .and_then(Value::as_str)
+        .is_some_and(|s| s.trim().is_empty())
+    {
+        return false;
+    }
+    listed_as_edited(row, field).unwrap_or_else(|| {
+        row.get("userEdited") == Some(&Value::Bool(true))
+            || (row.get("source").and_then(Value::as_str) == Some("manual")
+                && value.is_some_and(|v| !v.is_null()))
+    })
+}
+
+/// A person emptied `field`: `null`, and named in `userEdited` (a `null` alone
+/// is just a value nobody found).
+pub fn row_emptied(row: &Value, field: &str) -> bool {
+    row.get(field).is_some_and(Value::is_null) && listed_as_edited(row, field) == Some(true)
+}
+
+/// The `userEdited` list of a row, whatever its shape.
+fn edited_list(row: &serde_json::Map<String, Value>) -> Vec<String> {
+    match row.get("userEdited") {
         Some(Value::Array(a)) => a
             .iter()
             .filter_map(|v| v.as_str().map(str::to_string))
@@ -192,16 +247,50 @@ pub fn mark_user_edited(row: &mut serde_json::Map<String, Value>, fields: &[&str
             .filter(|(_, v)| v.as_bool() == Some(true))
             .map(|(k, _)| k.clone())
             .collect(),
+        // Everything the row holds (see [`row_user_edited`]).
+        all if all == Some(&Value::Bool(true)) || row.get("source") == Some(&json!("manual")) => {
+            FIELDS
+                .iter()
+                .filter(|(k, _)| row.get(*k).is_some_and(|v| !v.is_null()))
+                .map(|(k, _)| k.to_string())
+                .collect()
+        }
         _ => Vec::new(),
-    };
+    }
+}
+
+/// Add `fields` to a row's `userEdited` list.
+pub fn mark_user_edited(row: &mut serde_json::Map<String, Value>, fields: &[&str]) {
     if row.get("userEdited") == Some(&Value::Bool(true)) {
         return;
     }
+    let mut list = edited_list(row);
     for f in fields {
         if !list.iter().any(|x| x == f) {
             list.push((*f).to_string());
         }
     }
+    row.insert("userEdited".into(), json!(list));
+}
+
+/// A person emptied `field` (see [`row_emptied`]).
+pub fn mark_emptied(row: &mut serde_json::Map<String, Value>, field: &str) {
+    let mut list = edited_list(row);
+    if !list.iter().any(|x| x == field) {
+        list.push(field.to_string());
+    }
+    row.insert("userEdited".into(), json!(list));
+    row.insert(field.to_string(), Value::Null);
+}
+
+/// `field` is nobody's again: a fetch may write it. The list stays, even
+/// empty: without one the row could pass for a legacy one.
+pub fn unmark_user_edited(row: &mut serde_json::Map<String, Value>, field: &str) {
+    if !row.contains_key("userEdited") {
+        return;
+    }
+    let mut list = edited_list(row);
+    list.retain(|x| x != field);
     row.insert("userEdited".into(), json!(list));
 }
 
@@ -230,6 +319,45 @@ mod tests {
         mark_user_edited(&mut row, &["title"]);
         mark_user_edited(&mut row, &["title", "genre"]);
         assert_eq!(row["userEdited"], json!(["title", "genre"]));
+    }
+
+    #[test]
+    fn a_list_says_which_fields_of_a_manual_row_were_typed() {
+        // Fetched, then the title typed.
+        let mut row = json!({"source": "deezer", "genre": "Rock", "title": "x"});
+        mark_user_edited(row.as_object_mut().unwrap(), &["title"]);
+        row["source"] = json!("manual");
+        assert!(row_user_edited(&row, "title"));
+        assert!(!row_user_edited(&row, "genre"));
+        unmark_user_edited(row.as_object_mut().unwrap(), "title");
+        assert!(!row_user_edited(&row, "genre"), "not once it is empty");
+        // A legacy row: all of it stays typed once it gets a list.
+        let mut row = json!({"source": "manual", "genre": "Rock", "lyrics": null});
+        mark_user_edited(row.as_object_mut().unwrap(), &["title"]);
+        assert!(row_user_edited(&row, "genre"));
+        assert!(!row_emptied(&row, "lyrics"));
+    }
+
+    #[test]
+    fn an_emptied_field_is_a_listed_null() {
+        let mut row = json!({"source": "manual", "title": "x", "userEdited": true});
+        assert!(!row_emptied(&json!({"lyrics": null}), "lyrics"));
+        assert!(!row_emptied(
+            &json!({"lyrics": "", "userEdited": ["lyrics"]}),
+            "lyrics"
+        ));
+        assert!(!row_user_edited(
+            &json!({"lyrics": "", "userEdited": ["lyrics"]}),
+            "lyrics"
+        ));
+        let o = row.as_object_mut().unwrap();
+        mark_emptied(o, "lyrics");
+        assert!(row_emptied(&row, "lyrics") && row_user_edited(&row, "lyrics"));
+        assert!(row_user_edited(&row, "title"), "kept from `true`");
+        let o = row.as_object_mut().unwrap();
+        unmark_user_edited(o, "lyrics");
+        assert!(!row_emptied(&row, "lyrics"));
+        assert!(row_user_edited(&row, "title"));
     }
 
     #[test]
