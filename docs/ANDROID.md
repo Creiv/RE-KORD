@@ -82,6 +82,10 @@ debug arm64 APK: arm64 is every phone in circulation, and each extra ABI is anot
 Rust compile. Artifacts land in
 `apps/client-shell/src-tauri/gen/android/app/build/outputs/`.
 
+A release build puts `scripts/lib/android-cargo` in front of `cargo`: for the Android library it
+asks for the `cdylib` only. With the `rlib` the desktop needs, cargo skips link-time optimization
+without a word.
+
 ## The native project is versioned
 
 `apps/client-shell/src-tauri/gen/android` is **in git** (the root `.gitignore` entry is

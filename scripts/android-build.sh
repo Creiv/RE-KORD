@@ -105,10 +105,13 @@ fi
 
 if [[ "$PROFILE" == release ]]; then
   # The library is what the APK weighs. On top of the release profile in Cargo.toml: no
-  # function names either, which a phone has nowhere to show. Panics still unwind.
+  # function names either, which a phone has nowhere to show (panics still unwind), and the
+  # pass over the whole program, which cargo leaves out for this crate: see the script there.
   export CARGO_PROFILE_RELEASE_STRIP="${CARGO_PROFILE_RELEASE_STRIP:-symbols}"
-  # LITE carries the hub: built for size it is a quarter smaller, and it reads a library as
-  # fast. The crates where speed is felt keep theirs, see `profile.release.package` there.
+  export PATH="$ROOT/scripts/lib/android-cargo:$PATH"
+  # LITE carries the hub: built for size the APK is a sixth smaller, and the first scan of a
+  # library takes a tenth more of the processor. The crates where it would be felt keep
+  # their speed: `profile.release.package` in Cargo.toml.
   if [[ "$APP" == lite ]]; then
     export CARGO_PROFILE_RELEASE_OPT_LEVEL="${CARGO_PROFILE_RELEASE_OPT_LEVEL:-s}"
   fi
