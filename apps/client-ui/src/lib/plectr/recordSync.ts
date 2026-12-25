@@ -128,7 +128,10 @@ export function withUnsent(store: PlectrStore, mine: PlectrUnsent | null): Plect
  */
 export function stillUnsent(mine: PlectrUnsent | null, hub: PlectrStore): PlectrUnsent | null {
   if (!mine) return null;
-  const runs = runsOf(hub);
+  // What a reset made here is about to remove beats nothing.
+  const { resetAt } = mine.records;
+  const theirs = mergePlectrStores(hub, { ...emptyPlectrStore(), resetAt });
+  const runs = runsOf(theirs);
   const left: PlectrUnsent = {
     records: sift(mine.records, (path, best, level) => {
       const same = runs.get(runKey(best));
@@ -137,7 +140,7 @@ export function stillUnsent(mine: PlectrUnsent | null, hub: PlectrStore): Plectr
         const known = (!best.fc || same.best.fc) && (!best.ap || same.best.ap);
         return known ? null : same.path;
       }
-      const there = recordAt(hub, path, level);
+      const there = recordAt(theirs, path, level);
       return there && pickBetterRaw(there, best) === there ? null : path;
     }),
   };

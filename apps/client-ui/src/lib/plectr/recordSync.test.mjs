@@ -152,9 +152,9 @@ test("a reset made elsewhere empties this copy; one made here empties the hub's"
   assert.deepEqual(takeHubCopy(from5(all), viaHub(all), viaHub(hub), NONE), sent(hub));
 
   const mine = { records: resetPlectrStore(nothingUnsent(all).records, new Date(at(5))) };
-  const here = play({ store: hub, unsent: mine, old: false }, "A/03", 40, 6);
+  const here = play({ store: hub, unsent: mine, old: false }, "A/02", 40, 6);
   const next = takeHubCopy(here, undefined, viaHub(all), NONE);
-  assert.deepEqual(scores(next.store), { "A/03": 40 });
+  assert.deepEqual(scores(next.store), { "A/02": 40 });
   assert.equal(next.store.runs, 1);
   assert.equal(next.store.resetAt, at(5));
   assert.equal(stillUnsent(next.unsent, normalizePlectrStore(viaHub(next.store))), null);
