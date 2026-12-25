@@ -1042,12 +1042,12 @@ pub async fn restore_backup(state: &AppState, zip: impl Read + Seek) -> Result<R
         album_meta_merged,
         track_meta_merged, "restore: library metadata synced"
     );
-    if let Err(e) = state.db.restore_album_genres() {
-        warn!(error = %e, "restore: genres of the albums not given to their songs");
-    }
-    // The songs this hub already had were read as its own settings said.
+    // The songs this hub already had were read as its own settings said. The accounts
+    // are still to come: a failure here must not cost them.
     if own_settings.read_again && report.unchanged > 0 {
-        crate::embedded::backfill::request_reread(state, false)?;
+        if let Err(e) = crate::embedded::backfill::request_reread(state, false) {
+            warn!(error = %e, "restore: the tags are not read again");
+        }
     }
 
     // On a phone the folder has the same name as on any other.

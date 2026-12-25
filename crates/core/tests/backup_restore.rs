@@ -495,56 +495,37 @@ fn mp3(genre: &str) -> Vec<u8> {
     out
 }
 
-/// The genre typed on an album is also the one of its songs, and the backup has it
-/// with the album: on another hub it goes back to them all, except the songs with a
-/// genre of their own.
+/// RE-KORD 4 marks the whole album as edited when only its title was: its genre is
+/// the one a site gave it, and says nothing of the genre of each song.
 #[tokio::test]
-async fn the_genre_typed_on_an_album_comes_back_to_its_songs() {
+async fn an_album_corrected_in_the_old_app_leaves_the_genres_of_its_songs_alone() {
     const SONG: &str = "Artist/Album/01 - One.mp3";
-    const OWN: &str = "Artist/Album/02 - Two.mp3";
-    const LATER: &str = "Artist/Album/03 - Three.mp3";
-    let genre = |hub: &Hub, rel: &str| {
-        let track = hub.state.db.track_by_rel(rel).unwrap().unwrap();
+    let hub = Hub::new("bk-legacy-genre");
+    hub.file(SONG, &mp3("Jazz"));
+    let legacy = hub.root.join(".kord/rekord.db");
+    std::fs::create_dir_all(legacy.parent().unwrap()).unwrap();
+    rusqlite::Connection::open(&legacy)
+        .unwrap()
+        .execute_batch(
+            "CREATE TABLE albums (folder_rel_path TEXT, title TEXT, release_date TEXT, genre TEXT,
+               label TEXT, country TEXT, musicbrainz_release_id TEXT, user_edited INTEGER);
+             CREATE TABLE tracks (rel_path TEXT, title TEXT, genre TEXT, release_date TEXT,
+               lyrics TEXT, source TEXT, url TEXT);
+             INSERT INTO albums(folder_rel_path, title, genre, user_edited)
+               VALUES ('Artist/Album', 'The Album', 'Pop', 1);",
+        )
+        .unwrap();
+    hub.state.run_scan_blocking().await.unwrap();
+    let genre = || {
+        let track = hub.state.db.track_by_rel(SONG).unwrap().unwrap();
         track.genre.unwrap()
     };
-    let old = Hub::new("bk-album-genre");
-    for rel in [SONG, OWN] {
-        old.file(rel, &mp3("Rock"));
-    }
-    old.state.run_scan_blocking().await.unwrap();
-    for (path, body) in [
-        (
-            "/api/v1/album-info/save",
-            json!({ "albumPath": "Artist/Album", "patch": { "genre": "Jazz; Bossa" } }),
-        ),
-        (
-            "/api/v1/track-info/save",
-            json!({ "relPath": OWN, "patch": { "genre": "Dub" } }),
-        ),
-    ] {
-        let save = req(Method::POST, path).from(From::Local).json(body);
-        assert_eq!(old.send(save.build()).await.status, StatusCode::OK);
-    }
-    let (zip, _) = build_backup_zip(&old.state).unwrap();
-
-    let new = Hub::new("bk-album-genre-new");
-    for rel in [SONG, OWN] {
-        new.file(rel, &mp3("Rock"));
-    }
-    new.state.run_scan_blocking().await.unwrap();
-    std::fs::remove_dir_all(&old.root).unwrap();
-    restore_backup_zip(&new.state, &zip).await.unwrap();
-    assert_eq!(genre(&new, SONG), "Jazz; Bossa");
-    assert_eq!(genre(&new, OWN), "Dub");
-
-    // A song that joined the album later has the genre of its tags, also after a
-    // backup is restored on the hub where it was made.
-    new.file(LATER, &mp3("Ska"));
-    new.state.run_scan_blocking().await.unwrap();
-    let (zip, _) = build_backup_zip(&new.state).unwrap();
-    restore_backup_zip(&new.state, &zip).await.unwrap();
-    assert_eq!(genre(&new, SONG), "Jazz; Bossa");
-    assert_eq!(genre(&new, LATER), "Ska");
+    let album = &hub.state.db.list_albums().unwrap()[0];
+    assert_eq!(album.name, "The Album", "the old data was read");
+    assert_eq!(genre(), "Jazz");
+    let (zip, _) = build_backup_zip(&hub.state).unwrap();
+    restore_backup_zip(&hub.state, &zip).await.unwrap();
+    assert_eq!(genre(), "Jazz");
 }
 
 /// How the library is read and followed comes back with the backup at once, not at
