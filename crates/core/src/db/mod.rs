@@ -636,6 +636,22 @@ impl Db {
         Ok(v)
     }
 
+    /// Name of this hub for its clients, made up once and kept with the catalog:
+    /// ids and cursors are only good for the database they came from. A copied
+    /// data folder keeps it, a backup does not carry it.
+    pub fn hub_id(&self) -> Result<String> {
+        let conn = self.lock();
+        conn.execute(
+            "INSERT OR IGNORE INTO library_meta(key, value) VALUES ('hub_id', ?1)",
+            params![uuid::Uuid::new_v4().simple().to_string()],
+        )?;
+        Ok(conn.query_row(
+            "SELECT value FROM library_meta WHERE key = 'hub_id'",
+            [],
+            |r| r.get(0),
+        )?)
+    }
+
     pub fn stats(&self, music_root: Option<String>) -> Result<LibraryStats> {
         let conn = self.read();
         let track_count: i64 = conn.query_row("SELECT COUNT(*) FROM tracks", [], |r| r.get(0))?;

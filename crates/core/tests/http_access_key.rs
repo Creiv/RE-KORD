@@ -157,7 +157,7 @@ async fn health_is_minimal_without_the_key_and_full_with_it() {
         assert_eq!(v["accessKey"], "required");
         assert!(v["apiVersion"].is_number());
         assert!(v["minClientVersion"].is_string());
-        for hidden in ["version", "modules", "transcode", "scanning"] {
+        for hidden in ["version", "modules", "transcode", "scanning", "hubId"] {
             assert!(v.get(hidden).is_none(), "{hidden} leaked");
         }
     }

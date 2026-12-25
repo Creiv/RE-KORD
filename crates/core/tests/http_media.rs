@@ -266,6 +266,13 @@ async fn health_advertises_contract_fields() {
     assert!(j["transcode"].is_boolean());
     assert_eq!(j["ok"], true);
     assert!(j["version"].is_string());
+    // Clients tell hubs apart by it: the same at every start, never shared.
+    let id = j["hubId"].as_str().unwrap().to_string();
+    assert_eq!(id.len(), 32);
+    assert_eq!(hub.state.db.hub_id().unwrap(), id);
+    let other = Hub::new("health-other");
+    let res = other.send(req(Method::GET, "/api/v1/health").build()).await;
+    assert_ne!(res.json()["hubId"], id);
 }
 
 /// Real transcode when ffmpeg is installed (skipped otherwise).
