@@ -398,7 +398,9 @@ class ClientSession {
   private outageDelay = OUTAGE_PROBE_MIN_MS;
   private outageRecovering = false;
   /** A `/health` probe of the outage loop is waiting for its answer. */
-  private outageProbing = false;
+  hubProbing = $state(false);
+  /** The "hub unreachable" panel was closed during this outage. */
+  hubPanelHidden = $state(false);
   /** Last successful user-state pull (ms), for focus / poll throttling. */
   private lastPullAt = 0;
   /** Account switch in progress (single flight). */
@@ -417,7 +419,7 @@ class ClientSession {
     player.setOutageListener((playAsked) => {
       if (!playAsked) this.markHubUnreachable();
       // One probe at a time: a car that repeats PLAY must not start one each.
-      else if (this.hubDown && !this.outageProbing) this.retryHubNow();
+      else if (this.hubDown && !this.hubProbing) this.retryHubNow();
     });
     player.setQueueSync((change) => this.onQueueChange(change));
     if (typeof window !== "undefined") {
@@ -446,7 +448,7 @@ class ClientSession {
   }
 
   /**
-   * A request could not reach the hub: say so (top bar, banner) and probe
+   * A request could not reach the hub: say so (top bar, centre panel) and probe
    * `/health` with backoff until it answers; then `onHubBack` resumes.
    */
   private markHubUnreachable() {
@@ -473,7 +475,7 @@ class ClientSession {
       this.scheduleOutageProbe();
       return;
     }
-    this.outageProbing = true;
+    this.hubProbing = true;
     try {
       await api.health({ timeoutMs: 5000 });
       // `noteHubReachable` (via the reachability hook) takes it from here.
@@ -484,7 +486,7 @@ class ClientSession {
       }
       this.scheduleOutageProbe();
     } finally {
-      this.outageProbing = false;
+      this.hubProbing = false;
     }
   }
 
@@ -514,7 +516,7 @@ class ClientSession {
       this.outageDelay = OUTAGE_PROBE_MIN_MS;
       this.hubDown = false;
       this.hubDownSince = null;
-      connectGate.hubBack();
+      this.hubPanelHidden = false;
       hubEvents.rebind();
       this.status = this.stats?.scanning ? "indexing" : "online";
       this.error = "";
@@ -1558,7 +1560,7 @@ class ClientSession {
     // A hub outage recovers through its own probe (`onHubBack`): back in view, ask
     // now instead of waiting for a timer that slept with the page.
     if (this.hubDown) {
-      if (!this.outageProbing) this.retryHubNow();
+      if (!this.hubProbing) this.retryHubNow();
       return;
     }
     const wasDown = Boolean(this.error);

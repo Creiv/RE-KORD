@@ -45,11 +45,13 @@ one version number covers the hub, the clients and the packages.
 - **The remote-access tunnel hung after a while**, up for the hub and unreachable from
   outside: the hub stopped reading cloudflared's log once it had the address, and with the
   pipe full cloudflared blocked on its next line.
-- **The connect screen that opens without the hub could not be closed** and stayed there
-  when the hub was back, hiding the player (since 5.4). It now opens once per outage, only
-  after ten seconds with the app in view, over the app instead of in its place, closes with
-  *Cancel*, and by itself when the hub answers. Back from the background the app asks the
-  hub at once. With the hub on the same computer, losing the network no longer counts.
+- **The connect screen no longer opens by itself when the hub is lost.** In 5.4 it came up
+  after ten seconds, could not be closed and stayed there when the hub was back, hiding the
+  player. In its place, and in place of the banner at the top of the page, a panel in the
+  middle of the screen, over everything: since when, *Retry now*, *Change hub*. It closes
+  by itself when the hub answers; closed by hand, *Hub offline* in the top bar brings it
+  back. Back from the background the app asks the hub at once, and with the hub on the same
+  computer losing the network no longer counts as losing the hub.
 - **Removing the only queued track while it played** left the phone "playing" for ever, with
   CPU and Wi-Fi kept awake.
 - **Android packages are signed with the same key whatever the environment of the build.**

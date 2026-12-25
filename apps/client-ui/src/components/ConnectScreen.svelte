@@ -209,12 +209,7 @@
     oncancel={() => (keyStep = null)}
   />
 {:else}
-<div
-  class="connect"
-  onpointerdowncapture={() => connectGate.keepOpen()}
-  onkeydowncapture={() => connectGate.keepOpen()}
-  role="presentation"
->
+<div class="connect">
   <div class="connect__lang">
     <span class="connect__lang-label" id="connect-lang-label">
       <svg viewBox="0 0 24 24" aria-hidden="true">

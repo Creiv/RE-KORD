@@ -94,8 +94,9 @@ walks back through the sections you visited.
 - **"Search (Ctrl+K)"** opens [Search](#search).
 
 If the hub goes away, playback stops with "Hub unreachable…" and resumes where it stopped
-when the hub is back ("Hub reachable again…"). After ten seconds the connect screen opens
-by itself, with the saved address ready to retry or change; close it to keep waiting.
+when the hub is back ("Hub reachable again…"). A panel in the middle of the screen says
+since when, with *Retry now* and *Change hub*; it closes by itself when the hub answers.
+Closed by hand, *Hub offline* in the top bar brings it back.
 
 ### Update notices
 

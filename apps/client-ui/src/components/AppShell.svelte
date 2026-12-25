@@ -1,7 +1,6 @@
 <script lang="ts">
   import { onMount, type Component } from "svelte";
-  import { Banner, Button, Skeleton, isModalOpen, setUiLabels } from "@rekord/ui";
-  import { connectGate } from "../lib/connect.svelte";
+  import { Banner, Skeleton, isModalOpen, setUiLabels } from "@rekord/ui";
   import { t } from "../lib/i18n.svelte";
   import { bindNavHistory } from "../lib/navHistory.svelte";
   import { hubModules } from "../lib/hubModules.svelte";
@@ -10,36 +9,6 @@
   import { player } from "../lib/player";
   import { session, type ViewId } from "../lib/session.svelte";
 
-  /** Seconds the hub has been unreachable; ticks once a second only while it is. */
-  let offlineFor = $state(0);
-  /**
-   * Hub still unreachable after this long with the app in view: the connect flow
-   * opens by itself (issue #117). Time in the background does not count: a phone
-   * taken out of a pocket first gets to ask the hub again, and in a car nobody is
-   * looking.
-   */
-  const OFFLINE_AUTO_CONNECT_S = 10;
-  $effect(() => {
-    const since = session.hubDownSince;
-    if (since == null) {
-      offlineFor = 0;
-      return;
-    }
-    let seenFor = 0;
-    const tick = (seconds: number) => {
-      offlineFor = Math.max(0, Math.round((Date.now() - since) / 1000));
-      if (document.visibilityState === "visible") seenFor += seconds;
-      if (seenFor >= OFFLINE_AUTO_CONNECT_S) connectGate.openForOutage(since);
-    };
-    tick(0);
-    const timer = window.setInterval(() => tick(1), 1000);
-    return () => window.clearInterval(timer);
-  });
-  function formatOfflineFor(s: number): string {
-    if (s < 60) return `${s}s`;
-    const m = Math.floor(s / 60);
-    return s % 60 ? `${m}min ${s % 60}s` : `${m}min`;
-  }
   import {
     SHORTCUT_SEEK_SECONDS,
     SHORTCUTS_OFF_ATTR,
@@ -52,6 +21,7 @@
   import DashboardView from "../views/DashboardView.svelte";
   import ConfirmHost from "./ConfirmHost.svelte";
   import EditDialogs from "./EditDialogs.svelte";
+  import HubOfflinePanel from "./HubOfflinePanel.svelte";
   import IconRail from "./IconRail.svelte";
   import MobileBottomNav from "./MobileBottomNav.svelte";
   import PlayerDock from "./PlayerDock.svelte";
@@ -254,35 +224,9 @@
 
     <main class="content rk-scroll">
       <div class="inner">
-        {#if session.error}
-          {#if session.status === "offline" && session.hubDownSince != null}
-            <!-- Hub unreachable: how long for, retry at once, or change hub (issue #100).
-                 After ten seconds the connect flow opens by itself (issue #117): long enough
-                 to ride out a network hiccup, short enough that on the phone a hub whose
-                 address changed is reached again without hunting for the button. -->
-            <Banner tone="error">
-              {offlineFor < 5
-                ? session.error
-                : t("core.hub.unreachableFor", { time: formatOfflineFor(offlineFor) })}
-            </Banner>
-            <div class="offline-out">
-              <Button variant="secondary" onclick={() => session.retryHubNow()}>
-                {t("core.hub.retryNow")}
-              </Button>
-              <Button variant="ghost" onclick={() => connectGate.open()}>
-                {t("settings.changeHub")}
-              </Button>
-            </div>
-          {:else}
-            <Banner tone="error">{session.error}</Banner>
-            {#if session.status === "offline"}
-              <div class="offline-out">
-                <Button variant="ghost" onclick={() => connectGate.open()}>
-                  {t("settings.changeHub")}
-                </Button>
-              </div>
-            {/if}
-          {/if}
+        <!-- The hub gone away has its own panel (HubOfflinePanel). -->
+        {#if session.error && !session.hubOffline}
+          <Banner tone="error">{session.error}</Banner>
         {/if}
 
         {#if session.view === "dashboard"}
@@ -361,6 +305,7 @@
     <EditDialogs />
   </ViewBoundary>
   <ConfirmHost />
+  <HubOfflinePanel />
   <ToastStack />
 </div>
 
@@ -410,13 +355,6 @@
 
   .view-skeleton__head {
     padding-block: var(--rk-space-lg);
-  }
-
-  .offline-out {
-    display: flex;
-    justify-content: flex-start;
-    flex-wrap: wrap;
-    gap: var(--rk-space-sm);
   }
 
   .inner {

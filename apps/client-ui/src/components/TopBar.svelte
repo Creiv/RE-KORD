@@ -93,7 +93,10 @@
             class="status status--offline"
             title={t("core.status.offlineRetry")}
             aria-label={`${t("topbar.hubStatus")}: ${statusLabel}. ${t("core.status.offlineRetry")}`}
-            onclick={() => session.retryHubNow()}
+            onclick={() => {
+              session.hubPanelHidden = false;
+              session.retryHubNow();
+            }}
           >
             <span class="status__dot" aria-hidden="true"></span>
             {statusLabel}
