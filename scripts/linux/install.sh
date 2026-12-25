@@ -17,9 +17,13 @@ ENVFILE=/etc/default/rekord-server
 
 # An update stays where the first installation was told to go: with other folders in
 # the service the hub could not write its own data any more.
-installed() { if [[ -f "$UNIT" ]]; then sed -n "$1" "$UNIT" | head -n 1; fi; }
-OLD_PREFIX="$(installed 's#^ExecStart=\(/.*\)/run\.sh.*#\1#p')"
-OLD_DATA="$(installed 's#^ReadWritePaths=\(/[^ ]*\).*#\1#p')"
+installed() { if [[ -f "$2" ]]; then sed -n "$1" "$2" | head -n 1; fi; }
+OLD_PREFIX="$(installed 's#^ExecStart=\(/.*\)/run\.sh.*#\1#p' "$UNIT")"
+UNIT_DATA="$(installed 's#^ReadWritePaths=\(/[^ ]*\).*#\1#p' "$UNIT")"
+# The variables decide where the data is: the first folder the service may write can be
+# the music, if it was added by hand, and its owner is none of our business.
+OLD_DATA="$(installed 's#^REKORD_DATA_DIR="\{0,1\}\(/[^"]*\).*#\1#p' "$ENVFILE")"
+OLD_DATA="${OLD_DATA:-$UNIT_DATA}"
 PREFIX="${PREFIX:-${OLD_PREFIX:-/opt/rekord}}"
 DATA="${DATA:-${OLD_DATA:-/var/lib/rekord}}"
 
@@ -40,7 +44,7 @@ UNIT_CHANGED=0
 if [[ -f "$UNIT" ]]; then
   template="$OLD_PREFIX/systemd/rekord-server.service"
   [[ -f "$template" ]] || template="$SRC/systemd/rekord-server.service"
-  cmp -s <(unit "$template" "$OLD_PREFIX" "$OLD_DATA" | settings_of) <(settings_of < "$UNIT") \
+  cmp -s <(unit "$template" "$OLD_PREFIX" "$UNIT_DATA" | settings_of) <(settings_of < "$UNIT") \
     || UNIT_CHANGED=1
 fi
 
