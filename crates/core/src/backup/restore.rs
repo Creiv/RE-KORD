@@ -775,8 +775,17 @@ pub async fn restore_backup(state: &AppState, zip: impl Read + Seek) -> Result<R
     };
 
     // The sidecars just written go by the names the catalog has now: to be read
-    // before the scan, which may find the files under others.
-    if let Err(e) = import_sidecar_metadata(&state.db, &music_root) {
+    // before the scan, which may find the files under others. Only those: the ones
+    // that were there may have moved with their files.
+    let written: Vec<PathBuf> = zip_names
+        .iter()
+        .filter_map(|name| name.strip_prefix("libraries/")?.split_once('/'))
+        .filter(|(_, rel)| {
+            crate::metadata::sidecar::is_sidecar_name(rel.rsplit('/').next().unwrap_or(rel))
+        })
+        .map(|(_, rel)| music_root.join(rel))
+        .collect();
+    if let Err(e) = import_sidecars_in(&state.db, &music_root, &written) {
         warn!(error = %e, "restore: sidecars not read before the scan");
     }
 
