@@ -91,6 +91,8 @@ export type LibraryPlace = {
   artist: Artist | null;
   album: Album | null;
   fromSearch: boolean;
+  /** The words searched, for the arrow of a page that came from the results. */
+  query: string;
 };
 export type LibraryBrowse = "artists" | "genres" | "moods" | "nebula";
 /** Legacy `libOverviewSort`: artists / genres overview order. */
@@ -2081,10 +2083,8 @@ class ClientSession {
       await this.showLibraryRoot();
       return;
     }
-    let artist =
-      this.selectedArtist?.id === id
-        ? this.selectedArtist
-        : (this.artists.find((a) => a.id === id) ?? null);
+    // Not `selectedArtist` as it is: it may have gone with this album.
+    let artist = this.artists.find((a) => a.id === id) ?? null;
     if (!artist) {
       let failure: unknown = null;
       try {
@@ -2111,12 +2111,23 @@ class ClientSession {
       artist: this.selectedArtist,
       album: this.selectedAlbum,
       fromSearch: this.libraryFromSearch,
+      query: this.query,
     };
+  }
+
+  /** Its album or artist left the library (deleted here or elsewhere): an empty page. */
+  libraryPlaceGone(place: LibraryPlace): boolean {
+    const gone = (list: { id: number }[], id?: number) =>
+      list.length > 0 && !list.some((item) => item.id === id);
+    if (place.level === "album") return gone(this.allAlbums, place.album?.id);
+    return place.level === "artist" && gone(this.artists, place.artist?.id);
   }
 
   /** Back / Forward to a library page already seen (see navHistory). */
   showLibraryPlace(place: LibraryPlace) {
     this.libraryFromSearch = place.level === "search" || place.fromSearch;
+    // The search may have been emptied since, and the arrow leads to its results.
+    if (place.level !== "search" && place.fromSearch) this.query = place.query;
     // As they are now: name or cover may have been edited since.
     const artist = this.artists.find((a) => a.id === place.artist?.id) ?? place.artist;
     const album = this.allAlbums.find((a) => a.id === place.album?.id) ?? place.album;

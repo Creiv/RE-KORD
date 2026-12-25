@@ -90,7 +90,7 @@ export function bindNavHistory(): () => void {
   note(currentKey());
   replaceHistoryEntry(entry(currentKey(), idx));
 
-  function apply(target: string, forward: boolean) {
+  function apply(target: string, place: LibraryPlace | null, forward: boolean) {
     const [view, level] = target.split(":");
     if (!view || !VIEWS.has(view)) return;
     // A module switched off meanwhile: not even its view's code is loaded.
@@ -100,7 +100,6 @@ export function bindNavHistory(): () => void {
     // Often enough: a section is found as it was left.
     if (currentKey() === target) return;
     if (view === "library") {
-      const place = pages[idx]?.key === target ? pages[idx]!.library : null;
       if (place) session.showLibraryPlace(place);
       // Before this page load: only "up" can be rebuilt without the item.
       else if (cameFrom === view && !forward && level !== session.libraryLevel) {
@@ -119,7 +118,13 @@ export function bindNavHistory(): () => void {
     const nextIdx = typeof state?.rkIdx === "number" ? state.rkIdx : 0;
     const forward = nextIdx > idx;
     idx = nextIdx;
-    if (target !== currentKey()) apply(target, forward);
+    const place = pages[idx]?.key === target ? pages[idx]!.library : null;
+    if (idx > 0 && target !== currentKey() && place && session.libraryPlaceGone(place)) {
+      // Deleted meanwhile: nothing to show there, step over it.
+      history.back();
+      return;
+    }
+    if (target !== currentKey()) apply(target, place, forward);
     const now = currentKey();
     note(now);
     if (now !== target) {

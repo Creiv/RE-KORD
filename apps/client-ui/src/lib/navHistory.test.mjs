@@ -150,10 +150,12 @@ function answer(path) {
   if ((m = path.match(/\/playlists\/([^/]+)$/))) return { id: m[1], name: m[1], tracks: [tracks[0]] };
   return null;
 }
+/** Requests a test wants answered late. */
+let slow = null;
 globalThis.fetch = async (url) => {
   const path = new URL(url, location.href).pathname;
   // The hub takes longer to search than to list an album.
-  if (path.endsWith("/search")) await new Promise((r) => setTimeout(r, 40));
+  if (path.endsWith("/search") || slow?.test(path)) await new Promise((r) => setTimeout(r, 40));
   const body = answer(path);
   return new Response(JSON.stringify(body ? { ok: true, data: body } : { ok: false, error: "not found" }), {
     status: body ? 200 : 404,
@@ -200,6 +202,7 @@ let unbind = () => {};
 beforeEach(async () => {
   unbind();
   narrow.matches = true;
+  slow = null;
   entries.length = 1;
   entries[0] = { state: null };
   at = 0;
@@ -343,6 +346,61 @@ test("album without an artist, or whose artist is gone: the artists list", async
   await session.backLibrary();
   await settle();
   assert.equal(where(), "artists");
+});
+
+test("pages that load slowly never fill the one opened meanwhile", async () => {
+  slow = /artists\/1\/albums|albums\/10\/tracks/;
+  const first = session.openArtist(artists[0]);
+  await session.openArtist(artists[1]);
+  await first;
+  assert.deepEqual(session.albums.map((a) => a.name), ["Second"]);
+  const album = session.openAlbum(albums[0]);
+  await session.openAlbum(albums[1]);
+  await album;
+  assert.deepEqual(session.tracks.map((t) => t.album_name), ["Second"]);
+});
+
+test("Back steps over an album deleted meanwhile", async () => {
+  session.navigate("statistics");
+  await settle();
+  await session.openAlbum(albums[1]);
+  await settle();
+  // Deleted from its page: the lists are read again, its artist comes on screen.
+  session.allAlbums = albums.filter((a) => a.id !== 20);
+  await session.backLibrary();
+  await settle();
+  assert.equal(where(), "artist Artist 2");
+  await back();
+  assert.equal(where(), "statistics", "not the page of an album that is gone");
+  await back();
+  assert.equal(where(), "dashboard");
+});
+
+test("the last album of an artist deleted from its page: the artists list", async () => {
+  await session.openArtist(artists[1]);
+  await session.openAlbum(albums[1]);
+  await settle();
+  const gone = artists.pop();
+  session.artists = [...artists];
+  await session.backLibrary();
+  await settle();
+  artists.push(gone);
+  assert.equal(where(), "artists", "not an artist page with nothing in it");
+});
+
+test("Back to an album found by search: the arrow still finds its results", async () => {
+  await searchAndOpen(albums[1]);
+  await session.resetLibraryRoot(); // the Library button, tapped again
+  await settle();
+  assert.equal(session.query, "");
+  await back();
+  assert.equal(where(), "album Second");
+  assert.equal(session.libraryBack, "search");
+  await session.backLibrary();
+  await settle();
+  assert.equal(where(), "search");
+  assert.equal(session.query, "Second");
+  assert.equal(session.tracks.length, 1);
 });
 
 test("phone: a tapped playlist is a page, Back returns to the list", async () => {
