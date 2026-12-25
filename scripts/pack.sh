@@ -379,14 +379,16 @@ check_android_signer() {
   [[ "$1" == lite ]] && wanted="$LITE_SIGNER"
   wanted="${REKORD_ANDROID_SIGNER:-$wanted}"
   [[ "$wanted" == any ]] && return 0
-  local sdk tool found
+  local sdk tool certs found
   sdk="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-$HOME/Android/Sdk}}"
   tool="$(ls -1 "$sdk"/build-tools/*/apksigner 2>/dev/null | sort -V | tail -1)"
   [[ -n "$tool" ]] || die "apksigner not found in $sdk/build-tools: cannot check the APK's signature"
-  found="$("$tool" verify --print-certs "$2" | sed -n 's/.*certificate SHA-256 digest: //p' | head -1)"
-  [[ -n "$found" ]] || die "the APK is not signed"
+  certs="$("$tool" verify --print-certs "$2")" || die "the APK is not signed: $2"
+  found="$(sed -n 's/.*certificate SHA-256 digest: //p' <<<"$certs" | head -1)"
+  [[ -n "$found" ]] || die "no certificate found in $2"
   if [[ -z "$wanted" ]]; then
-    [[ "$found" != "$CLIENT_SIGNER" ]] \
+    # Every computer makes a debug key of its own: by name, not by fingerprint.
+    [[ "$certs" != *"CN=Android Debug"* && "$found" != "$CLIENT_SIGNER" ]] \
       || die "RE-KORD LITE is signed with the SDK debug key. For a release create its own, once: ./scripts/android-lite-key.sh. For a trial: REKORD_ANDROID_SIGNER=any."
     echo "  signature: $found (first release: write it as LITE_SIGNER in scripts/pack.sh)"
     return 0
