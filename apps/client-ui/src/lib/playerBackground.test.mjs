@@ -107,6 +107,14 @@ const stalled = new Set();
 /** Paths whose load never gets an answer (dead link): no metadata, no data. */
 const hung = new Set();
 
+/** What a page frozen by Chromium gets only when it wakes up (null: not frozen). */
+let frozen = null;
+const wakePage = () => {
+  const held = frozen ?? [];
+  frozen = null;
+  for (const deliver of held) deliver();
+};
+
 class FakeAudio extends EventTarget {
   static all = [];
   constructor() {
@@ -143,7 +151,10 @@ class FakeAudio extends EventTarget {
   getAttribute(k) { return k === "src" ? this._src : null; }
   setAttribute(k, v) { if (k === "src") this._src = v; }
   removeAttribute(k) { if (k === "src") this._src = null; }
-  fire(type) { this.dispatchEvent(new Event(type)); }
+  fire(type) {
+    if (frozen) frozen.push(() => this.dispatchEvent(new Event(type)));
+    else this.dispatchEvent(new Event(type));
+  }
   load() {
     this.loads += 1;
     this.abortPendingPlays();
@@ -182,6 +193,13 @@ class FakeAudio extends EventTarget {
     const was = this.paused;
     this.paused = false;
     this.ended = false;
+    if (frozen) {
+      this.fire("play");
+      return new Promise((resolve, reject) => {
+        this.pendingPlays.push(reject);
+        frozen.push(resolve);
+      });
+    }
     if (was) queueMicrotask(() => { this.fire("play"); this.fire("playing"); });
     return Promise.resolve();
   }
@@ -786,6 +804,47 @@ test("the page goes on from where the shell got to", async () => {
   assert.equal(c.currentTime, 42);
   assert.equal(queues.at(-1).tracks[queues.at(-1).index].title, "Song 3", "and the shell has the new place");
 });
+
+test("a pause right after a play is not lost", async () => {
+  const a = await start();
+  player.pause();
+  await tick(1200);
+  // Same burst: the element's own `play` event has not arrived yet.
+  command("play");
+  command("pause");
+  await tick(1200);
+  assert.ok(a.paused, "silent");
+  assert.equal(player.playing, false);
+  assert.equal(updates.at(-1).wantsPlay, false);
+  assert.equal(updates.at(-1).pauseReason, "user", "the shell must not resume it");
+});
+
+for (const first of ["what it had missed", "the shell's word"]) {
+  test(`a frozen page wakes up after the shell played, ${first} first: one music, where the shell got to`, async () => {
+    const a = await start();
+    player.pause();
+    await tick(1200);
+    frozen = [];
+    command("play");
+    await tick(5000);
+    assert.equal(player.playing, false, "no sign of life");
+    // The shell plays by itself and takes its play back.
+    command("pause");
+    await tick(30_000);
+    if (first === "what it had missed") {
+      wakePage();
+      await tick(300);
+      assert.deepEqual(audible(), [], "the old play does not start");
+    }
+    standby({ path: track(3).rel_path, time: 42, playing: true, played: [track(2).rel_path] });
+    wakePage();
+    await tick(1200);
+    assert.equal(player.current?.title, "Song 3");
+    assert.equal(player.playing, true);
+    assert.deepEqual(audible(), [deckWith(3)]);
+    assert.equal(deckWith(3).currentTime, 42);
+  });
+}
 
 test("paused in the car, opened at home: right track and second, no sound", async () => {
   await start();

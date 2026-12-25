@@ -120,7 +120,8 @@ one version number covers the hub, the clients and the packages.
   starting paused again, and one sent while the hub was away took back the first. Cars do
   send it twice, and a page that slept receives everything queued meanwhile in one burst.
   *Play* is now a command of its own that never pauses, on every platform. Refused by the
-  system in the background it is retried, and while the hub is away it looks for it at once.
+  system in the background it is retried, and while the hub is away it looks for it at once. A
+  *pause* right after a *play* was lost the same way, and is not any more.
 - **Android: no title in the car, and PLAY did nothing until the app was opened.** The logs
   of a real phone showed three causes, all now fixed:
   - An hour after a pause the media service left the foreground, and a minute later Android

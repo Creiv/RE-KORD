@@ -667,8 +667,11 @@ class PlayerController {
         this.pauseReason = "user";
         this.playRetry = false;
         if (this.outage) this.outage.play = false;
-        // Also while a reconnect is loading (silent, but about to play).
-        if (this.playing || this.wantsPlay()) this.pause();
+        // Also while a reconnect is loading (silent, but about to play), and right
+        // after a play whose `play` event is still on the way: in a page frozen in
+        // the background it comes only when the page wakes up.
+        const started = !this.remote && (!this.activeAudio().paused || !this.inactiveDeck().paused);
+        if (this.playing || started || this.wantsPlay()) this.pause();
         else this.syncNativeIntent();
       },
       next: () => void this.next(),
@@ -778,7 +781,8 @@ class PlayerController {
         }
         return;
       }
-      if (ix !== this.active) return;
+      // Paused again before this event arrived: the pause has the last word.
+      if (ix !== this.active || audio.paused) return;
       this.expectedPause = null;
       this.pauseReason = "";
       if (this.playing) return;
