@@ -36,8 +36,8 @@ reached and from the operation levels below.
 
 A shared secret in front of the whole API, set either from the admin panel (**Network ›
 Access key**, a machine operation) or with `REKORD_ACCESS_KEY`. Without one, nothing
-changes. Set, every request to `/api` (including the legacy `/api/*` aliases without `v1`)
-and to `/media` must present the key; the static UI (`/`, `/assets`, the `/admin` page shell,
+changes. Set, every request to `/api` (addresses that do not exist included) and to `/media`
+must present the key; the static UI (`/`, `/assets`, the `/admin` page shell,
 service worker, manifest) and CORS preflights stay public, because they carry no data and
 are needed to ask for the key.
 
