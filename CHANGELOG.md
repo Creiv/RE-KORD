@@ -86,7 +86,7 @@ migrates. Only scripts written for the RE-KORD 4 API have to change (see *Change
 - **Studio: yt-dlp no longer reads the personal configuration** of the user running the hub,
   which could send downloads to another folder or format. If you set a proxy there, set
   `HTTPS_PROXY` for the hub instead.
-- **The hub's program is about a quarter smaller** (from 30 to 23 MB on Linux), and the
+- **The hub's program is about a fifth smaller** (from 30 to 24 MB on Linux), and the
   Android Client about 30% (from 14.4 to 10.1 MB to download).
 - **Docker: `latest` moves only when a release is published**; an image built by hand no
   longer replaces it.
