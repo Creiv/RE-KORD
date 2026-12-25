@@ -153,6 +153,8 @@ fixed names. What differs:
 | Rust features of the shell | `scanner` (default) | `lite`, which implies `hub` |
 | Permissions of its own | camera | storage (below) |
 | Play Services | for Cast and the QR scanner | none |
+| Release library | as every package | built for size (`opt-level = "s"`), except what makes covers small and unpacks the page |
+| Languages of the Android libraries | all | English, Italian, German, like the page |
 
 Namespace and Tauri identifier stay `app.rekord.client` in both: they decide the generated
 paths. `BuildConfig.LITE` tells the shared Kotlin which app it is in; what one of the two must

@@ -55,3 +55,13 @@ image = { version = "0.25", default-features = false, features = ["jpeg", "png",
 lto = "fat"
 codegen-units = 1
 strip = "debuginfo"
+
+# RE-KORD LITE is built with opt-level "s" (scripts/android-build.sh). Not these: making
+# covers small would take half as long again, and the page is unpacked at every start.
+# Everywhere else they are at 3 anyway.
+[profile.release.package.image]
+opt-level = 3
+[profile.release.package.zune-jpeg]
+opt-level = 3
+[profile.release.package.brotli-decompressor]
+opt-level = 3

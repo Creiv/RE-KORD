@@ -104,12 +104,14 @@ EOF
 fi
 
 if [[ "$PROFILE" == release ]]; then
-  # The library is what the APK weighs. One optimization pass over the whole program and
-  # no symbols: less than two thirds of the size, same speed, a few more minutes. Here and
-  # not in Cargo.toml, where every desktop build would pay for it. Panics still unwind.
-  export CARGO_PROFILE_RELEASE_LTO="${CARGO_PROFILE_RELEASE_LTO:-fat}"
-  export CARGO_PROFILE_RELEASE_CODEGEN_UNITS="${CARGO_PROFILE_RELEASE_CODEGEN_UNITS:-1}"
+  # The library is what the APK weighs. On top of the release profile in Cargo.toml: no
+  # function names either, which a phone has nowhere to show. Panics still unwind.
   export CARGO_PROFILE_RELEASE_STRIP="${CARGO_PROFILE_RELEASE_STRIP:-symbols}"
+  # LITE carries the hub: built for size it is a quarter smaller, and it reads a library as
+  # fast. The crates where speed is felt keep theirs, see `profile.release.package` there.
+  if [[ "$APP" == lite ]]; then
+    export CARGO_PROFILE_RELEASE_OPT_LEVEL="${CARGO_PROFILE_RELEASE_OPT_LEVEL:-s}"
+  fi
 fi
 
 echo "==> $LABEL build ($PROFILE, ${FORMAT#--}, ${TARGETS})"
