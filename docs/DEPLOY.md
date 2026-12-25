@@ -363,7 +363,8 @@ Any reverse proxy works. Requirements:
 
 - Pass `Range` headers through and do not buffer streaming responses (audio, NDJSON
   download progress).
-- Allow large uploads: backup restores can be up to 512 MiB.
+- Allow large uploads: a backup carries the library's covers, and restoring one sends it
+  all in one request. Raise the proxy's limit above the size of yours.
 - If the public origin differs from the `Host` the hub sees, add it to
   `REKORD_ALLOWED_ORIGINS`. Set `REKORD_PUBLIC_URL` so the client shows and encodes that
   URL.
@@ -385,7 +386,7 @@ music.example.org {
         flush_interval -1
     }
     request_body {
-        max_size 512MB
+        max_size 4GB
     }
 }
 ```

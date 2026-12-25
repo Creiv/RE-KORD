@@ -267,9 +267,10 @@ fn restore_settings(state: &AppState, raw: &str) -> Result<RestoredSettings> {
     let tmp = dest.with_extension("json.tmp");
     fs::write(&tmp, body)?;
     fs::rename(&tmp, &dest)?;
-    // Sleep prevention follows the restored settings at once.
+    // Sleep prevention and the podcast module follow the restored settings at once.
     cfg.reload_power_settings();
     state.power.configure(cfg.power);
+    cfg.reload_podcast_settings();
     drop(cfg);
 
     match outcome {
@@ -294,17 +295,41 @@ fn restore_settings(state: &AppState, raw: &str) -> Result<RestoredSettings> {
     })
 }
 
-/// Restore from ZIP bytes (next v3 or legacy v2).
+/// Podcast sources of the backup this hub does not have; returns how many.
+fn restore_podcast_sources(state: &AppState, raw: &str) -> u32 {
+    use crate::podcasts::store;
+    // One by one: a kind only a newer hub knows does not cost the others.
+    let sources: Vec<store::SourceBackup> = serde_json::from_str::<Vec<Value>>(raw)
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|v| serde_json::from_value(v).ok())
+        .collect();
+    match store::import(&state.db, &sources) {
+        Ok(n) => n,
+        Err(e) => {
+            warn!(error = %e, "restore: podcast sources not written");
+            0
+        }
+    }
+}
+
+/// Restore a backup held in memory (tests, small ones).
 pub async fn restore_backup_zip(
     state: &AppState,
     zip_bytes: impl AsRef<[u8]>,
 ) -> Result<RestoreReport> {
-    if state.is_scanning() {
-        bail!("scan already in progress — wait before restore");
-    }
+    restore_backup(state, Cursor::new(zip_bytes.as_ref())).await
+}
 
-    let cursor = Cursor::new(zip_bytes.as_ref());
-    let mut archive = ZipArchive::new(cursor).context("open backup zip")?;
+/// Restore a backup ZIP (next v3 or legacy v2), read from `zip` as it goes.
+pub async fn restore_backup(state: &AppState, zip: impl Read + Seek) -> Result<RestoreReport> {
+    // Held to the end. The files put back wake up the library watcher: its scan
+    // would make the restore fail half way, or run on data not linked yet.
+    let Some(lease) = state.try_scan_lease() else {
+        bail!("scan already in progress — wait before restore");
+    };
+
+    let mut archive = ZipArchive::new(BufReader::new(zip)).context("open backup zip")?;
 
     let manifest_raw = read_zip_string(&mut archive, "config/manifest.json")?
         .context("missing config/manifest.json")?;
@@ -364,6 +389,7 @@ pub async fn restore_backup_zip(
             music_root.display()
         );
     }
+    check_entries(&archive)?;
 
     let own_settings = match settings_raw.as_deref() {
         Some(raw) => restore_settings(state, raw)?,
@@ -420,14 +446,12 @@ pub async fn restore_backup_zip(
             }
         }
     }
-    for act_name in [
-        "config/kord-activity.log.jsonl",
-        "config/rekord-activity.log.jsonl",
-    ] {
-        if let Some(raw) = read_zip_string(&mut archive, act_name)? {
-            if !raw.trim().is_empty() {
-                let dest = data_dir.join("activity.jsonl");
-                let _ = fs::write(dest, raw.as_bytes());
+    for act_name in ACTIVITY_ENTRIES {
+        // A whole line at least; an empty log does not replace this hub's.
+        if let Ok(mut log) = archive.by_name(act_name) {
+            if log.size() > 2 {
+                let _ = File::create(data_dir.join("activity.jsonl"))
+                    .and_then(|mut out| std::io::copy(&mut log, &mut out));
                 break;
             }
         }
@@ -437,16 +461,11 @@ pub async fn restore_backup_zip(
 
     let mut library_files = 0u32;
     library_files += extract_prefix(&mut archive, "libraries/shared/", &music_root)?;
-    let lib_names: Vec<String> = (0..archive.len())
-        .filter_map(|i| {
-            archive
-                .by_index(i)
-                .ok()
-                .and_then(|f| f.name().ok().map(|n| n.into_owned()))
-        })
-        .filter(|n| n.starts_with("libraries/") && !n.starts_with("libraries/shared/"))
-        .collect();
-    for name in lib_names {
+    let zip_names = zip_names(&archive);
+    for name in &zip_names {
+        if !name.starts_with("libraries/") || name.starts_with("libraries/shared/") {
+            continue;
+        }
         let rest = &name["libraries/".len()..];
         if let Some((_, rel)) = rest.split_once('/') {
             if rel.is_empty() || name.ends_with('/') {
@@ -456,7 +475,7 @@ pub async fn restore_backup_zip(
             if let Some(parent) = dest.parent() {
                 fs::create_dir_all(parent)?;
             }
-            let mut file = archive.by_name(&name)?;
+            let mut file = archive.by_name(name)?;
             let mut out = File::create(&dest)?;
             std::io::copy(&mut file, &mut out)?;
             library_files += 1;
@@ -492,14 +511,6 @@ pub async fn restore_backup_zip(
     let mut per_account: BTreeMap<String, AccountRestoreBundle> = BTreeMap::new();
 
     // Next v3 hub/accounts/{id}/…
-    let zip_names: Vec<String> = (0..archive.len())
-        .filter_map(|i| {
-            archive
-                .by_index(i)
-                .ok()
-                .and_then(|f| f.name().ok().map(|n| n.into_owned()))
-        })
-        .collect();
     for name in &zip_names {
         let Some(rest) = name.strip_prefix("hub/accounts/") else {
             continue;
@@ -590,6 +601,14 @@ pub async fn restore_backup_zip(
                     continue;
                 };
                 if !ent.path().is_dir() {
+                    continue;
+                }
+                // A v3 backup lists every account of its hub: the folder of one
+                // deleted since must not turn into an account again.
+                if manifest.kord_backup == 3
+                    && !registry.is_empty()
+                    && !registry.iter().any(|a| a.id == acc_id)
+                {
                     continue;
                 }
                 // Fill gaps from legacy *_info without clobbering richer hub/ v3 data.
@@ -720,11 +739,13 @@ pub async fn restore_backup_zip(
     }
     let registry = accounts::replace_accounts_registry(&data_dir, &registry)?;
 
+    let podcast_sources = match read_zip_string(&mut archive, PODCASTS_ENTRY)? {
+        Some(raw) => restore_podcast_sources(state, &raw),
+        None => 0,
+    };
+
     // Full library scan then re-link favorites/playlists
     info!(root = %music_root.display(), "restore: scanning library");
-    let Some(lease) = state.try_scan_lease() else {
-        bail!("could not start scan after restore");
-    };
     let db = state.db.clone();
     let root = music_root.clone();
     let scan_opts = scan::ScanOptions {
@@ -732,13 +753,13 @@ pub async fn restore_backup_zip(
         ..Default::default()
     };
     let scan_result = tokio::task::spawn_blocking(move || {
-        let _lease = lease;
-        scan::scan_library_opts(&db, &root, scan_opts)
+        let report = scan::scan_library_opts(&db, &root, scan_opts);
+        (lease, report)
     })
     .await;
-    let report = match scan_result {
-        Ok(Ok(r)) => r,
-        Ok(Err(e)) => return Err(e),
+    let (_lease, report) = match scan_result {
+        Ok((lease, Ok(r))) => (lease, r),
+        Ok((_, Err(e))) => return Err(e),
         Err(e) => bail!("scan join error: {e}"),
     };
 
@@ -839,11 +860,18 @@ pub async fn restore_backup_zip(
         }
     }
 
+    if let Err(e) =
+        mark_legacy_restored(&data_dir, &music_root, album_meta_merged, track_meta_merged)
+    {
+        warn!(error = %e, "restore: the legacy data is not marked as imported");
+    }
+
     info!(
         accounts = registry.len(),
         favorites = fav_n,
         playlists = pl_n,
         playlist_tracks = tr_n,
+        podcast_sources,
         library_files,
         tracks = report.indexed_tracks,
         album_meta_merged,
@@ -857,6 +885,7 @@ pub async fn restore_backup_zip(
         favorites: fav_n,
         playlists: pl_n,
         playlist_tracks: tr_n,
+        podcast_sources,
         library_files,
         // The library's tracks: on a hub that already had it most are "unchanged".
         scanned_tracks: report.indexed_tracks + report.unchanged,

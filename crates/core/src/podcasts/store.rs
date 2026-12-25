@@ -5,9 +5,9 @@ use super::net::Validators;
 use super::{Episode, PodcastError};
 use crate::db::Db;
 use rusqlite::{params, OptionalExtension, Row};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum SourceKind {
     /// RSS / Atom feed (also found behind a web page).
@@ -175,6 +175,80 @@ pub fn insert(db: &Db, s: &NewSource<'_>) -> Result<i64, PodcastError> {
         Ok(c.last_insert_rowid())
     })
     .map_err(db_err)
+}
+
+/// A source as a backup carries it: what was set up, not the episodes, which the
+/// next request fetches again.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SourceBackup {
+    pub url: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub name_custom: bool,
+    pub kind: SourceKind,
+    #[serde(default)]
+    pub feed_url: String,
+    #[serde(default)]
+    pub episode_count: Option<u32>,
+}
+
+/// Every source, in the order of the admin panel.
+pub fn export(db: &Db) -> Result<Vec<SourceBackup>, PodcastError> {
+    Ok(list(db)?
+        .into_iter()
+        .map(|s| SourceBackup {
+            url: s.url,
+            name: s.name,
+            name_custom: s.name_custom,
+            kind: s.kind,
+            feed_url: s.feed_url,
+            episode_count: Some(s.episode_count),
+        })
+        .collect())
+}
+
+/// Add the sources of a backup after the ones already here; an address already
+/// configured stays as it is. Returns how many were added.
+pub fn import(db: &Db, sources: &[SourceBackup]) -> Result<u32, PodcastError> {
+    let here = list(db)?;
+    let mut total = here.len();
+    let mut urls: std::collections::HashSet<String> = here.into_iter().map(|s| s.url).collect();
+    let mut added = 0;
+    for s in sources {
+        let url = s.url.trim();
+        let web = url::Url::parse(url).is_ok_and(|u| matches!(u.scheme(), "http" | "https"));
+        if !web || urls.contains(url) {
+            continue;
+        }
+        if total >= super::MAX_SOURCES {
+            break;
+        }
+        let name: String = s.name.trim().chars().take(120).collect();
+        insert(
+            db,
+            &NewSource {
+                url,
+                name: if name.is_empty() { url } else { &name },
+                name_custom: s.name_custom && !name.is_empty(),
+                kind: s.kind,
+                feed_url: &s.feed_url,
+                episode_count: s
+                    .episode_count
+                    .unwrap_or(super::DEFAULT_EPISODE_COUNT)
+                    .clamp(1, super::MAX_EPISODE_COUNT),
+                artwork_url: None,
+                episodes: &[],
+                validators: &Validators::default(),
+                fetched_at: None,
+            },
+        )?;
+        urls.insert(url.to_string());
+        total += 1;
+        added += 1;
+    }
+    Ok(added)
 }
 
 /// Name / episode count edits. A new count invalidates the cache.

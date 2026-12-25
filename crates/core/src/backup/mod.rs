@@ -20,7 +20,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::fs::{self, File};
-use std::io::{Cursor, Read, Write};
+use std::io::{BufReader, BufWriter, Cursor, Read, Seek, SeekFrom, Write};
 use std::path::{Component, Path, PathBuf};
 use tracing::{info, warn};
 use walkdir::WalkDir;
@@ -38,6 +38,8 @@ pub use restore::*;
 
 const BACKUP_VERSION: u32 = 3;
 const THEME_EXPORT_JSON: &str = "rekord-theme.json";
+/// Podcast sources (addresses, names, episode counts), since 6.0.
+const PODCASTS_ENTRY: &str = "hub/podcasts.json";
 
 const LIBRARY_SIDECAR_NAMES: &[&str] = &[
     "kord-albuminfo.json",
@@ -73,6 +75,7 @@ pub struct RestoreReport {
     pub favorites: u32,
     pub playlists: u32,
     pub playlist_tracks: u32,
+    pub podcast_sources: u32,
     pub library_files: u32,
     pub scanned_tracks: u64,
     pub album_meta_merged: u32,
@@ -94,27 +97,114 @@ pub struct ThemeImportReport {
     pub glass_opacity: Option<f64>,
 }
 
+/// A file for as long as it is open: a backup on its way in or out, too large
+/// for memory. It has no name on disk, so nothing is left behind however the hub
+/// ends. In the data folder: `/tmp` is often in memory, or small.
+pub fn scratch_file(dir: &Path) -> std::io::Result<File> {
+    let path = dir.join(format!(".scratch-{}", uuid::Uuid::new_v4()));
+    let mut opts = File::options();
+    opts.read(true).write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        // Backups carry cookies and tokens.
+        opts.mode(0o600);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        const FILE_ATTRIBUTE_TEMPORARY: u32 = 0x100;
+        const FILE_FLAG_DELETE_ON_CLOSE: u32 = 0x0400_0000;
+        opts.share_mode(0)
+            .custom_flags(FILE_ATTRIBUTE_TEMPORARY | FILE_FLAG_DELETE_ON_CLOSE);
+    }
+    let file = opts.open(&path)?;
+    #[cfg(unix)]
+    fs::remove_file(&path)?;
+    Ok(file)
+}
+
 fn zip_options() -> SimpleFileOptions {
     SimpleFileOptions::default().compression_method(CompressionMethod::Deflated)
 }
 
-fn add_bytes<W: Write + std::io::Seek>(
-    zip: &mut ZipWriter<W>,
-    name: &str,
-    data: &[u8],
-) -> Result<()> {
+/// Options for a file of `len` bytes: pictures are compressed already.
+fn zip_options_for(name: &str, len: u64) -> SimpleFileOptions {
+    let picture = Path::new(name)
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| {
+            ["jpg", "jpeg", "png", "webp", "gif"]
+                .iter()
+                .any(|p| e.eq_ignore_ascii_case(p))
+        });
+    let method = if picture {
+        CompressionMethod::Stored
+    } else {
+        CompressionMethod::Deflated
+    };
+    SimpleFileOptions::default()
+        .compression_method(method)
+        .large_file(len >= u64::from(u32::MAX))
+}
+
+fn add_bytes<W: Write + Seek>(zip: &mut ZipWriter<W>, name: &str, data: &[u8]) -> Result<()> {
     zip.start_file(name, zip_options())?;
     zip.write_all(data)?;
     Ok(())
 }
 
-fn add_file_path<W: Write + std::io::Seek>(
+/// Copy a file into the archive a piece at a time. Outer error: the archive
+/// cannot be written any more (disk full). Inner one: the file cannot be read,
+/// and the archive goes on without it.
+fn copy_file<W: Write + Seek>(
+    zip: &mut ZipWriter<W>,
+    abs: &Path,
+    zip_name: &str,
+) -> Result<std::io::Result<()>> {
+    let mut file = match File::open(abs) {
+        Ok(f) => f,
+        Err(e) => return Ok(Err(e)),
+    };
+    let len = file.metadata().map(|m| m.len()).unwrap_or(0);
+    match zip.start_file(zip_name, zip_options_for(zip_name, len)) {
+        Ok(()) => {}
+        Err(zip::result::ZipError::Io(e)) => return Err(e.into()),
+        // A name already taken, or one ZIP has no room for.
+        Err(e) => return Ok(Err(std::io::Error::other(e))),
+    }
+    let mut buf = vec![0u8; 64 * 1024];
+    loop {
+        match file.read(&mut buf) {
+            Ok(0) => return Ok(Ok(())),
+            Ok(n) => zip.write_all(&buf[..n])?,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(e) => {
+                zip.abort_file()?;
+                return Ok(Err(e));
+            }
+        }
+    }
+}
+
+fn add_file_path<W: Write + Seek>(
     zip: &mut ZipWriter<W>,
     abs: &Path,
     zip_name: &str,
 ) -> Result<()> {
-    let data = fs::read(abs).with_context(|| format!("read {}", abs.display()))?;
-    add_bytes(zip, zip_name, &data)
+    copy_file(zip, abs, zip_name)?.with_context(|| format!("read {}", abs.display()))
+}
+
+/// Same, for files a backup can do without: one that cannot be read is skipped.
+fn add_optional_file<W: Write + Seek>(
+    zip: &mut ZipWriter<W>,
+    abs: &Path,
+    zip_name: &str,
+) -> Result<()> {
+    if let Err(e) = copy_file(zip, abs, zip_name)? {
+        warn!(error = %e, file = %abs.display(), "backup: file skipped");
+    }
+    Ok(())
 }
 
 fn safe_join(base: &Path, rel: &str) -> Result<PathBuf> {
@@ -129,35 +219,76 @@ fn safe_join(base: &Path, rel: &str) -> Result<PathBuf> {
     Ok(out)
 }
 
+/// Folders of a backup unpacked as they are, file by file.
+const UNPACKED_PREFIXES: [&str; 3] = ["libraries/", "kord-db/", "rekord-db/"];
+/// The activity log in a backup: also copied straight to disk.
+const ACTIVITY_ENTRIES: [&str; 2] = [
+    "config/kord-activity.log.jsonl",
+    "config/rekord-activity.log.jsonl",
+];
+/// Largest entry of a backup read into memory (accounts, user states, settings).
+/// Real ones are a few MB; what a small ZIP unpacks to has no limit.
+const RESTORE_TEXT_MAX_BYTES: u64 = 256 * 1024 * 1024;
+/// `rekord-theme.json`: colours and a few switches.
+const THEME_JSON_MAX_BYTES: u64 = 1024 * 1024;
+
+/// Read an entry into memory, up to `max` bytes. The size the archive declares
+/// is not trusted: a few KB can unpack to gigabytes.
+fn read_capped(entry: impl Read, name: &str, max: u64) -> Result<Vec<u8>> {
+    let mut buf = Vec::new();
+    entry.take(max + 1).read_to_end(&mut buf)?;
+    if buf.len() as u64 > max {
+        bail!("{name} is too large (max {} MB)", max / (1024 * 1024));
+    }
+    Ok(buf)
+}
+
 fn read_zip_string(
-    archive: &mut ZipArchive<impl Read + std::io::Seek>,
+    archive: &mut ZipArchive<impl Read + Seek>,
     name: &str,
 ) -> Result<Option<String>> {
     match archive.by_name(name) {
-        Ok(mut f) => {
-            let mut s = String::new();
-            f.read_to_string(&mut s)?;
-            Ok(Some(s))
+        Ok(f) => {
+            let raw = read_capped(f, name, RESTORE_TEXT_MAX_BYTES)?;
+            Ok(Some(String::from_utf8(raw)?))
         }
         Err(_) => Ok(None),
     }
 }
 
+/// Look through a backup before anything is written: a restore stopped half way
+/// leaves a hub that is neither the old one nor the new one.
+fn check_entries(archive: &ZipArchive<impl Read + Seek>) -> Result<()> {
+    for i in 0..archive.len() {
+        let entry = archive.by_index_data(i)?;
+        let Ok(name) = entry.name() else {
+            continue;
+        };
+        let unpacked = UNPACKED_PREFIXES.iter().any(|p| name.starts_with(p));
+        if unpacked {
+            safe_join(Path::new(""), &name)?;
+        } else if entry.size() > RESTORE_TEXT_MAX_BYTES && !ACTIVITY_ENTRIES.contains(&&*name) {
+            bail!("unsupported backup: {name} is too large");
+        }
+    }
+    Ok(())
+}
+
+/// Every readable name in the archive (from its index, nothing is unpacked).
+fn zip_names(archive: &ZipArchive<impl Read + Seek>) -> Vec<String> {
+    archive
+        .file_names()
+        .filter_map(|n| n.ok().map(|n| n.into_owned()))
+        .collect()
+}
+
 fn extract_prefix(
-    archive: &mut ZipArchive<impl Read + std::io::Seek>,
+    archive: &mut ZipArchive<impl Read + Seek>,
     prefix: &str,
     dest_root: &Path,
 ) -> Result<u32> {
     let mut n = 0u32;
-    let names: Vec<String> = (0..archive.len())
-        .filter_map(|i| {
-            archive
-                .by_index(i)
-                .ok()
-                .and_then(|f| f.name().ok().map(|n| n.into_owned()))
-        })
-        .collect();
-    for name in names {
+    for name in zip_names(archive) {
         if !name.starts_with(prefix) || name.ends_with('/') {
             continue;
         }
@@ -320,6 +451,39 @@ mod tests {
         ];
         let (_reg, map) = resolve_restore_account_targets(&backup, &existing);
         assert_eq!(map.get("aaa").map(String::as_str), Some("aaa"));
+    }
+
+    /// A file that fails half way leaves a sound archive with the others in it.
+    #[test]
+    fn a_file_that_cannot_be_read_is_left_out() {
+        let dir = tempfile_dir();
+        fs::write(dir.join("a.txt"), b"first").unwrap();
+        fs::write(dir.join("b.jpg"), b"last").unwrap();
+        let mut zip = ZipWriter::new(scratch_file(&dir).unwrap());
+        add_optional_file(&mut zip, &dir.join("a.txt"), "a.txt").unwrap();
+        // Opens on Unix, and every read is refused.
+        add_optional_file(&mut zip, &dir, "folder.jpg").unwrap();
+        add_optional_file(&mut zip, &dir.join("missing.jpg"), "missing.jpg").unwrap();
+        add_optional_file(&mut zip, &dir.join("b.jpg"), "a.txt").unwrap();
+        add_optional_file(&mut zip, &dir.join("b.jpg"), "b.jpg").unwrap();
+        assert!(add_file_path(&mut zip, &dir.join("missing.jpg"), "needed.json").is_err());
+
+        let mut archive = ZipArchive::new(zip.finish().unwrap()).unwrap();
+        assert_eq!(zip_names(&archive), ["a.txt", "b.jpg"]);
+        let first = read_zip_string(&mut archive, "a.txt").unwrap();
+        assert_eq!(first.as_deref(), Some("first"));
+        // The archive itself has no name in the folder.
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 2);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn reading_an_entry_stops_at_the_limit() {
+        // Endless: read to the end, it would take all the memory there is.
+        let err = read_capped(std::io::repeat(b' '), "x.json", 1024 * 1024).unwrap_err();
+        assert_eq!(err.to_string(), "x.json is too large (max 1 MB)");
+        let ok = read_capped(&b"12345678"[..], "x.json", 8).unwrap();
+        assert_eq!(ok, b"12345678");
     }
 
     #[test]

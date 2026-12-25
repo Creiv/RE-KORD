@@ -61,8 +61,32 @@ pub(super) fn collect_kord_dir(music_root: &Path) -> Vec<(PathBuf, String)> {
     out
 }
 
-/// Build a next hub backup ZIP (bytes).
+/// Build a backup in a scratch file of the data folder: with the covers it can
+/// be larger than the memory of the machine. The file is ready to be read.
+pub fn build_backup_file(state: &AppState) -> Result<(File, String)> {
+    let data_dir = state.config.lock_or_recover().data_dir.clone();
+    let out = BufWriter::new(scratch_file(&data_dir).context("create the backup file")?);
+    let mut file = write_backup(state, out)?
+        .into_inner()
+        .map_err(|e| e.into_error())?;
+    let bytes = file.seek(SeekFrom::End(0))?;
+    file.seek(SeekFrom::Start(0))?;
+    let stamp = chrono::Utc::now().format("%Y-%m-%dT%H-%M-%SZ");
+    let filename = format!("rekord-backup-{stamp}.zip");
+    info!(bytes, %filename, "backup zip built");
+    Ok((file, filename))
+}
+
+/// The same backup in memory (tests, small libraries).
 pub fn build_backup_zip(state: &AppState) -> Result<(Vec<u8>, String)> {
+    let (mut file, filename) = build_backup_file(state)?;
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes)?;
+    Ok((bytes, filename))
+}
+
+/// Write the backup of this hub to `out` and give it back.
+fn write_backup<W: Write + Seek>(state: &AppState, out: W) -> Result<W> {
     let (music_root, settings_path, modules_path, data_dir) = {
         let cfg = state.config.lock_or_recover();
         (
@@ -88,136 +112,128 @@ pub fn build_backup_zip(state: &AppState) -> Result<(Vec<u8>, String)> {
         "defaultAccountId": DEFAULT_ACCOUNT_ID,
     });
 
-    let mut cursor = Cursor::new(Vec::new());
-    {
-        let mut zip = ZipWriter::new(&mut cursor);
-        add_bytes(
-            &mut zip,
-            "config/manifest.json",
-            serde_json::to_string_pretty(&manifest)?.as_bytes(),
-        )?;
+    let mut zip = ZipWriter::new(out);
+    add_bytes(
+        &mut zip,
+        "config/manifest.json",
+        serde_json::to_string_pretty(&manifest)?.as_bytes(),
+    )?;
 
-        if settings_path.is_file() {
-            add_file_path(&mut zip, &settings_path, "config/settings.json")?;
-        } else if let Some(root) = &music_root {
-            let body = serde_json::to_string_pretty(&json!({ "music_root": root }))?;
-            add_bytes(&mut zip, "config/settings.json", body.as_bytes())?;
-        }
-
-        if modules_path.is_file() {
-            add_file_path(&mut zip, &modules_path, "config/modules.manifest.toml")?;
-        }
-
-        let registry = accounts::accounts_registry_path(&data_dir);
-        if registry.is_file() {
-            add_file_path(&mut zip, &registry, "config/accounts.json")?;
-        }
-
-        // Flat hub/* = default account (backward compatible with older restores).
-        let default_fav = state.db.export_favorite_rel_paths(DEFAULT_ACCOUNT_ID)?;
-        let default_pl = state.db.export_playlists_backup(DEFAULT_ACCOUNT_ID)?;
-        add_bytes(
-            &mut zip,
-            "hub/favorites.json",
-            serde_json::to_string_pretty(&default_fav)?.as_bytes(),
-        )?;
-        add_bytes(
-            &mut zip,
-            "hub/playlists.json",
-            serde_json::to_string_pretty(&default_pl)?.as_bytes(),
-        )?;
-
-        for acc in &accounts_snap {
-            let fav = state.db.export_favorite_rel_paths(&acc.id)?;
-            let pls = state.db.export_playlists_backup(&acc.id)?;
-            let sel = selection::read_library_selection(&data_dir, &acc.id)?;
-            let ustate = user_state::load_user_state(&data_dir, &acc.id);
-            add_bytes(
-                &mut zip,
-                &format!("hub/accounts/{}/favorites.json", acc.id),
-                serde_json::to_string_pretty(&fav)?.as_bytes(),
-            )?;
-            add_bytes(
-                &mut zip,
-                &format!("hub/accounts/{}/playlists.json", acc.id),
-                serde_json::to_string_pretty(&pls)?.as_bytes(),
-            )?;
-            add_bytes(
-                &mut zip,
-                &format!("hub/accounts/{}/library-selection.json", acc.id),
-                serde_json::to_string_pretty(&sel)?.as_bytes(),
-            )?;
-            add_bytes(
-                &mut zip,
-                &format!("hub/accounts/{}/user-state.json", acc.id),
-                serde_json::to_string_pretty(&ustate)?.as_bytes(),
-            )?;
-            if let Some(theme_bg) = user_state::find_theme_bg_path(&data_dir, &acc.id) {
-                let file_name = theme_bg
-                    .file_name()
-                    .and_then(|n| n.to_str())
-                    .unwrap_or("theme-bg.jpg");
-                if let Err(e) = add_file_path(
-                    &mut zip,
-                    &theme_bg,
-                    &format!("hub/accounts/{}/{}", acc.id, file_name),
-                ) {
-                    warn!(error = %e, account = %acc.id, "skip theme-bg in backup");
-                }
-            }
-        }
-
-        // Cookies + activity (shared hub data).
-        let cookies = {
-            let cfg = state.config.lock_or_recover();
-            cfg.youtube_cookies_path
-                .clone()
-                .unwrap_or_else(|| cfg.default_youtube_cookies_path())
-        };
-        if cookies.is_file() {
-            let _ = add_file_path(&mut zip, &cookies, "config/youtube-cookies.txt");
-        }
-        let activity = data_dir.join("activity.jsonl");
-        if activity.is_file() {
-            let _ = add_file_path(&mut zip, &activity, "config/kord-activity.log.jsonl");
-        }
-        // Same treatment as the cookies: machine credentials travel with the
-        // backup so a restore on a new machine keeps working (never env tokens).
-        let discogs_token = {
-            let cfg = state.config.lock_or_recover();
-            (!cfg.discogs_token_from_env)
-                .then(|| cfg.discogs_token.clone())
-                .flatten()
-        };
-        if let Some(token) = discogs_token {
-            add_bytes(&mut zip, "config/discogs-token", token.as_bytes())?;
-        }
-        let remote_state = data_dir.join("remote-access.json");
-        if remote_state.is_file() {
-            let _ = add_file_path(&mut zip, &remote_state, "config/remote-access.json");
-        }
-
-        if let Some(root) = &music_root {
-            for (abs, zip_name) in collect_library_sidecars(root) {
-                if let Err(e) = add_file_path(&mut zip, &abs, &zip_name) {
-                    warn!(error = %e, file = %abs.display(), "skip sidecar in backup");
-                }
-            }
-            for (abs, zip_name) in collect_kord_dir(root) {
-                if let Err(e) = add_file_path(&mut zip, &abs, &zip_name) {
-                    warn!(error = %e, file = %abs.display(), "skip .kord file in backup");
-                }
-            }
-        }
-
-        zip.finish()?;
+    if settings_path.is_file() {
+        add_file_path(&mut zip, &settings_path, "config/settings.json")?;
+    } else if let Some(root) = &music_root {
+        let body = serde_json::to_string_pretty(&json!({ "music_root": root }))?;
+        add_bytes(&mut zip, "config/settings.json", body.as_bytes())?;
     }
 
-    let bytes = cursor.into_inner();
-    let stamp = chrono::Utc::now().format("%Y-%m-%dT%H-%M-%SZ");
-    let filename = format!("rekord-backup-{stamp}.zip");
-    info!(bytes = bytes.len(), %filename, "backup zip built");
-    Ok((bytes, filename))
+    if modules_path.is_file() {
+        add_file_path(&mut zip, &modules_path, "config/modules.manifest.toml")?;
+    }
+
+    let registry = accounts::accounts_registry_path(&data_dir);
+    if registry.is_file() {
+        add_file_path(&mut zip, &registry, "config/accounts.json")?;
+    }
+
+    // Flat hub/* = default account (backward compatible with older restores).
+    let default_fav = state.db.export_favorite_rel_paths(DEFAULT_ACCOUNT_ID)?;
+    let default_pl = state.db.export_playlists_backup(DEFAULT_ACCOUNT_ID)?;
+    add_bytes(
+        &mut zip,
+        "hub/favorites.json",
+        serde_json::to_string_pretty(&default_fav)?.as_bytes(),
+    )?;
+    add_bytes(
+        &mut zip,
+        "hub/playlists.json",
+        serde_json::to_string_pretty(&default_pl)?.as_bytes(),
+    )?;
+
+    for acc in &accounts_snap {
+        let fav = state.db.export_favorite_rel_paths(&acc.id)?;
+        let pls = state.db.export_playlists_backup(&acc.id)?;
+        let sel = selection::read_library_selection(&data_dir, &acc.id)?;
+        let ustate = user_state::load_user_state(&data_dir, &acc.id);
+        add_bytes(
+            &mut zip,
+            &format!("hub/accounts/{}/favorites.json", acc.id),
+            serde_json::to_string_pretty(&fav)?.as_bytes(),
+        )?;
+        add_bytes(
+            &mut zip,
+            &format!("hub/accounts/{}/playlists.json", acc.id),
+            serde_json::to_string_pretty(&pls)?.as_bytes(),
+        )?;
+        add_bytes(
+            &mut zip,
+            &format!("hub/accounts/{}/library-selection.json", acc.id),
+            serde_json::to_string_pretty(&sel)?.as_bytes(),
+        )?;
+        add_bytes(
+            &mut zip,
+            &format!("hub/accounts/{}/user-state.json", acc.id),
+            serde_json::to_string_pretty(&ustate)?.as_bytes(),
+        )?;
+        if let Some(theme_bg) = user_state::find_theme_bg_path(&data_dir, &acc.id) {
+            let file_name = theme_bg
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("theme-bg.jpg");
+            add_optional_file(
+                &mut zip,
+                &theme_bg,
+                &format!("hub/accounts/{}/{}", acc.id, file_name),
+            )?;
+        }
+    }
+
+    let podcasts = crate::podcasts::store::export(&state.db)?;
+    add_bytes(
+        &mut zip,
+        PODCASTS_ENTRY,
+        serde_json::to_string_pretty(&podcasts)?.as_bytes(),
+    )?;
+
+    // Cookies + activity (shared hub data).
+    let cookies = {
+        let cfg = state.config.lock_or_recover();
+        cfg.youtube_cookies_path
+            .clone()
+            .unwrap_or_else(|| cfg.default_youtube_cookies_path())
+    };
+    if cookies.is_file() {
+        add_optional_file(&mut zip, &cookies, "config/youtube-cookies.txt")?;
+    }
+    let activity = data_dir.join("activity.jsonl");
+    if activity.is_file() {
+        add_optional_file(&mut zip, &activity, "config/kord-activity.log.jsonl")?;
+    }
+    // Same treatment as the cookies: machine credentials travel with the
+    // backup so a restore on a new machine keeps working (never env tokens).
+    let discogs_token = {
+        let cfg = state.config.lock_or_recover();
+        (!cfg.discogs_token_from_env)
+            .then(|| cfg.discogs_token.clone())
+            .flatten()
+    };
+    if let Some(token) = discogs_token {
+        add_bytes(&mut zip, "config/discogs-token", token.as_bytes())?;
+    }
+    let remote_state = data_dir.join("remote-access.json");
+    if remote_state.is_file() {
+        add_optional_file(&mut zip, &remote_state, "config/remote-access.json")?;
+    }
+
+    if let Some(root) = &music_root {
+        for (abs, zip_name) in collect_library_sidecars(root) {
+            add_optional_file(&mut zip, &abs, &zip_name)?;
+        }
+        for (abs, zip_name) in collect_kord_dir(root) {
+            add_optional_file(&mut zip, &abs, &zip_name)?;
+        }
+    }
+
+    Ok(zip.finish()?)
 }
 
 /// Shareable theme package (legacy-compatible): `rekord-theme/rekord-theme.json` + optional background.
@@ -318,28 +334,22 @@ pub fn build_theme_export_zip(state: &AppState, account_id: &str) -> Result<(Vec
     Ok((cursor.into_inner(), filename))
 }
 
-pub(super) fn find_theme_json_entry(
-    archive: &mut ZipArchive<impl Read + std::io::Seek>,
-) -> Option<String> {
-    for i in 0..archive.len() {
-        let Ok(f) = archive.by_index(i) else {
-            continue;
-        };
-        if f.is_dir() {
-            continue;
-        }
-        let Ok(name) = f.name().map(|n| n.into_owned()) else {
-            continue;
-        };
-        let base = Path::new(&name)
-            .file_name()
-            .and_then(|n| n.to_str())
-            .unwrap_or("");
-        if base == THEME_EXPORT_JSON {
-            return Some(name);
-        }
-    }
-    None
+/// First file called `base` in the archive, whatever its folder.
+fn find_entry_named(archive: &ZipArchive<impl Read + Seek>, base: &str) -> Option<String> {
+    zip_names(archive).into_iter().find(|name| {
+        !name.ends_with('/') && Path::new(name).file_name().and_then(|n| n.to_str()) == Some(base)
+    })
+}
+
+pub(super) fn find_theme_json_entry(archive: &ZipArchive<impl Read + Seek>) -> Option<String> {
+    find_entry_named(archive, THEME_EXPORT_JSON)
+}
+
+/// Whether the ZIP is a theme package (`rekord-theme.json` in any folder) and
+/// not a full backup. Only its index is read.
+pub fn is_theme_package(zip: impl Read + Seek) -> bool {
+    ZipArchive::new(BufReader::new(zip))
+        .is_ok_and(|archive| find_theme_json_entry(&archive).is_some())
 }
 
 pub(super) fn mime_for_theme_bg_name(name: &str) -> &'static str {
@@ -363,26 +373,25 @@ pub(super) fn mime_for_theme_bg_name(name: &str) -> &'static str {
 pub fn try_import_theme_zip(
     state: &AppState,
     account_id: &str,
-    zip_bytes: impl AsRef<[u8]>,
+    zip: impl Read + Seek,
 ) -> Result<Option<ThemeImportReport>> {
-    let cursor = Cursor::new(zip_bytes.as_ref());
-    let mut archive = match ZipArchive::new(cursor) {
+    let mut archive = match ZipArchive::new(BufReader::new(zip)) {
         Ok(a) => a,
         Err(_) => return Ok(None),
     };
-    let Some(json_name) = find_theme_json_entry(&mut archive) else {
+    let Some(json_name) = find_theme_json_entry(&archive) else {
         return Ok(None);
     };
+    // Anyone who reaches the hub may send a theme: nothing is unpacked past the
+    // size it could have.
     let raw = {
-        let mut f = archive
+        let f = archive
             .by_name(&json_name)
             .with_context(|| format!("read {json_name}"))?;
-        let mut s = String::new();
-        f.read_to_string(&mut s)?;
-        s
+        read_capped(f, THEME_EXPORT_JSON, THEME_JSON_MAX_BYTES)?
     };
     let payload: serde_json::Value =
-        serde_json::from_str(&raw).context("Invalid theme archive: bad rekord-theme.json")?;
+        serde_json::from_slice(&raw).context("Invalid theme archive: bad rekord-theme.json")?;
     if payload.get("kind").and_then(|v| v.as_str()) != Some("rekord-theme") {
         bail!("Invalid theme archive: bad rekord-theme.json");
     }
@@ -426,26 +435,9 @@ pub fn try_import_theme_zip(
 
     let mut bg_applied = false;
     if let Some(ref bg_name) = bg_file {
-        let bg_entry = (0..archive.len()).find_map(|i| {
-            let f = archive.by_index(i).ok()?;
-            if f.is_dir() {
-                return None;
-            }
-            let name = f.name().ok()?.into_owned();
-            let base = Path::new(&name)
-                .file_name()
-                .and_then(|n| n.to_str())
-                .unwrap_or("");
-            if base == bg_name {
-                Some(name)
-            } else {
-                None
-            }
-        });
-        if let Some(entry_name) = bg_entry {
-            let mut f = archive.by_name(&entry_name)?;
-            let mut buf = Vec::new();
-            f.read_to_end(&mut buf)?;
+        if let Some(entry_name) = find_entry_named(&archive, bg_name) {
+            let max = user_state::THEME_BG_MAX_BYTES as u64;
+            let buf = read_capped(archive.by_name(&entry_name)?, "Image file", max)?;
             let mime = mime_for_theme_bg_name(bg_name);
             let ext = user_state::save_theme_bg(&data_dir, account_id, &buf, mime, bg_name)?;
             let rev = chrono::Utc::now().timestamp_millis();

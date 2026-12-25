@@ -890,17 +890,21 @@ that address instead (see [DEPLOY.md](DEPLOY.md#reverse-proxy-and-https)).
 ## Backup and restore
 
 A backup is a ZIP with the hub settings, accounts, favorites, playlists, personal data,
-library metadata and the library's `.kord` folder. **Audio files are not included**: back
-up your music folder separately. The ZIP also contains your Discogs token and YouTube
-cookies, so keep it private.
+podcast sources, library metadata, covers and the library's `.kord` folder. **Audio files are
+not included**: back up your music folder separately. The ZIP also contains your Discogs token,
+your YouTube cookies and the addresses of your podcasts, so keep it private.
+
+There is no size limit: the covers of a large library can make a backup of several GB. While
+one is downloaded or restored, the hub's data folder needs that much free space.
 
 - **Download**: admin panel **Backup › Download backup**, or *Settings › System › Backup ›
   "Download backup"*.
 - **Restore**: admin panel **Backup › Restore from ZIP file…**, or *Settings › System ›
   "Restore…"*. The hub's settings, accounts and personal data are replaced; accounts are
-  matched by name. Legacy RE-KORD backups are recognised automatically. The music folder
-  must exist at the path recorded in the backup; if it does not, nothing is changed. The
-  access key set on this hub stays; a hub without one takes the backup's, and asks for it.
+  matched by name. Podcast sources are added to the ones already here. Legacy RE-KORD
+  backups are recognised automatically. The music folder must exist at the path recorded in
+  the backup; if it does not, nothing is changed. The access key set on this hub stays; a
+  hub without one takes the backup's, and asks for it.
 - **Theme files** exported from *Settings › Interface* are applied with **"Upload theme"**
   by any account; they change only that account's theme.
 

@@ -454,6 +454,12 @@ impl AppConfig {
         self.load_power_settings(&file);
     }
 
+    /// Re-read `podcasts` from `settings.json` (after a backup restore wrote it).
+    pub fn reload_podcast_settings(&mut self) {
+        let file = self.read_persisted();
+        self.podcasts = lenient::<PodcastSettings>(file.podcasts.as_ref()).clamped();
+    }
+
     /// Persist the power settings. A mode locked by the environment is not
     /// written: the file keeps its own.
     pub fn save_power_settings(&mut self, settings: PowerSettings) -> Result<()> {

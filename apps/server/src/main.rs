@@ -175,13 +175,14 @@ async fn async_main(args: Args) -> Result<()> {
 
         if let Some(zip_path) = args.restore_zip.as_ref() {
             info!(path = %zip_path.display(), "restoring backup zip from disk");
-            let bytes = std::fs::read(zip_path)?;
-            let report = backup::restore_backup_zip(&state, bytes).await?;
+            let zip = std::fs::File::open(zip_path)?;
+            let report = backup::restore_backup(&state, zip).await?;
             info!(
                 version = report.version,
                 favorites = report.favorites,
                 playlists = report.playlists,
                 playlist_tracks = report.playlist_tracks,
+                podcast_sources = report.podcast_sources,
                 library_files = report.library_files,
                 scanned_tracks = report.scanned_tracks,
                 album_meta_merged = report.album_meta_merged,

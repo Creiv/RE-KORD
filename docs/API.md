@@ -76,7 +76,7 @@ they are removed in 6.0. The RE-KORD 5 clients use `/api/v1` only.
 | GET | `/api/v1/covers/album/{id}` | Album cover image (folder cover.jpg…, else the legacy `.kord/artwork` registry, else the picture embedded in its files, stored in `<data_dir>/covers/embedded`). `?size=128\|256` serves a cached thumbnail; `?v=<cover_version>` is ignored server-side (cache busting) and makes the response `immutable` for a year, otherwise `max-age=300`. `ETag` + `If-None-Match` → 304. Missing cover → 404 with `Cache-Control: public, max-age=3600` |
 | GET | `/api/v1/covers/artist/{id}` | Artist cover (first album with cover), same `?size=` |
 | GET | `/api/v1/backup/kord-data` | Download hub backup ZIP (`kordBackup: 3`) |
-| POST | `/api/v1/backup/kord-restore` | Restore ZIP (`multipart` field `file`; v2/v3; body limit 512 MiB) |
+| POST | `/api/v1/backup/kord-restore` | Restore ZIP (`multipart` field `file`; v2/v3; no size limit, see [Backup / restore](#backup--restore)) |
 | GET/POST/DELETE | `/api/v1/config` (+ youtube-cookies, discogs-token) | Hub settings / Studio integrations |
 | GET/POST | `/api/v1/fs/list`, `mkdir`, `search-dirs` | Local folders under music_root |
 | POST | `/api/v1/fs/delete-audio-relpaths` | Delete audio files (`{ "relPaths": [...] }`) → `{ deleted, skipped, affectedAlbums }`. Only plain audio files inside the library; a path that resolves elsewhere (`..`, symlink) or is already gone lands in `skipped` |
@@ -303,7 +303,7 @@ The hub listens on the LAN and on loopback, so any web page open on a machine of
 
 A foreign origin gets `403 cross_origin_forbidden` on mutating methods and no `Access-Control-Allow-Origin` on reads (requests without `Origin` — curl, the native media service fetching artwork — are unaffected). Every response also carries `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer` and a restrictive `Permissions-Policy`.
 
-**Body limits:** 2 MiB by default; restore 512 MiB, theme background 33 MiB, artwork upload 16 MiB, YouTube cookies 3 MiB.
+**Body limits:** 2 MiB by default; restore none (32 MiB for a theme package sent by a non-admin), theme background 33 MiB, artwork upload 16 MiB, YouTube cookies 3 MiB.
 
 ### Versioning and client compatibility
 
@@ -379,11 +379,15 @@ Library scan is **folder-first**: `Music/Artist/Album/track` (other layouts are 
 
 ### Backup / restore
 
-- **v3 (RE-KORD 5):** ZIP includes `config/manifest.json` (`kordBackup: 3`), `config/settings.json`, `config/accounts.json`, `hub/accounts/{id}/favorites.json|playlists.json|library-selection.json|user-state.json` (+ optional `theme-bg.jpg`), library sidecars under `libraries/shared/`, and `kord-db/` (mirror of `music_root/.kord`). Also `config/youtube-cookies.txt` / activity when present.
+- **v3 (RE-KORD 5):** ZIP includes `config/manifest.json` (`kordBackup: 3`), `config/settings.json`, `config/accounts.json`, `hub/accounts/{id}/favorites.json|playlists.json|library-selection.json|user-state.json` (+ optional `theme-bg.jpg`), `hub/podcasts.json` (since 6.0: `[{ url, name, nameCustom, kind, feedUrl, episodeCount }]`, in order), library sidecars under `libraries/shared/`, and `kord-db/` (mirror of `music_root/.kord`). Also `config/youtube-cookies.txt` / activity when present.
 - **v2 (legacy):** ZIP from the React hub. Restore reads `config/music-root.config.json` + `config/manifest.json`, extracts `kord-db/` → `music_root/.kord`, imports registry from `kord-db/global_info/accounts.json` (or manifest `accounts`), and for each `{id}_info/user-state.json` migrates favorites/playlists into SQLite **and** full prefs into `{data_dir}/accounts/{id}_info/user-state.json` (playCounts, recent, moods, excludes, settings, optional `legacyQueue`). After the library scan, album/track studio metadata is merged from restored sidecars (`kord-albuminfo.json` / `kord-trackinfo.json`) and from `music_root/.kord/rekord.db` into the hub DB (fill-empty). Audio files are **not** in the ZIP — `libraryRoot` must already exist on disk.
-- **Machine settings:** `config/settings.json` replaces the hub's, except that `allow_remote_admin` is reset to false and the access key set on this hub stays. A hub without a key takes the backup's, effective at once. The answer says so in `access_key`: `kept` (the backup had none, or another one), `restored`, absent when nothing changed. Settings the hub could not read back are ignored. A restore refused because the backup's music folder does not exist on this machine changes nothing.
+- **Machine settings:** `config/settings.json` replaces the hub's, except that `allow_remote_admin` is reset to false and the access key set on this hub stays. A hub without a key takes the backup's, effective at once. The answer says so in `access_key`: `kept` (the backup had none, or another one), `restored`, absent when nothing changed. Settings the hub could not read back are ignored. A restore refused because the backup's music folder does not exist on this machine, or because an entry cannot be accepted (a path outside the library, a text entry over 256 MiB), changes nothing.
+- **Size:** both ways the ZIP goes through a file in the hub's data folder, never through memory, and has no limit; pictures are stored uncompressed. The file has no name on disk and disappears with the request.
+- **Podcast sources:** those whose address the hub does not have are added after its own, up to the limit of 50 (`podcast_sources` in the answer says how many).
+- **Legacy data:** the `.kord` folder of the library is marked as already imported (`legacy-import.json`), so the scans that follow do not merge it again into the restored accounts. `POST /legacy-import` with `force` still does.
+- **Library lock:** no scan runs during a restore (409 `scan_in_progress` when one is running, or for a scan asked meanwhile).
 - **Account overwrite-by-name:** before writing personal data, restore matches backup accounts to existing hub accounts with the same display name (case-insensitive). Matching accounts keep the hub id and have favorites/playlists/selection/user-state/theme overwritten; unmatched backup accounts are added with their backup id. `default` always maps to `default`.
-- **Theme package:** ZIP with `rekord-theme/rekord-theme.json` (`kind: "rekord-theme"`) + optional background image. `POST …/kord-restore` detects it and applies only theme settings (preset/custom, glass, background) to the current account — no user data. `GET …/theme-export` builds the same format.
+- **Theme package:** ZIP with `rekord-theme/rekord-theme.json` (`kind: "rekord-theme"`) + optional background image. `POST …/kord-restore` detects it and applies only theme settings (preset/custom, glass, background) to the current account — no user data. The JSON may unpack to 1 MiB and the background to 32 MiB (`file_too_large` past that). `GET …/theme-export` builds the same format.
 - CLI: `rekord-server --restore-zip /path/to.zip [--restore-exit]` restores without HTTP multipart.
 - CLI: `rekord-server --legacy-import [--legacy-import-dry-run] [--legacy-import-force] [--legacy-import-exit]` (aliases `--sync-legacy-meta`, `--sync-legacy-exit`) runs the same import as `POST /api/v1/legacy-import` and prints the report as JSON.
 
