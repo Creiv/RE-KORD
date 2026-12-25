@@ -257,10 +257,11 @@ object RekordMediaBridge {
         value: Double? = null,
         source: String = "",
         windowMs: Long = DEFAULT_WINDOW_MS,
+        event: Pair<String, String>? = null,
     ) {
         main.post {
             if (source.isNotEmpty()) RekordLog.i("command $action ($source)")
-            pending = PageCommand(++nextId, action, value, System.currentTimeMillis() + EXPIRY_MS)
+            pending = PageCommand(++nextId, action, value, System.currentTimeMillis() + EXPIRY_MS, event)
             attempts = 0
             lastMiss = ""
             startedAt = SystemClock.elapsedRealtime()
@@ -383,14 +384,23 @@ object RekordMediaBridge {
  * The script answers `true` when the command is dealt with, `false` when the player
  * is not mounted yet. Plain Kotlin, covered by `RemotePlayTest`.
  */
-class PageCommand(val id: Long, val action: String, val value: Double?, private val expiresAtMs: Long) {
+class PageCommand(
+    val id: Long,
+    val action: String,
+    val value: Double?,
+    private val expiresAtMs: Long,
+    /** An event of its own instead of a media action: name to JSON detail. */
+    private val event: Pair<String, String>? = null,
+) {
     fun script(): String {
-        val detail = if (value == null) "{action:'$action'}" else "{action:'$action',value:$value}"
+        val name = event?.first ?: "rekord:media-action"
+        val detail = event?.second
+            ?: if (value == null) "{action:'$action'}" else "{action:'$action',value:$value}"
         return "(function(){if(!window.__rekordNativeMediaReady)return false;" +
             "if(window.__rekordCommandId===$id)return true;" +
             "window.__rekordCommandId=$id;" +
             "if(Date.now()>$expiresAtMs)return true;" +
-            "window.dispatchEvent(new CustomEvent('rekord:media-action',{detail:$detail}));" +
+            "window.dispatchEvent(new CustomEvent('$name',{detail:$detail}));" +
             "return true})()"
     }
 }
@@ -416,6 +426,12 @@ class RekordMedia(private val activity: MainActivity) {
             if (state.wantsPlay) activity.keepWebViewAwake()
             RekordMediaService.publish(activity, state)
         }
+    }
+
+    /** The queue, for [RekordStandby]: what to play when this page is gone. */
+    @JavascriptInterface
+    fun queue(json: String) {
+        activity.runOnUiThread { RekordMediaService.publishQueue(json) }
     }
 
     /** Diagnostics from the page (`nativeMedia.ts` `nativeLog`), into the same logcat tag. */

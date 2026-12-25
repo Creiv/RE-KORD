@@ -18,6 +18,7 @@ import { platformCaps } from "./platformCaps";
 import { touchListeningActivity } from "./achievements";
 import { t } from "./i18n.svelte";
 import {
+  absoluteUrl,
   clearMediaSessionPosition,
   registerMediaSessionActions,
   setMediaSessionMetadata,
@@ -38,7 +39,13 @@ import {
 } from "./smartShuffle";
 import { PlaybackGuards } from "./playbackGuards";
 import { PlaybackWatch } from "./playbackWatch";
-import { nativeLog, pushNativeIntent } from "./nativeMedia";
+import {
+  forgetNativeQueue,
+  nativeLog,
+  nativeQueueWanted,
+  pushNativeIntent,
+  pushNativeQueue,
+} from "./nativeMedia";
 import {
   countsTowardStats,
   isExternalTrack,
@@ -98,6 +105,9 @@ const CROSSFADE_WATCHDOG_EXTRA_MS = 5000;
  */
 const SESSION_QUEUE_KEY = "rekord.next.sessionQueue";
 const SESSION_QUEUE_PERSIST_MS = 300;
+/** Part of the queue left with the Android shell (see `syncNativeQueue`). */
+const NATIVE_QUEUE_BACK = 10;
+const NATIVE_QUEUE_AHEAD = 150;
 /** Playback position, kept apart so a timeupdate never rewrites the queue. */
 const SESSION_POSITION_KEY = "rekord.next.sessionPosition";
 const SESSION_POSITION_PERSIST_MS = 5000;
@@ -587,6 +597,9 @@ class PlayerController {
         // (the shell resumes an interrupted track itself, see RekordInterruption.kt).
         this.otherAudioUntil = detail?.otherAudio ? Date.now() + OTHER_AUDIO_HOLD_MS : 0;
         this.checkPlayback("heartbeat");
+      });
+      window.addEventListener("rekord:standby", (event) => {
+        this.takeOverFromShell((event as CustomEvent).detail ?? {});
       });
       window.addEventListener("rekord:network", (event) => {
         const detail = (event as CustomEvent<{ available?: boolean; transport?: string }>).detail;
@@ -1514,7 +1527,58 @@ class PlayerController {
     this.lastQueueListSig = listSig;
     this.queueUpdatedAt = Date.now();
     savePersistedSessionQueue(this.boundAccount, this.queue, this.index, this.queueUpdatedAt);
+    this.syncNativeQueue();
     this.emitQueueSync(listChanged, cursorChanged);
+  }
+
+  /** The Android shell keeps what comes next, to play it when this page is gone. */
+  private syncNativeQueue() {
+    if (!nativeQueueWanted() || this.index < 0) return;
+    // A few tracks back and a long drive ahead: not thousands of them each time.
+    const from = Math.max(0, this.index - NATIVE_QUEUE_BACK);
+    const slice = this.queue.slice(from, this.index + NATIVE_QUEUE_AHEAD);
+    pushNativeQueue(
+      slice.map((t) => ({
+        path: t.rel_path,
+        url: absoluteUrl(mediaUrl(t.rel_path)),
+        title: t.title,
+        artist: t.artist_name,
+        album: t.external?.sourceName ?? t.album_name,
+        artwork: absoluteUrl(coverUrlFor(t, 256) ?? ""),
+        durationMs: Math.max(0, Math.round(t.duration_ms || 0)),
+      })),
+      this.index - from,
+      // Around again only if the list the shell has is the whole queue.
+      this.repeat === "all" && slice.length < this.queue.length ? "off" : this.repeat,
+    );
+  }
+
+  /**
+   * The Android shell played while this page was gone (a car, the app closed by the
+   * system): go on from its track and position, and count what was listened to.
+   */
+  private takeOverFromShell(d: { path?: string; time?: number; playing?: boolean; played?: string[] }) {
+    forgetNativeQueue();
+    for (const path of d.played ?? []) {
+      const track = this.queue.find((t) => t.rel_path === path);
+      if (track) this.bumpPlayCount(track);
+    }
+    // The same track may be queued twice: the nearest one from here on.
+    const ahead = this.queue.findIndex((t, i) => i >= this.index && t.rel_path === d.path);
+    const at = ahead >= 0 ? ahead : this.queue.findIndex((t) => t.rel_path === d.path);
+    if (this.playing || at < 0) {
+      // Something already plays here, or this is another queue: nothing to follow.
+      this.syncNativeQueue();
+      return;
+    }
+    nativeLog(`taking over from the shell at ${Math.round(d.time ?? 0)}s${d.playing ? ", playing" : ""}`);
+    this.cancelPendingLoad();
+    this.abortCrossfade();
+    this.index = at;
+    const time = d.time ?? 0;
+    this.startAtNext = time >= 1 && d.path ? { relPath: d.path, time } : null;
+    void this.loadCurrent(!!d.playing);
+    this.syncNativeQueue();
   }
 
   /**
@@ -1699,6 +1763,7 @@ class PlayerController {
     } finally {
       this.restoringSession = false;
     }
+    this.syncNativeQueue();
     return true;
   }
 
@@ -2811,9 +2876,7 @@ class PlayerController {
     this.queueDirty = true;
     this.privateQueue = this.queue.slice();
     if (!this.queue.length) {
-      this.index = -1;
-      this.pauseHard();
-      this.emit();
+      this.clearQueue();
       return;
     }
     if (removingCurrent) {
@@ -3156,6 +3219,7 @@ class PlayerController {
 
   cycleRepeat() {
     this.repeat = this.repeat === "off" ? "all" : this.repeat === "all" ? "one" : "off";
+    this.syncNativeQueue();
     this.activeAudio().loop = this.repeat === "one" && !this.guards.held;
     this.emit();
   }

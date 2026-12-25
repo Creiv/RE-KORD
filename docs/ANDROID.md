@@ -426,21 +426,24 @@ WebViewClient that wry generates through `WRY_RUSTWEBVIEWCLIENT_CLASS_EXTENSION`
 notification and no locks until something plays. STOP from a car is a pause; the session
 ends when the notification is swiped away, the app is closed or the queue is emptied.
 
-**Limit: no page, no music.** The audio is an `<audio>` element in the WebView, and wry
-creates that WebView inside `MainActivity`; there is no WebView without the activity. When
-the activity is gone (app removed from Recents, process killed by the system) a car PLAY
-restores the session and asks Android to start the activity in the background, and the
-page then restores its queue and plays. Android 10+ blocks activity starts from the
-background, and neither a foreground service nor a media button is an exemption
-(only a visible window, a notification tap, `SYSTEM_ALERT_WINDOW`, and a few system cases;
-full-screen intents need `USE_FULL_SCREEN_INTENT`, reserved to calls and alarms from
-Android 14, and would light up the screen). So on most phones the start is blocked
-(`Background activity launch blocked` under `ActivityTaskManager` in logcat). The
-notification then says *Open RE-KORD to resume*, and tapping it opens the app and resumes
-the track (no unlock needed for the notification itself, the app opens after it). Where
-the start is allowed (Android 9 and older, "display over other apps" granted, some OEM
-builds), the activity moves itself to the back as soon as its WebView exists, so it does
-not cover what the user was doing.
+**No page: the standby player.** The audio is an `<audio>` element in the WebView, and wry
+creates that WebView inside `MainActivity`; there is no WebView without the activity. When the
+activity is gone (app removed from Recents, process killed by the system) a car PLAY restarts
+the service, foreground included, but Android 10+ blocks activity starts from the background
+and neither a foreground service nor a media button is an exemption; MIUI also refuses with
+the phone locked (`MIUILOG- Permission Denied Activity KeyguardLocked`). So `RekordStandby`
+plays instead, with the system's `MediaPlayer`:
+
+- the page leaves it the queue (`RekordMediaNative.queue`: 10 tracks back, 150 ahead, with
+  their stream addresses) in `files/standby-queue.json` at every change;
+- it serves only when there is no page (`standbyServes`): commands, audio focus, network
+  retries (1, 3, 8, 20 s, then the next track; three in a row and it stops), position on disk;
+- when the app is opened, the first state of the page is held back and the page gets a
+  `rekord:standby` event with track, second and the tracks listened to. The standby goes on
+  until the page sounds and takes the audio focus.
+
+Without a queue on disk (nothing ever played) the old path remains: the notification says
+*Open RE-KORD to resume*.
 
 Android Auto only lists apps installed from the Play Store unless *Unknown sources* is
 enabled in Android Auto's developer settings.

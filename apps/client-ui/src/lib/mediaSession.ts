@@ -92,7 +92,8 @@ function canUseMediaSession(): boolean {
   return typeof navigator !== "undefined" && "mediaSession" in navigator;
 }
 
-function absolute(url: string): string {
+/** For readers outside the page (the OS, the shells): `/cover/1` with its origin. */
+export function absoluteUrl(url: string): string {
   if (/^https?:\/\//i.test(url)) return url;
   if (typeof location === "undefined") return url;
   return new URL(url, location.origin).href;
@@ -121,7 +122,7 @@ export function buildMediaSessionArtwork(
       variant.size,
     );
     if (!url) return [];
-    images.push({ src: absolute(url), sizes: variant.sizes, type: "image/jpeg" });
+    images.push({ src: absoluteUrl(url), sizes: variant.sizes, type: "image/jpeg" });
   }
   return images;
 }
@@ -145,8 +146,8 @@ export function setMediaSessionMetadata(track: MediaSessionTrack | null): void {
   // the Android notification shows: asking for the original would mean downloading
   // a few megabytes for a small square.
   const shade = trackCover(track, 256);
-  pushNativeMetadata(track, shade ? absolute(shade) : "");
-  pushDesktopMetadata(track, shade ? absolute(shade) : "");
+  pushNativeMetadata(track, shade ? absoluteUrl(shade) : "");
+  pushDesktopMetadata(track, shade ? absoluteUrl(shade) : "");
   if (!canUseMediaSession()) return;
   if (!track) {
     lastMetadataKey = null;
@@ -157,7 +158,7 @@ export function setMediaSessionMetadata(track: MediaSessionTrack | null): void {
   if (key === lastMetadataKey) return;
   lastMetadataKey = key;
   const artwork = track.artworkUrl
-    ? [{ src: absolute(track.artworkUrl), sizes: "400x400", type: "image/jpeg" }]
+    ? [{ src: absoluteUrl(track.artworkUrl), sizes: "400x400", type: "image/jpeg" }]
     : buildMediaSessionArtwork(track.albumId, track);
   navigator.mediaSession.metadata = new MediaMetadata({
     title: track.title,

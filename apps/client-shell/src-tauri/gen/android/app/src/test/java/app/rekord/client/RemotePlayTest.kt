@@ -189,4 +189,11 @@ class RemotePlayTest {
         assertTrue(seek.script().contains("detail:{action:'seekto',value:12.5}"))
         assertTrue(seek.script().contains("window.__rekordCommandId===8"))
     }
+
+    @Test
+    fun aHandoverIsAnEventOfItsOwn() {
+        val c = PageCommand(9, "takeover", null, 1_000L, event = "rekord:standby" to "{\"path\":\"a/b.mp3\",\"time\":12.5}")
+        assertTrue(c.script().contains("new CustomEvent('rekord:standby',{detail:{\"path\":\"a/b.mp3\",\"time\":12.5}})"))
+        assertTrue(c.script().contains("window.__rekordCommandId===9)return true"))
+    }
 }

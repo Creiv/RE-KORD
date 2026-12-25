@@ -56,6 +56,7 @@ class FakeStorage {
 
 /** What crossed the Android bridge. */
 const updates = [];
+const queues = [];
 const logs = [];
 const winEvents = new EventTarget();
 const doc = Object.assign(new EventTarget(), {
@@ -79,6 +80,7 @@ Object.assign(globalThis, {
     update: (json) => updates.push(JSON.parse(json)),
     stop: () => updates.push(null),
     log: (m) => logs.push(m),
+    queue: (json) => queues.push(JSON.parse(json)),
   },
 });
 Object.defineProperty(globalThis, "navigator", {
@@ -711,4 +713,86 @@ test("a play from the car refused in the background is retried", async () => {
   }
   assert.ok(!a.paused, "played on a later attempt");
   assert.equal(player.playing, true);
+});
+
+// ---- The Android shell plays while the page is gone (RekordStandby.kt) ----
+const standby = (detail) => dispatchEvent(new CustomEvent("rekord:standby", { detail }));
+
+test("the shell is left the queue, with addresses it can stream by itself", async () => {
+  await start();
+  await tick(600);
+  const q = queues.at(-1);
+  assert.equal(q.index, 0);
+  assert.deepEqual(q.tracks.map((x) => x.title), ["Song 1", "Song 2", "Song 3", "Song 4"]);
+  assert.match(q.tracks[1].url, /^http:\/\/127\.0\.0\.1:7422\/media\/Artist\/Album\/02%20-%20Song%202\.mp3/);
+  assert.equal(q.tracks[1].durationMs, TRACK_SEC * 1000);
+  const sent = queues.length;
+  await player.next();
+  await tick(600);
+  assert.equal(queues.at(-1).tracks[queues.at(-1).index].title, "Song 2", "follows the current track");
+  assert.equal(queues.length, sent + 1, "once per change");
+  await tick(5000);
+  assert.equal(queues.length, sent + 1, "not while it just plays");
+});
+
+test("a very long queue leaves only what a long drive needs", async () => {
+  await start();
+  player.playSequence(Array.from({ length: 2000 }, (_, i) => track(i + 1)), 1000);
+  await tick(600);
+  const q = queues.at(-1);
+  assert.ok(q.tracks.length <= 160, `${q.tracks.length} tracks`);
+  assert.equal(q.tracks[q.index].title, "Song 1001");
+  assert.equal(q.repeat, "off", "a slice of the queue must not start over");
+});
+
+test("the page goes on from where the shell got to", async () => {
+  const a = await start();
+  player.pause();
+  await tick(1200);
+  standby({ path: track(3).rel_path, time: 42, playing: true, played: [] });
+  await tick(1200);
+  assert.equal(player.current?.title, "Song 3");
+  assert.equal(player.playing, true);
+  const c = deckWith(3);
+  assert.ok(!c.paused && a.paused);
+  assert.equal(c.currentTime, 42);
+  assert.equal(queues.at(-1).tracks[queues.at(-1).index].title, "Song 3", "and the shell has the new place");
+});
+
+test("paused in the car, opened at home: right track and second, no sound", async () => {
+  await start();
+  player.pause();
+  await tick(1200);
+  standby({ path: track(2).rel_path, time: 30, playing: false, played: [track(1).rel_path] });
+  await tick(1200);
+  assert.equal(player.current?.title, "Song 2");
+  assert.equal(player.playing, false);
+  assert.deepEqual(audible(), []);
+  assert.equal(Math.round(player.currentTime), 30);
+});
+
+test("news from another queue, or with music on already, change nothing", async () => {
+  const a = await start();
+  standby({ path: track(3).rel_path, time: 42, playing: true });
+  await tick(600);
+  assert.equal(player.current?.title, "Song 1", "the user pressed play first");
+  assert.ok(!a.paused);
+  player.pause();
+  await tick(1200);
+  standby({ path: "Someone/Else/01 - Not here.mp3", time: 10, playing: true });
+  await tick(600);
+  assert.equal(player.current?.title, "Song 1");
+  assert.equal(player.playing, false);
+});
+
+test("removing the only track while it plays ends it for the phone too", async () => {
+  await start();
+  player.playSequence([track(1)], 0);
+  await tick(1200);
+  assert.equal(lastUpdate().playing, true);
+  updates.length = 0;
+  player.removeFromQueue(0);
+  await tick(1200);
+  assert.equal(player.playing, false);
+  assert.equal(updates.at(-1), null, "the shell drops the notification, the locks and the kept queue");
 });

@@ -362,7 +362,31 @@ class ConnectGate {
   }
 
   close() {
+    this.openedByOutage = false;
     this.phase = "app";
+  }
+
+  /** Outage (its start time) the flow was opened for: once each is enough. */
+  private askedForOutage = 0;
+  /** Opened by itself and not touched yet: it may also close by itself. */
+  private openedByOutage = false;
+
+  /** The hub has been away for a while: offer the way to another address. */
+  openForOutage(since: number) {
+    if (this.phase !== "app" || this.askedForOutage === since) return;
+    this.askedForOutage = since;
+    this.open();
+    this.openedByOutage = true;
+  }
+
+  /** Someone is using the screen: it no longer closes under their hands. */
+  keepOpen() {
+    this.openedByOutage = false;
+  }
+
+  /** The hub answers again: nothing to choose any more. */
+  hubBack() {
+    if (this.phase === "connect" && this.openedByOutage) this.close();
   }
 }
 

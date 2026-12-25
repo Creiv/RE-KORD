@@ -71,13 +71,8 @@
   }
 </script>
 
-{#if connectGate.phase === "connect"}
-  <ConnectScreen
-    savedBase={connectGate.savedBase}
-    dismissible={started}
-    onconnected={onConnected}
-    ondismiss={() => connectGate.close()}
-  />
+{#if connectGate.phase === "connect" && !started}
+  {@render connectScreen()}
 {:else if connectGate.phase === "access-key" && !started}
   {@render keyScreen()}
 {:else if connectGate.phase === "probing"}
@@ -86,18 +81,31 @@
   <BootSplash />
 {:else}
   <!-- A key asked for while the app runs (rotated on the hub, Settings ›
-       Change) covers the app instead of replacing it: view, queue and player
-       are still there once the key is accepted or the change cancelled. -->
-  {@const keyOverlay = connectGate.phase === "access-key"}
-  <div class="app-root" inert={keyOverlay} aria-hidden={keyOverlay ? "true" : undefined}>
+       Change), or another hub to choose, covers the app instead of replacing
+       it: view, queue and player are still there afterwards. -->
+  {@const overlay = connectGate.phase === "access-key" || connectGate.phase === "connect"}
+  <div class="app-root" inert={overlay} aria-hidden={overlay ? "true" : undefined}>
     <AppShell />
   </div>
-  {#if keyOverlay}
-    <div class="key-overlay">
-      {@render keyScreen()}
+  {#if overlay}
+    <div class="gate-overlay">
+      {#if connectGate.phase === "connect"}
+        {@render connectScreen()}
+      {:else}
+        {@render keyScreen()}
+      {/if}
     </div>
   {/if}
 {/if}
+
+{#snippet connectScreen()}
+  <ConnectScreen
+    savedBase={connectGate.savedBase}
+    dismissible={started}
+    onconnected={onConnected}
+    ondismiss={() => connectGate.close()}
+  />
+{/snippet}
 
 {#snippet keyScreen()}
   {#key connectGate.keyBase + connectGate.keyReason}
@@ -116,7 +124,7 @@
     display: contents;
   }
 
-  .key-overlay {
+  .gate-overlay {
     position: fixed;
     inset: 0;
     z-index: 10000;

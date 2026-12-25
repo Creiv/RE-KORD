@@ -5,6 +5,15 @@ one version number covers the hub, the clients and the packages.
 
 ## Unreleased
 
+### New
+
+- **Android: the music starts from the car even if the phone has closed the app.** A small
+  standby player in the media service plays the queue the app left behind (title, cover,
+  next, previous, pause, calls and navigation prompts) and gives the track back, at the
+  same second, when RE-KORD is opened. Tracks heard this way count in the statistics. It
+  only works without the app's page: visualizer, karaoke, crossfade and Plectr stay with
+  the web player.
+
 ### Changed
 
 - **Android: the app keeps its own media log** (the last few hundred lines of what the
@@ -21,19 +30,31 @@ one version number covers the hub, the clients and the packages.
   send it twice, and a page that slept receives everything queued meanwhile in one burst.
   *Play* is now a command of its own that never pauses, on every platform. Refused by the
   system in the background it is retried, and while the hub is away it looks for it at once.
-- **Android: the car lost the title and could not start the music.** Three causes found in
-  the code, not yet confirmed on a phone:
-  - Android may kill the page's process to get memory back. Nobody handled it, so Android
-    closed the whole app, media session included. Now the session stays, with the title,
-    and the app starts over (resuming, if a play was asked for) the next time it is opened.
-  - The session only existed from the first track played: after an update or a restart, an
-    app open with yesterday's queue showed nothing in the car. It now lasts as long as the
-    app is open.
-  - A *stop* from the car (some send it when they switch off) ended the session. It is now
-    a pause; swiping the notification away still ends it.
-  Commands to the page are numbered and expire after two minutes, so a page that wakes up
-  runs each once, and a play pressed in the car does not start at home hours later. When
-  the page does not answer, the notification offers to open the app.
+- **Android: no title in the car, and PLAY did nothing until the app was opened.** The log
+  of a real phone showed two causes, both now fixed:
+  - An hour after a pause the media service left the foreground, and a minute later Android
+    stopped it, media session included: no title in the car and nobody to send PLAY to.
+    The session now lasts as long as the app, from the moment it is opened (it used to
+    appear only with the first track played). A *stop* from the car is a pause.
+  - When the phone had closed the app (memory, the "clean" button, an update of the system
+    WebView), PLAY brought back the service but not the music, which lives in the app's
+    page: Android does not let a locked phone open it. See the standby player above.
+  A killed page process no longer takes the app down with it. Commands to the page are
+  numbered and expire after two minutes: a page that wakes up runs each once, and a play
+  pressed in the car does not start at home hours later.
+- **The remote-access tunnel hung after a while**, up for the hub and unreachable from
+  outside: the hub stopped reading cloudflared's log once it had the address, and with the
+  pipe full cloudflared blocked on its next line.
+- **The connect screen that opens without the hub could not be closed** and stayed there
+  when the hub was back, hiding the player (since 5.4). It now opens once per outage, only
+  after ten seconds with the app in view, over the app instead of in its place, closes with
+  *Cancel*, and by itself when the hub answers. Back from the background the app asks the
+  hub at once. With the hub on the same computer, losing the network no longer counts.
+- **Removing the only queued track while it played** left the phone "playing" for ever, with
+  CPU and Wi-Fi kept awake.
+- **Android packages are signed with the same key whatever the environment of the build.**
+  With `XDG_CONFIG_HOME` set, Gradle used another debug key and phones refused the update.
+  `pack:android` now stops if the signature is not the one of the published packages.
 - **The visualizer froze on a track change** (also on a natural track end, or after a few
   skips) until the page was reloaded. The analyser listens to a copy of each deck's audio
   (`captureStream`, since 5.4); Chromium ties the media loaded later to one of the copies

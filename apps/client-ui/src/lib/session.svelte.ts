@@ -22,7 +22,7 @@ import {
   type UserStatePatch,
   type UserStatePayload,
 } from "./api";
-import { getServerBaseUrl, setServerBaseUrl } from "./config";
+import { getServerBaseUrl, hubIsOnThisDevice, setServerBaseUrl } from "./config";
 import { connectGate } from "./connect.svelte";
 import { hubModules } from "./hubModules.svelte";
 import { isExternalTrack } from "./externalItems";
@@ -94,6 +94,14 @@ export type EditDialog = "none" | "track" | "album" | "cover";
 export type RefreshOptions = { rescan?: boolean; notify?: boolean };
 /** Combines this device's value of a synced key with the hub's (may be undefined). */
 export type SyncedMerge = (local: unknown, remote: unknown) => unknown;
+
+/**
+ * No network at all, and the hub is somewhere across it. (With the hub on this
+ * computer the browser's "offline" says nothing about the hub.)
+ */
+function networkGone(): boolean {
+  return typeof navigator !== "undefined" && navigator.onLine === false && !hubIsOnThisDevice();
+}
 
 /** Resume events arrive in bursts (visibilitychange + pageshow + online). */
 const RECOVERY_DEBOUNCE_MS = 450;
@@ -461,7 +469,7 @@ class ClientSession {
 
   private async probeOutage() {
     if (!this.hubDown) return;
-    if (typeof navigator !== "undefined" && navigator.onLine === false) {
+    if (networkGone()) {
       this.scheduleOutageProbe();
       return;
     }
@@ -506,6 +514,7 @@ class ClientSession {
       this.outageDelay = OUTAGE_PROBE_MIN_MS;
       this.hubDown = false;
       this.hubDownSince = null;
+      connectGate.hubBack();
       hubEvents.rebind();
       this.status = this.stats?.scanning ? "indexing" : "online";
       this.error = "";
@@ -1467,7 +1476,9 @@ class ClientSession {
     const onVisibility = () => {
       if (document.visibilityState === "visible") schedule();
     };
-    const onOffline = () => this.markHubUnreachable();
+    const onOffline = () => {
+      if (networkGone()) this.markHubUnreachable();
+    };
     const onOnline = () => {
       // Probe at once instead of waiting for the backoff.
       if (this.hubDown) {
@@ -1540,12 +1551,16 @@ class ClientSession {
   private async recoverNow() {
     if (typeof document !== "undefined" && document.hidden) return;
     if (this.refreshing) return;
-    if (typeof navigator !== "undefined" && navigator.onLine === false) {
+    if (networkGone()) {
       this.markHubUnreachable();
       return;
     }
-    // A hub outage recovers through its own probe (`onHubBack`).
-    if (this.hubDown) return;
+    // A hub outage recovers through its own probe (`onHubBack`): back in view, ask
+    // now instead of waiting for a timer that slept with the page.
+    if (this.hubDown) {
+      if (!this.outageProbing) this.retryHubNow();
+      return;
+    }
     const wasDown = Boolean(this.error);
     // A quick tab switch should not re-pull everything.
     if (!wasDown && Date.now() - this.lastRefreshAt < RECOVERY_MIN_GAP_MS) {

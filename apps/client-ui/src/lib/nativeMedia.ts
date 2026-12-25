@@ -34,6 +34,8 @@ type NativeMediaBridge = {
   stop: () => void;
   /** Diagnostics into the shell's logcat (`RekordMedia` tag). Older shells lack it. */
   log?: (message: string) => void;
+  /** The queue, for the shell to play by itself when this page is gone (5.5+). */
+  queue?: (json: string) => void;
   /** The shell's kept log (5.5+): the last few hundred lines, oldest first. */
   recentLog?: () => string;
 };
@@ -57,6 +59,8 @@ let snapshot: NativeSnapshot | null = null;
 const intent = { wantsPlay: false, pauseReason: "" };
 let pending: ReturnType<typeof setTimeout> | null = null;
 let lastSent = "";
+/** Last queue left with the shell (see `pushNativeQueue`). */
+let lastQueue = "";
 
 function flush(): void {
   pending = null;
@@ -65,6 +69,8 @@ function flush(): void {
   if (!snapshot) {
     if (lastSent === "") return;
     lastSent = "";
+    // `stop` drops the shell's copy of the queue too: the same one must go again.
+    lastQueue = "";
     try {
       target.stop();
     } catch {
@@ -159,6 +165,45 @@ export function nativeLog(message: string): void {
   } catch {
     /* */
   }
+}
+
+/** One queued track as the shell needs it to play without the page. */
+export type NativeQueueTrack = {
+  path: string;
+  url: string;
+  title: string;
+  artist: string;
+  album: string;
+  artwork: string;
+  durationMs: number;
+};
+
+/** Whether the shell can play by itself: no need to build the list otherwise. */
+export function nativeQueueWanted(): boolean {
+  return typeof bridge()?.queue === "function";
+}
+
+/**
+ * Leaves the queue with the Android shell. Android closes apps in the background,
+ * page included; a play from the car then finds only the media service, which
+ * goes on from this list (RekordStandby.kt) until the app is opened again.
+ */
+export function pushNativeQueue(tracks: NativeQueueTrack[], index: number, repeat: string): void {
+  const target = bridge();
+  if (typeof target?.queue !== "function" || !tracks.length) return;
+  const json = JSON.stringify({ tracks, index, repeat });
+  if (json === lastQueue) return;
+  lastQueue = json;
+  try {
+    target.queue(json);
+  } catch {
+    /* */
+  }
+}
+
+/** The shell may have refused the last list (it had news of its own): send it again. */
+export function forgetNativeQueue(): void {
+  lastQueue = "";
 }
 
 /**

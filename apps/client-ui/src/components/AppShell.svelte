@@ -12,26 +12,27 @@
 
   /** Seconds the hub has been unreachable; ticks once a second only while it is. */
   let offlineFor = $state(0);
-  /** The connect flow was opened by this outage already: once is enough. */
-  let autoConnectDone = false;
-  /** Hub still unreachable after this: the connect flow opens by itself (issue #117). */
+  /**
+   * Hub still unreachable after this long with the app in view: the connect flow
+   * opens by itself (issue #117). Time in the background does not count: a phone
+   * taken out of a pocket first gets to ask the hub again, and in a car nobody is
+   * looking.
+   */
   const OFFLINE_AUTO_CONNECT_S = 10;
   $effect(() => {
     const since = session.hubDownSince;
     if (since == null) {
       offlineFor = 0;
-      autoConnectDone = false;
       return;
     }
-    const tick = () => {
+    let seenFor = 0;
+    const tick = (seconds: number) => {
       offlineFor = Math.max(0, Math.round((Date.now() - since) / 1000));
-      if (!autoConnectDone && offlineFor >= OFFLINE_AUTO_CONNECT_S && connectGate.phase === "app") {
-        autoConnectDone = true;
-        connectGate.open();
-      }
+      if (document.visibilityState === "visible") seenFor += seconds;
+      if (seenFor >= OFFLINE_AUTO_CONNECT_S) connectGate.openForOutage(since);
     };
-    tick();
-    const timer = window.setInterval(tick, 1000);
+    tick(0);
+    const timer = window.setInterval(() => tick(1), 1000);
     return () => window.clearInterval(timer);
   });
   function formatOfflineFor(s: number): string {

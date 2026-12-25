@@ -92,6 +92,16 @@ function encodeRelPath(relPath: string): string {
     .join("/");
 }
 
+/** The hub runs on this very device: it answers with no network at all. */
+export function hubIsOnThisDevice(): boolean {
+  try {
+    const { hostname } = new URL(getServerBaseUrl() || location.origin);
+    return hostname === "localhost" || hostname === "[::1]" || /^127\./.test(hostname);
+  } catch {
+    return false;
+  }
+}
+
 /** The file as stored on the hub (Range-capable). */
 export function directMediaUrl(relPath: string): string {
   return apiUrl(`/media/${encodeRelPath(relPath)}`);
