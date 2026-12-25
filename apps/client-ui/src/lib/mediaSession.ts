@@ -39,6 +39,8 @@ export type MediaSessionTrack = {
   coverVersion?: string | number | null;
   /** Artwork outside the album covers (podcast episodes): wins when set. */
   artworkUrl?: string | null;
+  /** The cover as a file on this device (RE-KORD LITE). */
+  coverFile?: string | null;
 };
 
 /** Artwork URL of a track's album, or null when there is none to ask for. */

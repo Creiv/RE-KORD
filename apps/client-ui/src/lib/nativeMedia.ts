@@ -17,6 +17,8 @@ type NativeSnapshot = {
   artist: string;
   album: string;
   artworkUrl: string;
+  /** The same picture as a file on this device (RE-KORD LITE): used instead. */
+  artworkFile?: string;
   playing: boolean;
   durationMs: number;
   positionMs: number;
@@ -99,7 +101,7 @@ function schedule(): void {
 }
 
 export function pushNativeMetadata(
-  track: { title: string; artist: string; album: string } | null,
+  track: { title: string; artist: string; album: string; coverFile?: string | null } | null,
   artworkUrl: string,
 ): void {
   if (!bridge()) return;
@@ -113,6 +115,7 @@ export function pushNativeMetadata(
     artist: track.artist,
     album: track.album,
     artworkUrl,
+    ...(track.coverFile ? { artworkFile: track.coverFile } : {}),
     // New metadata without a known state yet: keep the previous one,
     // otherwise the track change would make the notification flash to "paused".
     playing: snapshot?.playing ?? false,
@@ -167,16 +170,17 @@ export function nativeLog(message: string): void {
   }
 }
 
-/** One queued track as the shell needs it to play without the page. */
+/**
+ * One queued track as the shell needs it to play without the page: with its
+ * address on the hub or, in RE-KORD LITE, with its file on this device.
+ */
 export type NativeQueueTrack = {
   path: string;
-  url: string;
   title: string;
   artist: string;
   album: string;
-  artwork: string;
   durationMs: number;
-};
+} & ({ url: string; artwork: string } | { file: string; cover: string });
 
 /** Whether the shell can play by itself: no need to build the list otherwise. */
 export function nativeQueueWanted(): boolean {

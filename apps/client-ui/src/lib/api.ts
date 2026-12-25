@@ -508,6 +508,8 @@ export type WatcherStatus = {
   enabled: boolean;
   running: boolean;
   root: string | null;
+  /** The music folder is not there: a disk or a card taken out, a new name (hub ≥ 6.0). */
+  rootMissing?: boolean;
   events: number;
   lastEventAt: string | null;
   lastScanAt: string | null;
@@ -645,6 +647,19 @@ export const api = {
       method: "PUT",
       body: JSON.stringify(layout),
     }),
+  musicPath: () => request<{ music_root: string | null }>("/api/v1/library/path"),
+  /** The hub starts indexing a folder it does not know, in the background. */
+  setMusicPath: (path: string) =>
+    request<{ music_root: string }>("/api/v1/library/path", {
+      method: "PUT",
+      body: JSON.stringify({ music_root: path }),
+    }),
+  /** Where tracks and covers are on this device (only the hub inside RE-KORD LITE tells). */
+  trackFiles: (relPaths: string[]) =>
+    request<{ files: { relPath: string; file: string; cover: string | null }[] }>(
+      "/api/v1/library/files",
+      { method: "POST", body: JSON.stringify({ relPaths }) },
+    ),
   watchStatus: () => request<WatcherStatus>("/api/v1/library/watch"),
   setWatch: (enabled: boolean) =>
     request<WatcherStatus>("/api/v1/library/watch", {
