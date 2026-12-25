@@ -11,6 +11,10 @@ use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 use tracing::{info, warn};
 
+mod check;
+
+pub use check::finds_changes;
+
 const LOOSE_ALBUM: &str = LOOSE_ALBUM_FOLDER;
 /// Guard against pathological trees / symlink loops while collecting album files.
 const MAX_ALBUM_DEPTH: usize = 6;

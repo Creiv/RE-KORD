@@ -11,7 +11,7 @@ use super::{Db, UserLinkSnapshot};
 use anyhow::Result;
 use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 use std::collections::{HashMap, HashSet};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// One track row as written by the scanner (and the embedded-tags backfill).
 ///
@@ -849,7 +849,7 @@ pub(super) fn set_album_cover_info(
 }
 
 /// Cache-busting token for a cover file: changes with its size or mtime.
-pub(super) fn cover_version_of(path: &Path) -> Option<String> {
+pub(crate) fn cover_version_of(path: &Path) -> Option<String> {
     let meta = std::fs::metadata(path).ok()?;
     let mtime = meta
         .modified()
@@ -1086,6 +1086,42 @@ impl Db {
             map.insert(row.0, row.1);
         }
         Ok(map)
+    }
+
+    /// `file_path -> (size, mtime)` for every indexed file.
+    pub fn indexed_files(&self) -> Result<HashMap<PathBuf, (i64, i64)>> {
+        let conn = self.read();
+        let mut stmt = conn.prepare(
+            r#"
+            SELECT t.file_path, f.size, f.mtime
+            FROM tracks t
+            LEFT JOIN files f ON f.rel_path = t.rel_path
+            "#,
+        )?;
+        let rows = stmt.query_map([], |r| {
+            Ok((
+                PathBuf::from(r.get::<_, String>(0)?),
+                (
+                    r.get::<_, Option<i64>>(1)?.unwrap_or(-1),
+                    r.get::<_, Option<i64>>(2)?.unwrap_or(-1),
+                ),
+            ))
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// `folder_key -> cover version` of every album, `None` when its cover is
+    /// not an image of the folder.
+    pub fn album_folder_covers(&self) -> Result<HashMap<String, Option<String>>> {
+        let conn = self.read();
+        let mut stmt = conn.prepare(
+            r#"
+            SELECT folder_key, CASE WHEN cover_source = 'folder' THEN cover_version END
+            FROM albums
+            "#,
+        )?;
+        let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
     /// Every indexed rel_path.

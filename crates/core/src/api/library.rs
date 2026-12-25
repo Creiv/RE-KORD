@@ -674,7 +674,7 @@ pub(super) async fn set_music_path(
     {
         state.spawn_library_scan();
     }
-    // Re-arm the watcher on the new root.
+    // Watch the new root instead.
     crate::watcher::start(&state);
     ok(json!({ "music_root": path })).into_response()
 }
@@ -805,7 +805,7 @@ pub(super) async fn set_watch(
         return internal(e.to_string());
     }
     if body.enabled {
-        crate::watcher::start(&state);
+        crate::watcher::start_and_wait(&state).await;
     } else {
         crate::watcher::stop(&state);
     }

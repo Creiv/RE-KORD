@@ -2,21 +2,51 @@
 //!
 //! Events are coalesced: a burst of changes (a download finishing, a folder being
 //! deleted) results in a single incremental re-index once the tree goes quiet.
+//!
+//! Events alone are not enough. An unmounted disk takes its watches with it
+//! without a word, and nothing tells about files changed while nobody was
+//! watching (hub off, disk elsewhere). So the loop also looks at the music
+//! folder itself every few seconds (one `stat`), and whenever it starts
+//! watching a folder it compares it with the catalog once.
 
 use crate::state::AppState;
 use crate::sync::LockRecover;
-use notify::{RecommendedWatcher, RecursiveMode, Watcher};
+use notify::event::ModifyKind;
+use notify::{EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 use serde::Serialize;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::{Duration, Instant, SystemTime};
 use tracing::{info, warn};
 
-/// Quiet period before a burst of filesystem events triggers a re-index.
-const DEBOUNCE: Duration = Duration::from_secs(6);
-const POLL: Duration = Duration::from_secs(2);
+/// How long a running scan is waited for before looking again.
+const BUSY: Duration = Duration::from_secs(2);
+
+/// The waits of the watcher.
+#[derive(Debug, Clone, Copy)]
+pub struct Timing {
+    /// Quiet period before a burst of filesystem events triggers a re-index.
+    pub quiet: Duration,
+    /// How often the music folder itself is looked at.
+    pub root_check: Duration,
+    /// Start-up: the first clients come before the comparison with the disk.
+    pub first_look: Duration,
+    /// After a scan or a watch that failed; doubled each time up to the second.
+    pub retry: (Duration, Duration),
+}
+
+impl Default for Timing {
+    fn default() -> Self {
+        Self {
+            quiet: Duration::from_secs(6),
+            root_check: Duration::from_secs(10),
+            first_look: Duration::from_secs(15),
+            retry: (Duration::from_secs(30), Duration::from_secs(3600)),
+        }
+    }
+}
 
 #[derive(Debug, Clone, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -24,6 +54,8 @@ pub struct WatcherStatus {
     pub enabled: bool,
     pub running: bool,
     pub root: Option<String>,
+    /// The music folder is not there (disk unplugged, renamed): waiting for it.
+    pub root_missing: bool,
     pub events: u64,
     pub last_event_at: Option<String>,
     pub last_scan_at: Option<String>,
@@ -31,49 +63,98 @@ pub struct WatcherStatus {
     pub error: Option<String>,
 }
 
+/// Something that failed and is tried again later, less and less often.
+#[derive(Default)]
+struct Retry {
+    failures: u32,
+    at: Option<Instant>,
+}
+
+impl Retry {
+    fn failed(&mut self, (first, longest): (Duration, Duration)) {
+        let wait = first.saturating_mul(1 << self.failures.min(16));
+        self.failures += 1;
+        self.at = Some(Instant::now() + wait.min(longest));
+    }
+}
+
 #[derive(Default)]
 struct Inner {
+    /// Watching was asked for (setting on, hub not shutting down).
+    wanted: bool,
+    /// The folder being looked after, as it was when it was found.
+    root: Option<(PathBuf, RootId)>,
+    root_missing: bool,
     watcher: Option<RecommendedWatcher>,
-    root: Option<PathBuf>,
+    events: u64,
+    /// Last change not indexed yet.
+    changed: Option<Instant>,
+    /// When to compare the folder with the catalog: what happened to it before
+    /// it was watched sent no event.
+    look: Option<Instant>,
+    looked: bool,
+    watch_retry: Retry,
+    scan_retry: Retry,
     last_event_at: Option<String>,
     last_scan_at: Option<String>,
     error: Option<String>,
 }
 
 /// Shared watcher runtime held by `AppState`.
+#[derive(Default)]
 pub struct WatcherRuntime {
     inner: Mutex<Inner>,
-    events: AtomicU64,
-    pending: AtomicBool,
-    /// Monotonic tick of the last event, used for debouncing.
-    last_event_ms: AtomicU64,
-    running: AtomicBool,
+    timing: Mutex<Timing>,
     loop_started: AtomicBool,
+    /// Ends the wait of the loop: something changed, or settings did.
+    wake: tokio::sync::Notify,
+    /// One at a time sets up the watch (it walks the whole tree).
+    setup: tokio::sync::Mutex<()>,
 }
 
-impl Default for WatcherRuntime {
-    fn default() -> Self {
-        Self::new()
+/// Tells a folder from another that takes its place under the same path: a
+/// disk mounted over the empty mount point, a folder made again.
+type RootId = (u64, u64);
+
+/// `None` when there is no folder at `path`.
+fn root_id(path: &Path) -> Option<RootId> {
+    let meta = std::fs::metadata(path).ok().filter(|m| m.is_dir())?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        Some((meta.dev(), meta.ino()))
+    }
+    #[cfg(not(unix))]
+    {
+        let created = meta.created().ok();
+        let nanos = created.and_then(|t| t.duration_since(SystemTime::UNIX_EPOCH).ok());
+        Some((nanos.map_or(0, |d| d.as_nanos() as u64), 0))
     }
 }
 
-fn now_ms() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_millis() as u64)
-        .unwrap_or(0)
+/// What the loop does next.
+enum Due {
+    /// Compare the folder with the catalog.
+    Look,
+    /// Index what changed.
+    Scan,
+    /// Nothing yet.
+    Wait(Duration),
 }
 
 impl WatcherRuntime {
     pub fn new() -> Self {
-        Self {
-            inner: Mutex::new(Inner::default()),
-            events: AtomicU64::new(0),
-            pending: AtomicBool::new(false),
-            last_event_ms: AtomicU64::new(0),
-            running: AtomicBool::new(false),
-            loop_started: AtomicBool::new(false),
-        }
+        Self::default()
+    }
+
+    /// Tests only: no waiting for seconds.
+    #[doc(hidden)]
+    pub fn set_timing_for_tests(&self, timing: Timing) {
+        *self.timing.lock_or_recover() = timing;
+    }
+
+    fn timing(&self) -> Timing {
+        *self.timing.lock_or_recover()
     }
 
     fn lock_inner(&self) -> MutexGuard<'_, Inner> {
@@ -84,35 +165,101 @@ impl WatcherRuntime {
         let inner = self.lock_inner();
         WatcherStatus {
             enabled,
-            running: self.running.load(Ordering::SeqCst),
+            running: inner.watcher.is_some(),
             root: inner
                 .root
                 .as_ref()
-                .map(|p| p.to_string_lossy().into_owned()),
-            events: self.events.load(Ordering::SeqCst),
+                .map(|(p, _)| p.to_string_lossy().into_owned()),
+            root_missing: inner.root_missing,
+            events: inner.events,
             last_event_at: inner.last_event_at.clone(),
             last_scan_at: inner.last_scan_at.clone(),
-            pending: self.pending.load(Ordering::SeqCst),
+            pending: inner.changed.is_some(),
             error: inner.error.clone(),
         }
     }
 
     fn note_event(&self) {
-        self.events.fetch_add(1, Ordering::Relaxed);
-        self.pending.store(true, Ordering::SeqCst);
-        self.last_event_ms.store(now_ms(), Ordering::SeqCst);
-        if let Ok(mut inner) = self.inner.lock() {
+        let first = {
+            let mut inner = self.lock_inner();
+            inner.events += 1;
             inner.last_event_at = Some(chrono::Utc::now().to_rfc3339());
+            inner.changed.replace(Instant::now()).is_none()
+        };
+        if first {
+            self.wake.notify_one();
         }
     }
 
-    fn stop(&self) {
+    /// Forget the watched folder. The watcher is dropped outside the lock: on
+    /// some systems that waits for its thread, which may want the lock.
+    fn leave_root(&self, missing: bool) {
+        let _watcher = {
+            let mut inner = self.lock_inner();
+            inner.root = None;
+            inner.root_missing = missing;
+            inner.changed = None;
+            inner.look = None;
+            inner.error = None;
+            inner.watcher.take()
+        };
+    }
+
+    /// The folder at `root` is there: whether it still has to be watched.
+    /// A new one starts from scratch.
+    fn found_root(&self, root: &Path, id: RootId) -> bool {
+        let timing = self.timing();
+        let same = {
+            let inner = self.lock_inner();
+            inner
+                .root
+                .as_ref()
+                .is_some_and(|(p, i)| p == root && *i == id)
+        };
+        if !same {
+            self.leave_root(false);
+        }
+        let now = Instant::now();
         let mut inner = self.lock_inner();
-        inner.watcher = None;
-        inner.root = None;
-        inner.error = None;
-        self.running.store(false, Ordering::SeqCst);
-        self.pending.store(false, Ordering::SeqCst);
+        if !same {
+            let wait = if inner.looked {
+                timing.quiet
+            } else {
+                timing.first_look
+            };
+            inner.root = Some((root.to_path_buf(), id));
+            inner.look = Some(now + wait);
+            inner.looked = true;
+            inner.watch_retry = Retry::default();
+            inner.scan_retry = Retry::default();
+        }
+        inner.watcher.is_none() && inner.watch_retry.at.is_none_or(|at| at <= now)
+    }
+
+    fn due(&self) -> Due {
+        let timing = self.timing();
+        let inner = self.lock_inner();
+        let now = Instant::now();
+        let at = |t: Option<Instant>| t.map(|t| t.max(inner.scan_retry.at.unwrap_or(t)));
+        let look = at(inner.look);
+        let scan = at(inner.changed.map(|t| t + timing.quiet));
+        if look.is_some_and(|t| t <= now) {
+            return Due::Look;
+        }
+        if scan.is_some_and(|t| t <= now) {
+            return Due::Scan;
+        }
+        let next = [look, scan].into_iter().flatten().min();
+        Due::Wait(next.map_or(timing.root_check, |t| (t - now).min(timing.root_check)))
+    }
+
+    /// Everything that changed before `since` is in the catalog.
+    fn indexed(&self, since: Instant) {
+        let mut inner = self.lock_inner();
+        inner.last_scan_at = Some(chrono::Utc::now().to_rfc3339());
+        inner.changed = inner.changed.filter(|at| *at > since);
+        inner.look = None;
+        inner.scan_retry = Retry::default();
     }
 }
 
@@ -240,7 +387,10 @@ fn is_ignored_path(path: &Path) -> bool {
 }
 
 fn is_relevant(event: &notify::Event) -> bool {
-    use notify::EventKind;
+    // Events were lost: anything may have changed.
+    if event.need_rescan() {
+        return true;
+    }
     if !matches!(
         event.kind,
         EventKind::Create(_) | EventKind::Remove(_) | EventKind::Modify(_)
@@ -251,129 +401,187 @@ fn is_relevant(event: &notify::Event) -> bool {
     event.paths.is_empty() || event.paths.iter().any(|p| !is_ignored_path(p))
 }
 
-/// Start (or restart) the watcher for the configured music root.
+/// The music folder itself was renamed or deleted.
+fn is_root_gone(event: &notify::Event, root: &Path) -> bool {
+    matches!(
+        event.kind,
+        EventKind::Remove(_) | EventKind::Modify(ModifyKind::Name(_))
+    ) && event.paths.iter().any(|p| p == root)
+}
+
+/// Follow the settings: watch the configured music root, or stop. Returns at
+/// once, the loop does the work (setting up walks the whole tree).
 pub fn start(state: &AppState) {
-    let (enabled, root) = {
-        let cfg = state.config.lock_or_recover();
-        (cfg.watch_library, cfg.music_root.clone())
-    };
-    if !enabled {
-        state.watcher.stop();
+    if !state.config.lock_or_recover().watch_library {
+        stop(state);
         return;
     }
-    let Some(root) = root else {
-        state.watcher.stop();
-        return;
-    };
-    if !root.is_dir() {
-        warn!(path = %root.display(), "watch skipped: music root missing");
-        state.watcher.stop();
-        return;
-    }
-    restart_on(state, &root);
+    state.watcher.lock_inner().wanted = true;
     ensure_loop(state);
+    state.watcher.wake.notify_one();
+}
+
+/// Like [`start`], for who shows the status: back when the folder is watched
+/// (or cannot be).
+pub async fn start_and_wait(state: &AppState) {
+    start(state);
+    follow_root(state).await;
 }
 
 pub fn stop(state: &AppState) {
-    state.watcher.stop();
+    state.watcher.lock_inner().wanted = false;
+    state.watcher.leave_root(false);
+    state.watcher.wake.notify_one();
     info!("library watcher stopped");
 }
 
-fn restart_on(state: &AppState, root: &Path) {
-    let runtime = state.watcher.clone();
-    let handler_runtime = runtime.clone();
-    let mut watcher =
-        match notify::recommended_watcher(move |res: notify::Result<notify::Event>| match res {
-            Ok(event) => {
-                if is_relevant(&event) {
-                    handler_runtime.note_event();
-                }
-            }
-            Err(err) => {
-                if let Ok(mut inner) = handler_runtime.inner.lock() {
-                    inner.error = Some(err.to_string());
-                }
-            }
-        }) {
-            Ok(w) => w,
-            Err(err) => {
-                warn!(error = %err, "could not create filesystem watcher");
-                let mut inner = runtime.lock_inner();
-                inner.error = Some(err.to_string());
-                return;
-            }
-        };
-
-    if let Err(err) = watcher.watch(root, RecursiveMode::Recursive) {
-        warn!(error = %err, path = %root.display(), "watch failed");
-        let mut inner = runtime.lock_inner();
-        inner.error = Some(err.to_string());
-        return;
-    }
-
-    {
-        let mut inner = runtime.lock_inner();
-        inner.watcher = Some(watcher);
-        inner.root = Some(root.to_path_buf());
-        inner.error = None;
-    }
-    runtime.running.store(true, Ordering::SeqCst);
-    info!(path = %root.display(), "library watcher started");
+/// Off the async workers: a disk that went to sleep, or a network share that
+/// is gone, can take its time.
+async fn blocking<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> Option<T> {
+    tokio::task::spawn_blocking(work).await.ok()
 }
 
-/// Debounce loop: one task per process, kept alive across watcher restarts.
+/// Look at the music folder: watch it when it is there and not watched yet,
+/// also when another one took its place; let go of it when it is gone.
+/// Returns the folder, if there is one to look after.
+async fn follow_root(state: &AppState) -> Option<PathBuf> {
+    let runtime = &state.watcher;
+    let _one = runtime.setup.lock().await;
+    let root = state.config.lock_or_recover().music_root.clone();
+    let root = match root {
+        Some(root) if runtime.lock_inner().wanted => root,
+        _ => {
+            runtime.leave_root(false);
+            return None;
+        }
+    };
+    let path = root.clone();
+    let Some(id) = blocking(move || root_id(&path)).await.flatten() else {
+        if !runtime.lock_inner().root_missing {
+            warn!(path = %root.display(), "music folder not there: waiting for it");
+        }
+        runtime.leave_root(true);
+        return Some(root);
+    };
+    if runtime.found_root(&root, id) {
+        let (runtime, root) = (runtime.clone(), root.clone());
+        blocking(move || watch(&runtime, &root)).await;
+    }
+    Some(root)
+}
+
+fn watch(runtime: &SharedWatcher, root: &Path) {
+    let handler = runtime.clone();
+    let watched = root.to_path_buf();
+    let watcher =
+        notify::recommended_watcher(move |res: notify::Result<notify::Event>| match res {
+            Ok(event) if is_root_gone(&event, &watched) => handler.wake.notify_one(),
+            Ok(event) => {
+                if is_relevant(&event) {
+                    handler.note_event();
+                }
+            }
+            Err(err) => {
+                handler.lock_inner().error = Some(err.to_string());
+                // A new folder is not watched: index it at least.
+                if matches!(err.kind, notify::ErrorKind::MaxFilesWatch) {
+                    handler.note_event();
+                }
+            }
+        })
+        .and_then(|mut w| w.watch(root, RecursiveMode::Recursive).map(|()| w));
+    match watcher {
+        Ok(w) => {
+            let mut inner = runtime.lock_inner();
+            // Switched off, or on to another folder, while this one was walked.
+            if !inner.wanted || inner.root.as_ref().is_none_or(|(p, _)| p != root) {
+                drop(inner);
+                return;
+            }
+            inner.watcher = Some(w);
+            inner.watch_retry = Retry::default();
+            inner.error = None;
+            info!(path = %root.display(), "library watcher started");
+        }
+        Err(err) => {
+            warn!(error = %err, path = %root.display(), "watch failed");
+            let retry = runtime.timing().retry;
+            let mut inner = runtime.lock_inner();
+            inner.error = Some(err.to_string());
+            inner.watch_retry.failed(retry);
+        }
+    }
+}
+
+/// One task per process, kept alive across watcher restarts; asleep while
+/// there is nothing to watch.
 fn ensure_loop(state: &AppState) {
-    if state
-        .watcher
-        .loop_started
-        .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
-        .is_err()
-    {
+    if state.watcher.loop_started.swap(true, Ordering::SeqCst) {
         return;
     }
     let state = state.clone();
     tokio::spawn(async move {
         loop {
-            tokio::time::sleep(POLL).await;
-            if !state.watcher.running.load(Ordering::SeqCst) {
-                continue;
-            }
-            if !state.watcher.pending.load(Ordering::SeqCst) {
-                continue;
-            }
-            let elapsed =
-                now_ms().saturating_sub(state.watcher.last_event_ms.load(Ordering::SeqCst));
-            if elapsed < DEBOUNCE.as_millis() as u64 {
-                continue;
-            }
-            if state.is_scanning() {
-                continue;
-            }
-            state.watcher.pending.store(false, Ordering::SeqCst);
-            info!("library changed on disk — incremental re-index");
-            match state.run_scan_blocking().await {
-                Ok(report) => {
-                    if let Ok(mut inner) = state.watcher.inner.lock() {
-                        inner.last_scan_at = Some(chrono::Utc::now().to_rfc3339());
-                    }
-                    info!(
-                        indexed = report.indexed_tracks,
-                        removed = report.removed_tracks,
-                        "watcher re-index done"
-                    );
+            let woken = state.watcher.wake.notified();
+            match step(&state).await {
+                Some(wait) => {
+                    let _ = tokio::time::timeout(wait, woken).await;
                 }
-                Err(err) => {
-                    warn!(error = %err, "watcher re-index failed");
-                    // Retry on the next quiet period.
-                    state.watcher.pending.store(true, Ordering::SeqCst);
-                    state
-                        .watcher
-                        .last_event_ms
-                        .store(now_ms(), Ordering::SeqCst);
-                }
+                None => woken.await,
             }
         }
     });
+}
+
+/// One round of the loop; returns how long to wait before the next, `None`
+/// when there is nothing to wait for but a new setting.
+async fn step(state: &AppState) -> Option<Duration> {
+    let runtime = &state.watcher;
+    let root = follow_root(state).await?;
+    let due = runtime.due();
+    if let Due::Wait(wait) = due {
+        return Some(wait);
+    }
+    if state.is_scanning() {
+        return Some(BUSY);
+    }
+    let since = Instant::now();
+    let done = match due {
+        Due::Look => {
+            let db = state.db.clone();
+            match blocking(move || crate::scan::finds_changes(&db, &root)).await {
+                Some(Ok(false)) => Ok(None),
+                Some(Err(err)) => Err(err),
+                _ => {
+                    info!("library changed while it was not watched — incremental re-index");
+                    state.run_scan_blocking().await.map(Some)
+                }
+            }
+        }
+        _ => {
+            info!("library changed on disk — incremental re-index");
+            state.run_scan_blocking().await.map(Some)
+        }
+    };
+    match done {
+        Ok(Some(report)) => {
+            runtime.indexed(since);
+            info!(
+                indexed = report.indexed_tracks,
+                removed = report.removed_tracks,
+                "watcher re-index done"
+            );
+        }
+        Ok(None) => runtime.lock_inner().look = None,
+        Err(err) if err.to_string() == crate::state::SCAN_BUSY => return Some(BUSY),
+        Err(err) => {
+            // Kept for later. A folder that is gone is noticed in the next round.
+            warn!(error = %err, "watcher re-index failed");
+            let retry = runtime.timing().retry;
+            runtime.lock_inner().scan_retry.failed(retry);
+        }
+    }
+    Some(Duration::ZERO)
 }
 
 pub type SharedWatcher = Arc<WatcherRuntime>;
@@ -382,8 +590,8 @@ pub type SharedWatcher = Arc<WatcherRuntime>;
 mod tests {
     use super::*;
     use crate::metadata::sidecar;
-    use notify::event::{CreateKind, DataChange, ModifyKind, RemoveKind, RenameMode};
-    use notify::{Event, EventKind};
+    use notify::event::{CreateKind, DataChange, RemoveKind, RenameMode};
+    use notify::Event;
     use std::fs;
     use std::sync::mpsc;
 

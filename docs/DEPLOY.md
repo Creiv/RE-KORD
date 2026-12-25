@@ -44,7 +44,7 @@ directory. When no client bundle is found, the admin panel also answers on `/`.
 | `REKORD_ALLOW_REMOTE_ADMIN` | `0` | `1` allows library and machine operations from non-local clients (see [SECURITY.md](../SECURITY.md)) |
 | `REKORD_ALLOWED_ORIGINS` | | Extra browser origins allowed by the origin policy, comma separated (see [API.md](API.md#cors)) |
 | `REKORD_PUBLIC_URL` | | Public HTTPS URL when the hub is behind your own reverse proxy. Shown and encoded in the QR code instead of a Cloudflare tunnel URL. |
-| `REKORD_WATCH_LIBRARY` | `1` | `0` disables the filesystem watcher (rescans then run only on demand) |
+| `REKORD_WATCH_LIBRARY` | `1` | `0` disables the filesystem watcher and the check for changes at start-up (rescans then run only on demand) |
 | `ENABLE_YTDLP` | `1` | `0` disables Studio downloads |
 | `YTDLP_PATH` | | yt-dlp executable |
 | `REKORD_FFMPEG` | | ffmpeg executable (`FFMPEG_PATH` and `REKORD_FFMPEG_BIN` are also accepted) |

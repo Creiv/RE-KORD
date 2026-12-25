@@ -108,6 +108,7 @@
   "library.watch.off": "spento",
   "library.watch.starting": "in avvio",
   "library.watch.waitingRoot": "in attesa della cartella",
+  "library.watch.rootMissing": "La cartella musica non si trova (disco scollegato o cartella rinominata). La libreria resta com'è; quando la cartella torna, l'hub la controlla e riprende da solo.",
   "library.watch.events": "Modifiche viste",
   "library.watch.lastEvent": "Ultima modifica",
   "library.watch.lastScan": "Ultimo aggiornamento",
