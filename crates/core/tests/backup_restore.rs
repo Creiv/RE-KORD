@@ -478,6 +478,75 @@ async fn legacy_favorites_are_listed_newest_first() {
     assert_eq!(listed_favorites(&hub), [TWO, ONE]);
 }
 
+/// ID3v2.3 MP3 with a genre (silent audio frames).
+fn mp3(genre: &str) -> Vec<u8> {
+    let mut body = b"TCON".to_vec();
+    body.extend_from_slice(&(genre.len() as u32 + 1).to_be_bytes());
+    body.extend_from_slice(b"\0\0\0");
+    body.extend_from_slice(genre.as_bytes());
+    let size = body.len() as u32;
+    let mut out = b"ID3\x03\0\0".to_vec();
+    out.extend([21, 14, 7, 0].map(|shift| ((size >> shift) & 0x7f) as u8));
+    out.extend_from_slice(&body);
+    for _ in 0..8 {
+        out.extend_from_slice(&[0xFF, 0xFB, 0x90, 0x00]);
+        out.extend_from_slice(&[0u8; 417 - 4]);
+    }
+    out
+}
+
+/// The genre typed on an album is also the one of its songs, and the backup has it
+/// with the album: on another hub it goes back to them all, except the songs with a
+/// genre of their own.
+#[tokio::test]
+async fn the_genre_typed_on_an_album_comes_back_to_its_songs() {
+    const SONG: &str = "Artist/Album/01 - One.mp3";
+    const OWN: &str = "Artist/Album/02 - Two.mp3";
+    const LATER: &str = "Artist/Album/03 - Three.mp3";
+    let genre = |hub: &Hub, rel: &str| {
+        let track = hub.state.db.track_by_rel(rel).unwrap().unwrap();
+        track.genre.unwrap()
+    };
+    let old = Hub::new("bk-album-genre");
+    for rel in [SONG, OWN] {
+        old.file(rel, &mp3("Rock"));
+    }
+    old.state.run_scan_blocking().await.unwrap();
+    for (path, body) in [
+        (
+            "/api/v1/album-info/save",
+            json!({ "albumPath": "Artist/Album", "patch": { "genre": "Jazz; Bossa" } }),
+        ),
+        (
+            "/api/v1/track-info/save",
+            json!({ "relPath": OWN, "patch": { "genre": "Dub" } }),
+        ),
+    ] {
+        let save = req(Method::POST, path).from(From::Local).json(body);
+        assert_eq!(old.send(save.build()).await.status, StatusCode::OK);
+    }
+    let (zip, _) = build_backup_zip(&old.state).unwrap();
+
+    let new = Hub::new("bk-album-genre-new");
+    for rel in [SONG, OWN] {
+        new.file(rel, &mp3("Rock"));
+    }
+    new.state.run_scan_blocking().await.unwrap();
+    std::fs::remove_dir_all(&old.root).unwrap();
+    restore_backup_zip(&new.state, &zip).await.unwrap();
+    assert_eq!(genre(&new, SONG), "Jazz; Bossa");
+    assert_eq!(genre(&new, OWN), "Dub");
+
+    // A song that joined the album later has the genre of its tags, also after a
+    // backup is restored on the hub where it was made.
+    new.file(LATER, &mp3("Ska"));
+    new.state.run_scan_blocking().await.unwrap();
+    let (zip, _) = build_backup_zip(&new.state).unwrap();
+    restore_backup_zip(&new.state, &zip).await.unwrap();
+    assert_eq!(genre(&new, SONG), "Jazz; Bossa");
+    assert_eq!(genre(&new, LATER), "Ska");
+}
+
 /// How the library is read and followed comes back with the backup at once, not at
 /// the next start.
 #[tokio::test]

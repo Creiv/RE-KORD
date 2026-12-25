@@ -1768,6 +1768,37 @@ impl Db {
         Ok(())
     }
 
+    /// The same after a restore, for every album: a backup has the typed genre with
+    /// the album alone. Songs with a typed genre of their own keep it, and an album
+    /// that already gave its genre to a song has nothing to give: the others joined
+    /// it later.
+    pub fn restore_album_genres(&self) -> Result<()> {
+        let batch: Vec<(String, CuratedTrackMeta)> = {
+            let conn = self.lock();
+            let mut stmt = conn.prepare(
+                "SELECT t.rel_path, a.genre FROM albums a JOIN tracks t ON t.album_id = a.id
+                 WHERE a.user_fields & ?1 != 0 AND a.genre != '' AND t.user_fields & ?1 = 0
+                   AND NOT EXISTS (SELECT 1 FROM tracks o WHERE o.album_id = a.id
+                                   AND o.user_fields & ?1 != 0 AND o.genre = a.genre)",
+            )?;
+            let rows = stmt.query_map(params![field::GENRE], |r| {
+                let genre = CuratedTrackMeta {
+                    genre: r.get(1)?,
+                    ..Default::default()
+                };
+                Ok((r.get(0)?, genre))
+            })?;
+            rows.collect::<rusqlite::Result<_>>()?
+        };
+        if batch.is_empty() {
+            return Ok(());
+        }
+        self.apply_curated_batch(&[], &batch, CuratedWrite::User)?;
+        self.rebuild_genres()?;
+        self.rebuild_fts()?;
+        Ok(())
+    }
+
     /// Track metadata from Studio: a manual save is a user edit, a fetch
     /// replaces only what a person did not type. Existing lyrics are only
     /// replaced by a manual save.
