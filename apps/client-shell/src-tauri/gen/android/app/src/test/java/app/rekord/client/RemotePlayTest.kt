@@ -173,6 +173,29 @@ class RemotePlayTest {
         assertEquals("123", map[NowPlayingStore.KEY_SAVED_AT])
     }
 
+    /** RE-KORD LITE: a file is there tomorrow, its hub's address (and key) is not. */
+    @Test
+    fun theHubInsideTheAppIsNotRemembered() {
+        fun kept(artwork: String): String? {
+            val map = NowPlayingStore.encode(track(playing = true).copy(artworkUrl = artwork), savedAtMs = 1L)
+            return NowPlayingStore.decode { map[it] }!!.artworkUrl
+        }
+        val file = "/storage/emulated/0/Music/Album/cover.jpg"
+        assertEquals(file, kept(file))
+        assertNull(kept("http://127.0.0.1:41234/media/cover/1?key=secret"))
+        assertTrue(CoverArt.isFile(file))
+        assertFalse(CoverArt.isFile("http://hub/cover/1"))
+    }
+
+    @Test
+    fun aScanIsReadAtTheSizeItIsShown() {
+        assertEquals(1, CoverArt.sampleSize(500, 500))
+        assertEquals(1, CoverArt.sampleSize(1000, 1000))
+        assertEquals(2, CoverArt.sampleSize(1200, 1024))
+        assertEquals(4, CoverArt.sampleSize(4000, 3000))
+        assertEquals("unreadable", 1, CoverArt.sampleSize(-1, -1))
+    }
+
     @Test
     fun nothingSavedOrUnreadable() {
         assertNull(NowPlayingStore.decode { null })

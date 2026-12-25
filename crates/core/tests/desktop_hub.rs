@@ -13,8 +13,7 @@ fn opts(bind: SocketAddr, data_dir: &Path) -> HubOptions {
     HubOptions {
         bind,
         data_dir: data_dir.to_path_buf(),
-        client_ui_dir: None,
-        admin_ui_dir: None,
+        ..Default::default()
     }
 }
 

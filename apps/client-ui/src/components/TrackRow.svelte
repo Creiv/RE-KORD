@@ -17,11 +17,13 @@
 <script lang="ts">
   import { CoverArt, type SelectOption } from "@rekord/ui";
   import { coverUrlFor, type Track } from "../lib/api";
+  import { formatName } from "../lib/config";
   import { isExternalTrack, isLiveTrack } from "../lib/externalItems";
   import { floating } from "../lib/floatingPopover";
   import { formatTime, player } from "../lib/player";
   import { t, tp } from "../lib/i18n.svelte";
   import { session } from "../lib/session.svelte";
+  import { unplayable as unplayableTracks } from "../lib/lite/unplayable.svelte";
   import { trackLyricsKind as kindOfLyrics } from "../lib/trackLyrics";
   import { trackHasFileMeta, type TrackMoodId } from "../lib/trackMoods";
   import { trackRowStats } from "../lib/trackRowStats.svelte";
@@ -121,6 +123,8 @@
   const moods = $derived(moodsProp ?? trackRowStats.moods(track));
   /** Podcast episode / live stream: no library actions (favourite, playlist, edit, exclude). */
   const external = $derived(isExternalTrack(track));
+  /** RE-KORD LITE: Android does not play this format, and nothing here converts it. */
+  const unplayable = $derived(unplayableTracks.has(track.rel_path));
   /** "Artist · Album"; an episode / live stream shows its show once. */
   const metaText = $derived(
     inAlbum || external ? track.artist_name : `${track.artist_name} · ${track.album_name}`,
@@ -282,7 +286,11 @@
     <span class="track-row__title-row">
       <span class="track-row__title" title={track.title}>{track.title}</span>
       <span class="track-row__stats">
-        {#if external}
+        {#if unplayable}
+          <span class="track-row__unplayable">
+            {t("lite.track.unplayable", { ext: formatName(track.rel_path) })}
+          </span>
+        {:else if external}
           {#if live}
             <span class="track-row__duration">LIVE</span>
           {:else if track.duration_ms > 0}

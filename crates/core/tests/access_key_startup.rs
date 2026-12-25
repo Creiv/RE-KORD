@@ -10,8 +10,7 @@ fn set_but_unusable_key_refuses_to_start() {
     let opts = HubOptions {
         bind: "127.0.0.1:0".parse().unwrap(),
         data_dir: base.join("data"),
-        client_ui_dir: None,
-        admin_ui_dir: None,
+        ..Default::default()
     };
     let secretish = "tooshort-but-secret";
     for bad in [

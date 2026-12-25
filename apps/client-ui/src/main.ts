@@ -2,6 +2,7 @@ import { mount } from "svelte";
 import App from "./App.svelte";
 import "./app.css";
 import UpdateBanner from "./components/UpdateBanner.svelte";
+import { edition } from "./lib/edition";
 import { i18n, t } from "./lib/i18n.svelte";
 import { watchHubCompat } from "./lib/platform/compatState.svelte";
 import { installDownloadBridge, onDownloadSaved } from "./lib/platform/downloads";
@@ -39,11 +40,14 @@ registerServiceWorker();
 
 mount(App, { target: document.getElementById("app")! });
 
-// Client/hub compatibility notice in its own root, above any screen.
-const bannerHost = document.createElement("div");
-bannerHost.id = "rk-update-root";
-document.body.appendChild(bannerHost);
-mount(UpdateBanner, { target: bannerHost });
-// The first check is done by the connection flow (connect.svelte.ts); here
-// only the following ones, because the hub can be updated while the app is open.
-watchHubCompat();
+// A hub inside the app is always of its version: nothing to compare.
+if (edition.remoteHub) {
+  // Client/hub compatibility notice in its own root, above any screen.
+  const bannerHost = document.createElement("div");
+  bannerHost.id = "rk-update-root";
+  document.body.appendChild(bannerHost);
+  mount(UpdateBanner, { target: bannerHost });
+  // The first check is done by the connection flow (connect.svelte.ts); here
+  // only the following ones, because the hub can be updated while the app is open.
+  watchHubCompat();
+}

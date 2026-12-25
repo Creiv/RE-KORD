@@ -25,6 +25,7 @@ pub mod text;
 
 use crate::config::AppConfig;
 use crate::db::{CuratedTrackMeta, CuratedWrite, Db};
+use crate::layout::LOOSE_ALBUM_FOLDER;
 use crate::path_util::{join_under_root, safe_rel_path, under_root};
 use anyhow::Result;
 use error::{MetaError, SourceError};
@@ -107,16 +108,40 @@ fn audio_files(dir: &Path) -> Vec<String> {
     out
 }
 
-fn album_dir(music_root: &Path, album_path: &str) -> Result<PathBuf> {
+/// Where an album keeps its cover and sidecars: its folder, or what stands for
+/// it when albums come from the tags ([`crate::places`]).
+fn album_dir(music_root: &Path, db: &Db, album_path: &str) -> Result<PathBuf> {
     let rel = safe_rel_path(album_path).map_err(|_| MetaError::invalid_path().err())?;
     if rel.is_empty() {
         return Err(MetaError::album_path_required().err());
+    }
+    if db.grouped_by_tags() {
+        return crate::places::album_home(db, music_root, &rel)?
+            .ok_or_else(|| MetaError::album_not_found().err());
     }
     let abs = join_under_root(music_root, &rel).map_err(|_| MetaError::invalid_path().err())?;
     if !abs.is_dir() || !under_root(&abs, music_root) {
         return Err(MetaError::album_not_found().err());
     }
     Ok(abs)
+}
+
+/// Path in the library and file name of every song of an album.
+fn album_songs(db: &Db, dir: &Path, album_rel: &str) -> Vec<(String, String)> {
+    if db.grouped_by_tags() {
+        let tracks = db.tracks_by_album_folder(album_rel).unwrap_or_default();
+        return tracks
+            .into_iter()
+            .map(|t| {
+                let name = t.rel_path.rsplit('/').next().unwrap_or(&t.rel_path);
+                (t.rel_path.clone(), name.to_string())
+            })
+            .collect();
+    }
+    audio_files(dir)
+        .into_iter()
+        .map(|f| (format!("{album_rel}/{f}"), f))
+        .collect()
 }
 
 fn track_file(music_root: &Path, rel_path: &str) -> Result<(String, PathBuf)> {
@@ -338,7 +363,7 @@ pub async fn album_info_fetch_with(
     album: Option<&str>,
     opts: &AlbumFetchOptions,
 ) -> Result<Value> {
-    let dir = album_dir(music_root, album_path)?;
+    let dir = album_dir(music_root, db, album_path)?;
     let rel = safe_rel_path(album_path)?;
     let (db_album, folder) = album_names(db, &rel);
     let artist_name = artist
@@ -362,7 +387,7 @@ pub async fn album_info_fetch_with(
         .filter(|s| !s.is_empty())
         .map(str::to_string)
         .unwrap_or_else(|| current_name.clone());
-    let local_tracks = audio_files(&dir).len();
+    let local_tracks = album_songs(db, &dir, &rel).len();
     let q = AlbumQuery {
         artist: artist_name.clone(),
         album: album_name.clone(),
@@ -458,7 +483,7 @@ pub fn album_info_save(
     album_path: &str,
     patch: AlbumMetaPatch,
 ) -> Result<Value> {
-    let dir = album_dir(music_root, album_path)?;
+    let dir = album_dir(music_root, db, album_path)?;
     let rel = safe_rel_path(album_path)?;
     let mut patch = patch;
     if let Some(g) = patch.genre.take() {
@@ -545,7 +570,7 @@ async fn album_ctx(cfg: &AppConfig, music_root: &Path, db: &Db, album_rel: &str)
     if !crate::path_util::rel_path_looks_like_album_folder(album_rel) {
         return ctx;
     }
-    let Ok(dir) = album_dir(music_root, album_rel) else {
+    let Ok(dir) = album_dir(music_root, db, album_rel) else {
         return ctx;
     };
     let side = sidecar::read_object(&sidecar::album_read_path(&dir));
@@ -596,7 +621,7 @@ async fn album_ctx(cfg: &AppConfig, music_root: &Path, db: &Db, album_rel: &str)
     let q = AlbumQuery {
         artist: ctx.artist.clone(),
         album: ctx.album.clone(),
-        local_track_count: audio_files(&dir).len(),
+        local_track_count: album_songs(db, &dir, album_rel).len(),
     };
     let (tl, errors) = resolve_album_tracklist(cfg, &q, &known).await;
     ctx.tracklist = tl;
@@ -768,6 +793,16 @@ async fn fetch_one_track(
     }))
 }
 
+/// Key of the album a track is in: its folder, unless albums come from the tags.
+fn album_of_track(db: &Db, rel: &str) -> String {
+    let by_tags = if db.grouped_by_tags() {
+        db.album_key_of_track(rel).ok().flatten()
+    } else {
+        None
+    };
+    by_tags.unwrap_or_else(|| rel.rsplit_once('/').map_or("", |(a, _)| a).to_string())
+}
+
 /// Fetch one track's metadata (album tracklist first, then checked
 /// searches) and apply what is allowed. `Err` with code `no_match` when no
 /// provider result is close enough (nothing written).
@@ -778,8 +813,8 @@ pub async fn track_info_fetch(
     rel_path: &str,
 ) -> Result<Value> {
     let (rel, _) = track_file(music_root, rel_path)?;
-    let album_rel = rel.rsplit_once('/').map(|(a, _)| a).unwrap_or("");
-    let ctx = album_ctx(cfg, music_root, db, album_rel).await;
+    let album_rel = album_of_track(db, &rel);
+    let ctx = album_ctx(cfg, music_root, db, &album_rel).await;
     let mut v = fetch_one_track(music_root, db, &rel, &ctx).await?;
     if let Some(o) = v.as_object_mut() {
         if !ctx.errors.is_empty() {
@@ -798,7 +833,7 @@ pub async fn track_info_fetch_album(
     db: &Db,
     album_path: &str,
 ) -> Result<Value> {
-    let dir = album_dir(music_root, album_path)?;
+    let dir = album_dir(music_root, db, album_path)?;
     let rel_album = safe_rel_path(album_path)?;
     let mut rels: Vec<String> = db
         .tracks_by_album_folder(&rel_album)?
@@ -806,9 +841,9 @@ pub async fn track_info_fetch_album(
         .map(|t| t.rel_path)
         .collect();
     if rels.is_empty() {
-        rels = audio_files(&dir)
+        rels = album_songs(db, &dir, &rel_album)
             .into_iter()
-            .map(|f| format!("{rel_album}/{f}"))
+            .map(|(rel, _)| rel)
             .collect();
     }
     let ctx = album_ctx(cfg, music_root, db, &rel_album).await;
@@ -851,9 +886,12 @@ pub async fn track_info_fetch_album(
 /// through [`track_info_save`], an explicit user action).
 pub async fn track_lyrics_fetch(music_root: &Path, db: &Db, rel_path: &str) -> Result<Value> {
     let (rel, abs) = track_file(music_root, rel_path)?;
-    let parts: Vec<&str> = rel.split('/').collect();
-    let artist_folder = parts.first().copied().unwrap_or("");
-    let album_folder = if parts.len() >= 3 { parts[1] } else { "" };
+    let album_key = album_of_track(db, &rel);
+    let (artist_folder, album_folder) = match album_key.split_once('/') {
+        Some((_, LOOSE_ALBUM_FOLDER)) if db.grouped_by_tags() => (album_key.as_str(), ""),
+        Some((artist, album)) => (artist, album.split('/').next().unwrap_or("")),
+        None => (album_key.as_str(), ""),
+    };
     let track = db.track_by_rel(&rel)?;
     let artist = track
         .as_ref()
@@ -958,7 +996,7 @@ pub async fn discogs_apply(
     artist: Option<&str>,
     album: Option<&str>,
 ) -> Result<Value> {
-    let dir = album_dir(music_root, album_path)?;
+    let dir = album_dir(music_root, db, album_path)?;
     let rel_album = safe_rel_path(album_path)?;
     // Like legacy: without explicit names the folder names are checked.
     let artist_name = artist
@@ -975,7 +1013,7 @@ pub async fn discogs_apply(
         .unwrap_or_default();
     let release = discogs_fetch_release(cfg, release_id).await?;
     check_release_matches_folder(&release, &artist_name, &album_name)?;
-    let local_tracks = audio_files(&dir).len();
+    let local_tracks = album_songs(db, &dir, &rel_album).len();
     let mut meta = release.meta.clone();
     meta.genre = genres::normalize_genre_opt(meta.genre.as_deref());
     meta.expected_track_count =
@@ -1084,36 +1122,36 @@ pub fn sanitize_track_titles(
     let mut changes = Vec::new();
     let mut skipped = Vec::new();
     for album_rel in &albums {
-        let dir = match album_dir(music_root, album_rel) {
+        let dir = match album_dir(music_root, db, album_rel) {
             Ok(d) => d,
             Err(e) if scope != "all" => return Err(e),
             Err(_) => continue,
         };
         let artist_folder = album_rel.split('/').next().unwrap_or("");
-        let side = sidecar::read_object(&sidecar::track_read_path(&dir));
         // Track order: DB order (disc, track number, name), then file name.
         let db_tracks = db.tracks_by_album_folder(album_rel).unwrap_or_default();
-        let order: std::collections::HashMap<String, usize> = db_tracks
+        let order: std::collections::HashMap<&str, usize> = db_tracks
             .iter()
             .enumerate()
-            .map(|(i, t)| (t.rel_path.clone(), i))
+            .map(|(i, t)| (t.rel_path.as_str(), i))
             .collect();
-        let mut files = audio_files(&dir);
-        files.sort_by(|a, b| {
-            let ra = order
-                .get(&format!("{album_rel}/{a}"))
-                .copied()
-                .unwrap_or(usize::MAX);
-            let rb = order
-                .get(&format!("{album_rel}/{b}"))
-                .copied()
-                .unwrap_or(usize::MAX);
-            ra.cmp(&rb).then_with(|| crate::db::nat_cmp(a, b))
+        let mut songs = album_songs(db, &dir, album_rel);
+        let place = |rel: &str| order.get(rel).copied().unwrap_or(usize::MAX);
+        songs.sort_by(|a, b| {
+            place(&a.0)
+                .cmp(&place(&b.0))
+                .then_with(|| crate::db::nat_cmp(&a.1, &b.1))
         });
-        for fname in files {
+        for (rel, fname) in songs {
             let base = file_stem(&fname).trim().to_string();
             let base = if base.is_empty() { fname.clone() } else { base };
-            let row = side.get(&fname).cloned().unwrap_or_else(|| json!({}));
+            // Next to the file: the folder of the album, unless albums come
+            // from the tags.
+            let home = music_root
+                .join(&rel)
+                .parent()
+                .map_or_else(|| dir.clone(), Path::to_path_buf);
+            let row = track_sidecar_row(&home, &fname);
             let track_artist = row
                 .get("artist")
                 .and_then(|v| v.as_str())
@@ -1126,7 +1164,6 @@ pub fn sanitize_track_titles(
             if to == base || to.is_empty() {
                 continue;
             }
-            let rel = format!("{album_rel}/{fname}");
             let current = db_tracks
                 .iter()
                 .find(|t| t.rel_path == rel)
@@ -1156,7 +1193,7 @@ pub fn sanitize_track_titles(
                     title: Some(to.clone()),
                     ..Default::default()
                 };
-                merge_track_sidecar(&dir, &fname, &meta, false)?;
+                merge_track_sidecar(&home, &fname, &meta, false)?;
                 db.apply_curated_track(
                     &rel,
                     &CuratedTrackMeta {
@@ -1189,8 +1226,8 @@ fn is_fetched_source(row: &Value) -> bool {
 /// Remove orphan keys from `kord-trackinfo.json` (legacy prune). Ordering
 /// fields are cleared only on rows that are legacy leftovers: numbers that
 /// came from a fetch, a Discogs apply or a person are kept.
-pub fn prune_album_library_metadata(music_root: &Path, album_path: &str) -> Result<Value> {
-    let dir = album_dir(music_root, album_path)?;
+pub fn prune_album_library_metadata(music_root: &Path, db: &Db, album_path: &str) -> Result<Value> {
+    let dir = album_dir(music_root, db, album_path)?;
     let audio_names: std::collections::HashSet<String> = audio_files(&dir).into_iter().collect();
 
     let track_path = dir.join(FILE_TRACK);

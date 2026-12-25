@@ -18,6 +18,7 @@
   import StudioDownloadPane from "../components/studio/StudioDownloadPane.svelte";
   import StudioMetaPane from "../components/studio/StudioMetaPane.svelte";
   import ListenVisualizer from "../components/visualizer/ListenVisualizer.svelte";
+  import { edition } from "../lib/edition";
   import { features } from "../lib/features.svelte";
   import {
     api,
@@ -49,8 +50,12 @@
 
   const tabs = $derived([
     { id: "listen", label: t("page.studio.tab.listen") },
-    { id: "catalog", label: t("page.studio.tab.catalog") },
-    { id: "download", label: t("page.studio.tab.download") },
+    ...(edition.downloads
+      ? [
+          { id: "catalog", label: t("page.studio.tab.catalog") },
+          { id: "download", label: t("page.studio.tab.download") },
+        ]
+      : []),
     { id: "meta", label: t("page.studio.tab.meta") },
     { id: "covers", label: t("page.studio.tab.covers") },
   ]);

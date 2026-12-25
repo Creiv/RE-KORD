@@ -16,6 +16,7 @@
   import UiIcon from "../icons/UiIcon.svelte";
   import { apiUrl } from "../../lib/config";
   import { confirmChoice } from "../../lib/confirm.svelte";
+  import { edition } from "../../lib/edition";
   import { fmtRelative, t } from "../../lib/i18n.svelte";
   import { player } from "../../lib/player";
   import {
@@ -129,9 +130,15 @@
     <EmptyState variant="inline" title={t("podcasts.emptyTitle")} body={t("podcasts.emptyBody")}>
       {#snippet icon()}<UiIcon name="podcast" />{/snippet}
       {#snippet action()}
-        <a class="text-btn" href={session.hubPanelUrl} target="_blank" rel="noopener noreferrer">
-          {t("podcasts.openAdmin")}
-        </a>
+        {#if edition.podcastSetup}
+          <button type="button" class="text-btn" onclick={() => session.openSettings({ section: "Libreria" })}>
+            {t("podcasts.openAdmin")}
+          </button>
+        {:else}
+          <a class="text-btn" href={session.hubPanelUrl} target="_blank" rel="noopener noreferrer">
+            {t("podcasts.openAdmin")}
+          </a>
+        {/if}
       {/snippet}
     </EmptyState>
   {:else if single?.live}

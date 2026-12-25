@@ -3,6 +3,7 @@
 //! The layout descriptor lives in `<music_root>/.kord/library-layout.json` so it
 //! travels with the library, exactly like the legacy version.
 
+use crate::edition::Edition;
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use std::fs;
@@ -115,11 +116,20 @@ pub fn layout_path(music_root: &Path) -> PathBuf {
 }
 
 pub fn load_layout(music_root: &Path) -> LibraryLayout {
-    let path = layout_path(music_root);
-    let Ok(raw) = fs::read_to_string(&path) else {
-        return LibraryLayout::default();
-    };
-    serde_json::from_str::<LibraryLayout>(&raw).unwrap_or_default()
+    layout_for(music_root, Edition::Full)
+}
+
+/// The layout this hub reads the folder with: its own, or the one of the
+/// edition when nobody ever chose one. That one is not written down: the same
+/// folder on another hub is that hub's business.
+pub fn layout_for(music_root: &Path, edition: Edition) -> LibraryLayout {
+    fs::read_to_string(layout_path(music_root))
+        .ok()
+        .and_then(|raw| serde_json::from_str::<LibraryLayout>(&raw).ok())
+        .unwrap_or_else(|| LibraryLayout {
+            preferred_layout: edition.default_layout(),
+            ..LibraryLayout::default()
+        })
 }
 
 pub fn save_layout(music_root: &Path, layout: &LibraryLayout) -> Result<()> {
@@ -179,6 +189,16 @@ pub fn is_excluded_dir(name: &str) -> bool {
         || LAYOUT_EXCLUDE
             .iter()
             .any(|d| d.eq_ignore_ascii_case(&lower))
+}
+
+/// On the storage of a phone, next to `Music` and `Download`: what the other
+/// apps keep for themselves, voice messages included.
+pub const APPS_DIR: &str = "Android";
+
+/// `root` is the whole storage of a phone, or a memory card of one. In a music
+/// folder the same name is an artist.
+pub fn has_apps_dir(root: &Path) -> bool {
+    root.join(APPS_DIR).join("data").exists()
 }
 
 fn count_audio_in_dir(dir: &Path, limit: u64) -> u64 {

@@ -77,6 +77,10 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
         .file_name()
         .and_then(|n| n.to_str())
         .context("sidecar without name")?;
+    // The home of an album grouped by tags is made for the first thing in it.
+    if !dir.is_dir() {
+        fs::create_dir_all(dir)?;
+    }
     let tmp = dir.join(format!(".{name}.{}.tmp", uuid::Uuid::new_v4().simple()));
     let res = (|| -> Result<()> {
         let mut f = fs::File::create(&tmp)?;

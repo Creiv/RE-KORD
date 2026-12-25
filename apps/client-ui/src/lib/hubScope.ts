@@ -8,11 +8,13 @@
  * before 6.0 left them. The others get `<account>@<scope>`. A hub is known by
  * the id it declares (`hubId` in `/health`, hub ≥ 6.0), so its addresses (home
  * network, tunnel) share the same data; one that declares none is known by its
- * address alone.
+ * address alone. RE-KORD LITE has one hub, its own, under a new address at every
+ * start: no suffix, and no addresses to remember.
  */
 import { hubOrigin } from "./accessKey";
 import { getSelectedAccountId } from "./account";
 import { getServerBaseUrl } from "./config";
+import { edition } from "./edition";
 import { isTauri } from "./platform/env";
 
 const STORAGE_KEY = "rekord.next.hubs";
@@ -58,6 +60,7 @@ function save() {
 
 /** Null while no hub is chosen: the page of a native shell is not one. */
 function originOf(base: string): string | null {
+  if (!edition.remoteHub) return null;
   return base.trim() || !isTauri() ? hubOrigin(base) : null;
 }
 

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { edition } from "../../lib/edition";
   import { studioAccess } from "../../lib/studio/access.svelte";
   import { t } from "../../lib/i18n.svelte";
 
@@ -6,7 +7,9 @@
   let { what }: { what?: string } = $props();
 </script>
 
-{#if !studioAccess.canWrite}
+{#if edition.musicFolder}
+  {#await import("../lite/ListenOnlyNotice.svelte") then notice}<notice.default />{/await}
+{:else if !studioAccess.canWrite}
   <div class="studio-access-notice" role="note">
     <svg class="studio-access-notice__ic" viewBox="0 0 24 24" aria-hidden="true">
       <path

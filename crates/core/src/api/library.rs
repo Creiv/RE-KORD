@@ -585,6 +585,31 @@ pub(super) async fn get_track(
     }
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct TrackFilesBody {
+    rel_paths: Vec<String>,
+}
+
+/// `POST /api/v1/library/files`: where these tracks and the covers of their
+/// albums are on disk, for a player on the same device that must do without the
+/// hub. Only the hub of one app says it: to anybody else the paths of this
+/// machine are none of their business.
+pub(super) async fn track_files(
+    State(state): State<AppState>,
+    Json(body): Json<TrackFilesBody>,
+) -> Response {
+    if !state.edition.is_lite() {
+        return err(StatusCode::NOT_FOUND, "not_found");
+    }
+    let found = tokio::task::spawn_blocking(move || state.db.files_of_tracks(&body.rel_paths));
+    match found.await {
+        Ok(Ok(files)) => ok(json!({ "files": files })).into_response(),
+        Ok(Err(e)) => internal(e.to_string()),
+        Err(e) => internal(e.to_string()),
+    }
+}
+
 pub(super) async fn get_music_path(State(state): State<AppState>) -> impl IntoResponse {
     let cfg = state.config.lock_or_recover();
     let root = cfg
@@ -713,7 +738,7 @@ pub(super) async fn get_library_layout(State(state): State<AppState>) -> impl In
     let Some(root) = root else {
         return ok(crate::layout::LibraryLayout::default()).into_response();
     };
-    ok(crate::layout::load_layout(&root)).into_response()
+    ok(crate::layout::layout_for(&root, state.edition)).into_response()
 }
 
 pub(super) async fn set_library_layout(
@@ -744,7 +769,11 @@ pub(super) async fn set_library_layout(
             );
             ok(body).into_response()
         }
-        Err(e) => internal(e.to_string()),
+        // `.kord` is in the music folder.
+        Err(e) => match crate::metadata::error::classify(&e) {
+            (_, code @ "music_folder_read_only", msg) => err_code(StatusCode::FORBIDDEN, code, msg),
+            _ => internal(e.to_string()),
+        },
     }
 }
 
@@ -1067,7 +1096,7 @@ pub(super) async fn get_entity_info(
         );
     };
     let album = q.album.as_deref().filter(|s| !s.trim().is_empty());
-    match entity_info::get_entity_info(&root, &q.artist, album) {
+    match entity_info::get_entity_info(&root, Some(&state.db), &q.artist, album) {
         Ok(bundle) => ok(bundle).into_response(),
         Err(e) => {
             let msg = e.to_string();

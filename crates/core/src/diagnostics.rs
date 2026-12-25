@@ -172,7 +172,7 @@ async fn diagnostics(State(state): State<AppState>) -> Response {
     let layout = cfg
         .music_root
         .as_ref()
-        .map(|root| crate::layout::load_layout(root));
+        .map(|root| crate::layout::layout_for(root, state.edition));
     // Removals the scan guard held back, and user links waiting for their file.
     let last_prune_skipped = state
         .db

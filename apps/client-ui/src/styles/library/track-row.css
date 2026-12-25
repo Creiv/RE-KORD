@@ -197,6 +197,11 @@
   min-width: 0;
 }
 
+.track-row__unplayable {
+  color: var(--rk-warning);
+  white-space: normal;
+}
+
 .track-row__meta-sep {
   opacity: 0.8;
   flex-shrink: 0;

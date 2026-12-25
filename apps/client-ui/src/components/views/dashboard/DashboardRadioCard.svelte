@@ -68,7 +68,7 @@
     const uniqueAlbum: Track[] = [];
     const rest: Track[] = [];
     for (const tr of pool) {
-      if (seen.has(tr.id) || player.isTrackExcluded(tr)) continue;
+      if (seen.has(tr.id) || player.isLeftOut(tr)) continue;
       seen.add(tr.id);
       const key = tr.album_id ?? `t:${tr.id}`;
       if (!seenAlbum.has(key)) {
@@ -105,6 +105,18 @@
     const n = session.catalogTracks.length + session.favorites.length;
     if (picks.length > 0 || n === 0) return;
     untrack(() => (picks = pickTiles(MAX_COLS)));
+  });
+
+  // Files deleted, or another music folder: a tile that is gone would only fail to play.
+  let listed = new Set<string>();
+  $effect(() => {
+    const catalog = session.catalogTracks;
+    untrack(() => {
+      const before = listed;
+      listed = new Set(catalog.map((tr) => tr.rel_path));
+      const gone = ({ track }: RadioTile) => before.has(track.rel_path) && !listed.has(track.rel_path);
+      if (catalog.length && picks.some(gone)) picks = pickTiles(MAX_COLS);
+    });
   });
 
   $effect(() => {

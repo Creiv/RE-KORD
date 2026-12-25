@@ -13,6 +13,45 @@ use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
+/// What a track is, whatever its path: in a backup, to find it again in a library
+/// with other folders.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct SongName {
+    pub rel_path: String,
+    pub title: String,
+    pub artist: String,
+    pub album: String,
+    pub duration_ms: i64,
+}
+
+/// Where a track is on disk.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TrackFiles {
+    pub rel_path: String,
+    pub file: String,
+    pub cover: Option<String>,
+}
+
+/// Who and what a file says it is part of.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct TagNames {
+    pub artist: Option<String>,
+    pub album_artist: Option<String>,
+    pub album: Option<String>,
+}
+
+impl TagNames {
+    pub fn of(tags: &crate::embedded::tags::EmbeddedTags) -> Self {
+        Self {
+            artist: tags.artist.clone(),
+            album_artist: tags.album_artist.clone(),
+            album: tags.album.clone(),
+        }
+    }
+}
+
 /// One track row as written by the scanner (and the embedded-tags backfill).
 ///
 /// The metadata fields hold what this read of the file found: tag values,
@@ -1086,6 +1125,78 @@ impl Db {
             map.insert(row.0, row.1);
         }
         Ok(map)
+    }
+
+    pub fn album_key_of_track(&self, rel: &str) -> Result<Option<String>> {
+        Ok(self
+            .read()
+            .query_row(
+                "SELECT a.folder_key FROM tracks t JOIN albums a ON a.id = t.album_id
+                 WHERE t.rel_path = ?1",
+                params![rel],
+                |r| r.get(0),
+            )
+            .optional()?)
+    }
+
+    /// Every track of the catalog by name.
+    pub fn song_names(&self) -> Result<Vec<SongName>> {
+        let conn = self.read();
+        let mut stmt = conn
+            .prepare("SELECT rel_path, title, artist_name, album_name, duration_ms FROM tracks")?;
+        let rows = stmt.query_map([], |r| {
+            Ok(SongName {
+                rel_path: r.get(0)?,
+                title: r.get(1)?,
+                artist: r.get(2)?,
+                album: r.get(3)?,
+                duration_ms: r.get(4)?,
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// File and cover of these tracks, in the order asked; the ones the
+    /// catalog does not know are left out.
+    pub fn files_of_tracks(&self, rels: &[String]) -> Result<Vec<TrackFiles>> {
+        let conn = self.read();
+        let mut stmt = conn.prepare_cached(
+            "SELECT t.file_path, a.cover_path FROM tracks t
+             LEFT JOIN albums a ON a.id = t.album_id AND a.has_cover = 1
+             WHERE t.rel_path = ?1",
+        )?;
+        let mut out = Vec::with_capacity(rels.len());
+        for rel in rels {
+            let found = stmt
+                .query_row(params![rel], |r| {
+                    Ok(TrackFiles {
+                        rel_path: rel.clone(),
+                        file: r.get(0)?,
+                        cover: r.get(1)?,
+                    })
+                })
+                .optional()?;
+            out.extend(found);
+        }
+        Ok(out)
+    }
+
+    /// The names in the tags of every indexed file, by rel_path.
+    pub fn tag_names(&self) -> Result<HashMap<String, TagNames>> {
+        let conn = self.read();
+        let mut stmt =
+            conn.prepare("SELECT rel_path, tag_artist, tag_album_artist, tag_album FROM tracks")?;
+        let rows = stmt.query_map([], |r| {
+            Ok((
+                r.get(0)?,
+                TagNames {
+                    artist: r.get(1)?,
+                    album_artist: r.get(2)?,
+                    album: r.get(3)?,
+                },
+            ))
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
     /// `file_path -> (size, mtime)` for every indexed file.

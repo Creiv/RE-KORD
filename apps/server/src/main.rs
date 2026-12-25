@@ -4,7 +4,7 @@ use rekord_core::backup;
 use rekord_core::{prepare_hub_state, run_hub, shutdown_signal, AppConfig, HubOptions, UiDirs};
 use std::net::SocketAddr;
 use std::path::PathBuf;
-use tracing::info;
+use tracing::{info, warn};
 
 #[derive(clap::ValueEnum, Clone, Copy, Debug)]
 enum PreventSleepArg {
@@ -167,6 +167,7 @@ async fn async_main(args: Args) -> Result<()> {
             .unwrap_or_else(AppConfig::default_data_dir),
         client_ui_dir: ui.client,
         admin_ui_dir: ui.admin,
+        ..Default::default()
     };
 
     // One-shot maintenance tasks run on their own state before serving.
@@ -189,8 +190,22 @@ async fn async_main(args: Args) -> Result<()> {
                 track_meta_merged = report.track_meta_merged,
                 // "kept" or "restored": which key the hub asks for from now on.
                 access_key = report.access_key.unwrap_or("unchanged"),
+                music_root = %report.music_root,
                 "restore finished"
             );
+            if report.music_root_kept {
+                warn!(
+                    music_root = %report.music_root,
+                    relocated_tracks = report.relocated_tracks,
+                    "the music folder of the backup is not on this machine: this hub's was kept"
+                );
+            }
+            if report.skipped_files > 0 {
+                warn!(
+                    files = report.skipped_files,
+                    "covers and sidecars not put next to the music: the folder cannot be written"
+                );
+            }
             if args.restore_exit {
                 return Ok(());
             }

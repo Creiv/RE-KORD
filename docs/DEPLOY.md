@@ -48,7 +48,8 @@ The library root is either chosen in the admin panel (*Library › Music folder*
   with none saved, the variable's folder is saved too.
 - An empty variable is the same as none.
 - A [restore](API.md#backup--restore) puts its files in the variable's folder, whatever path
-  the backup was made with.
+  the backup was made with. Without the variable they go into the backup's folder, or into
+  the hub's own when the backup's does not exist here; the log says which.
 
 The Docker image sets `REKORD_MUSIC_ROOT=/music`, the path *inside the container*. To use
 another folder of the host, change what is mounted there (`REKORD_MUSIC_HOST`), not the
@@ -77,7 +78,7 @@ set `REKORD_MUSIC_ROOT: ""` in `docker-compose.yml`.
 | `THEAUDIODB_API_KEY` | public test key | TheAudioDB key |
 | `REKORD_SKIP_LEGACY_IMPORT` | | `1` disables the automatic one-time import of a legacy `.kord` folder |
 | `REKORD_SKIP_LEGACY_CONFIG_IMPORT` | | `1` disables the one-time import of legacy credentials (Discogs token, YouTube cookies) |
-| `RUST_LOG` | `info,tower_http=info` | Log filter |
+| `RUST_LOG` | `info,tower_http=info,lofty=error` | Log filter |
 
 ### External tools
 

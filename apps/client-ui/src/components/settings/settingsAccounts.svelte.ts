@@ -8,6 +8,7 @@
 
 import { getSelectedAccountId, type AccountsResponse } from "../../lib/account";
 import { api, type RemoteAccessState } from "../../lib/api";
+import { edition } from "../../lib/edition";
 import type { LegacyImportReport } from "../../lib/legacyImport";
 import { session } from "../../lib/session.svelte";
 
@@ -44,7 +45,9 @@ export class SettingsAccounts {
 
   /** Hub integrations + remote access are owned by the default account (`default` / Locale). */
   readonly defaultAccountId = $derived(this.accounts?.defaultAccountId || "default");
-  readonly isDefaultSessionAccount = $derived(this.selectedAccountId === this.defaultAccountId);
+  readonly isDefaultSessionAccount = $derived(
+    !edition.accounts || this.selectedAccountId === this.defaultAccountId,
+  );
   /**
    * Host-level writes (library path, scans, credentials, restores, tunnel) live
    * in the hub panel: from here they are read-only unless the hub says this

@@ -145,6 +145,7 @@
   "core.api.errorCode.playlist_tracks_mismatch": "La playlist è cambiata nel frattempo: ricaricala e riprova.",
   "core.api.errorCode.scan_in_progress": "Una scansione è già in corso.",
   "core.api.errorCode.music_root_not_directory": "La cartella musicale impostata non esiste o non è una cartella.",
+  "core.api.errorCode.music_folder_read_only": "La cartella della musica si può solo leggere: qui non si può scrivere né eliminare.",
   "core.api.errorCode.name_required": "Serve un nome.",
   "core.api.errorCode.not_a_zip": "Il file non è un archivio ZIP.",
   "core.api.errorCode.not_a_theme_archive": "Non è un pacchetto tema di RE-KORD.",
@@ -225,5 +226,7 @@
   "connect.embeddedHubAddressError": "L’hub integrato non è partito: non può ascoltare su questo indirizzo ({{detail}}). In hub.json o in REKORD_BIND scrivi 127.0.0.1:7420 (solo questo computer) o 0.0.0.0:7420 (tutta la rete) e riavvia l’app.",
   "connect.embeddedHubPortError": "L’hub integrato non è partito: la porta {{detail}} è usata da un altro programma. Chiudilo, o cambia la porta in hub.json, e riavvia l’app.",
   "connect.embeddedHubDataError": "L’hub integrato non è partito: la cartella dei suoi dati non si può usare. {{detail}}",
+  "connect.embeddedHubDiskFullError": "L’hub integrato non è partito: non c’è più spazio. Liberane un po’ e riprova. {{detail}}",
+  "connect.embeddedHubDatabaseError": "L’hub integrato non è partito: il database della libreria è rovinato. {{detail}}",
   "connect.embeddedHubKeyError": "L’hub integrato non è partito: REKORD_ACCESS_KEY è impostata ma non è valida (vuota, più corta di 32 caratteri o con caratteri diversi da A–Z a–z 0–9 . _ ~ -). Correggila o rimuovila e riavvia l’app."
 }

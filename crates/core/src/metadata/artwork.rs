@@ -4,7 +4,7 @@ use super::error::{MetaError, SourceError};
 use super::http::get_json;
 use crate::config::AppConfig;
 use crate::db::Db;
-use crate::path_util::{join_under_root, safe_rel_path, under_root};
+use crate::path_util::safe_rel_path;
 use anyhow::Result;
 use serde::Serialize;
 use serde_json::Value;
@@ -511,18 +511,6 @@ pub async fn search_artwork(
         .results)
 }
 
-fn album_dir(music_root: &Path, album_path: &str) -> Result<PathBuf> {
-    let rel = safe_rel_path(album_path).map_err(|_| MetaError::invalid_path().err())?;
-    if rel.is_empty() {
-        return Err(MetaError::album_path_required().err());
-    }
-    let abs = join_under_root(music_root, &rel).map_err(|_| MetaError::invalid_path().err())?;
-    if !abs.is_dir() || !under_root(&abs, music_root) {
-        return Err(MetaError::album_not_found().err());
-    }
-    Ok(abs)
-}
-
 /// Image kind from the magic bytes (the extension must not lie).
 fn sniff_image_ext(bytes: &[u8]) -> Option<&'static str> {
     if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
@@ -595,7 +583,7 @@ pub async fn apply_artwork_url(
     album_path: &str,
     image_url: &str,
 ) -> Result<serde_json::Value> {
-    let dir = album_dir(music_root, album_path)?;
+    let dir = super::album_dir(music_root, db, album_path)?;
     let (bytes, ext) = download_image(image_url).await?;
     let dest = write_cover(&dir, &bytes, ext)?;
     let rel = safe_rel_path(album_path)?;
@@ -613,7 +601,7 @@ pub async fn upload_artwork(
     if bytes.len() > MAX_IMAGE_BYTES {
         return Err(MetaError::image_too_large().err());
     }
-    let dir = album_dir(music_root, album_path)?;
+    let dir = super::album_dir(music_root, db, album_path)?;
     let (bytes, ext) = normalize_cover(bytes.to_vec())?;
     let dest = write_cover(&dir, &bytes, ext)?;
     let rel = safe_rel_path(album_path)?;

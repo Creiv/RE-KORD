@@ -195,6 +195,41 @@ fn gate_from_value(value: Option<std::ffi::OsString>) -> Result<Option<AccessGat
     AccessGate::new(raw).map(Some)
 }
 
+/// The key of a hub that serves one app only (RE-KORD LITE): made at every start,
+/// known to the app and to nobody else. It lives in memory: never in settings,
+/// backups or logs, so it has no `Display` and its `Debug` says nothing.
+#[derive(Clone)]
+pub struct SessionKey(String);
+
+impl SessionKey {
+    pub fn generate() -> Self {
+        loop {
+            // 244 random bits from the system.
+            let raw = [uuid::Uuid::new_v4(), uuid::Uuid::new_v4()].map(|u| u.simple().to_string());
+            let raw = raw.concat();
+            // A draw this poor in different characters is next to impossible.
+            if validate_key(&raw, "the session key").is_ok() {
+                return Self(raw);
+            }
+        }
+    }
+
+    /// For the app that owns the hub. Not for logs.
+    pub fn reveal(&self) -> &str {
+        &self.0
+    }
+
+    pub fn gate(&self) -> AccessGate {
+        AccessGate::with_digest(sha256(self.0.as_bytes()))
+    }
+}
+
+impl std::fmt::Debug for SessionKey {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("SessionKey(<redacted>)")
+    }
+}
+
 /// Where the active key comes from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum KeySource {
@@ -202,6 +237,8 @@ pub enum KeySource {
     Env,
     /// Set from the admin panel, kept as a digest in `settings.json`.
     Settings,
+    /// A [`SessionKey`]: locked, and never written anywhere.
+    Session,
 }
 
 impl KeySource {
@@ -209,6 +246,7 @@ impl KeySource {
         match self {
             KeySource::Env => "env",
             KeySource::Settings => "settings",
+            KeySource::Session => "session",
         }
     }
 }
@@ -250,6 +288,12 @@ impl AccessKeySlot {
     /// True when `REKORD_ACCESS_KEY` decides: the panel can only look.
     pub fn locked_by_env(&self) -> bool {
         self.source() == Some(KeySource::Env)
+    }
+
+    /// True when the key was given at start-up, by the variable or by the app that
+    /// owns the hub: neither the panel nor a backup changes it.
+    pub fn is_fixed(&self) -> bool {
+        matches!(self.source(), Some(KeySource::Env | KeySource::Session))
     }
 
     pub fn set(&self, gate: AccessGate, source: KeySource) {

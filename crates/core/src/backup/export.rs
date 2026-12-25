@@ -61,11 +61,11 @@ pub(super) fn collect_kord_dir(music_root: &Path) -> Vec<(PathBuf, String)> {
     out
 }
 
-/// Build a backup in a scratch file of the data folder: with the covers it can
-/// be larger than the memory of the machine. The file is ready to be read.
+/// Build a backup in a scratch file on disk: with the covers it can be larger than
+/// the memory of the machine. The file is ready to be read.
 pub fn build_backup_file(state: &AppState) -> Result<(File, String)> {
-    let data_dir = state.config.lock_or_recover().data_dir.clone();
-    let out = BufWriter::new(scratch_file(&data_dir).context("create the backup file")?);
+    let dir = state.scratch_dir();
+    let out = BufWriter::new(scratch_file(&dir).context("create the backup file")?);
     let mut file = write_backup(state, out)?
         .into_inner()
         .map_err(|e| e.into_error())?;
@@ -158,11 +158,18 @@ fn write_backup<W: Write + Seek>(state: &AppState, out: W) -> Result<W> {
         serde_json::to_string_pretty(&default_pl)?.as_bytes(),
     )?;
 
+    // Paths of the songs somebody did something with.
+    let mut used: HashSet<String> = HashSet::new();
     for acc in &accounts_snap {
         let fav = state.db.export_favorite_rel_paths(&acc.id)?;
         let pls = state.db.export_playlists_backup(&acc.id)?;
         let sel = selection::read_library_selection(&data_dir, &acc.id)?;
         let ustate = user_state::load_user_state(&data_dir, &acc.id);
+        used.extend(fav.iter().chain(&sel.tracks).cloned());
+        let listed = pls.iter().flat_map(|p| &p.tracks);
+        used.extend(listed.map(|t| t.rel_path.clone()));
+        let spoken_of = crate::relocate::paths_in_state(&ustate);
+        used.extend(spoken_of.into_iter().map(str::to_string));
         add_bytes(
             &mut zip,
             &format!("hub/accounts/{}/favorites.json", acc.id),
@@ -195,6 +202,16 @@ fn write_backup<W: Write + Seek>(state: &AppState, out: W) -> Result<W> {
             )?;
         }
     }
+
+    // A library in other folders can only find them by what they are.
+    let mut songs = state.db.song_names()?;
+    songs.retain(|song| used.contains(&song.rel_path));
+    songs.sort_by(|a, b| a.rel_path.cmp(&b.rel_path));
+    add_bytes(
+        &mut zip,
+        SONGS_ENTRY,
+        serde_json::to_string_pretty(&songs)?.as_bytes(),
+    )?;
 
     let podcasts = crate::podcasts::store::export(&state.db)?;
     add_bytes(

@@ -66,7 +66,7 @@ fn extension(rel: &str) -> String {
 
 /// How much two paths have in common: folders and name from the end, then
 /// from the start.
-fn path_affinity(a: &str, b: &str) -> (usize, usize) {
+pub(crate) fn path_affinity(a: &str, b: &str) -> (usize, usize) {
     let same = |x: &mut dyn Iterator<Item = (&str, &str)>| x.take_while(|(p, q)| p == q).count();
     (
         same(&mut a.rsplit('/').zip(b.rsplit('/'))),
@@ -372,7 +372,7 @@ fn move_keys(
     !olds.is_empty()
 }
 
-fn move_in_list(list: &mut Vec<String>, moved: &HashMap<&str, &str>) -> bool {
+pub(crate) fn move_in_list(list: &mut Vec<String>, moved: &HashMap<&str, &str>) -> bool {
     if !list.iter().any(|p| moved.contains_key(p.as_str())) {
         return false;
     }
@@ -406,7 +406,7 @@ fn move_in_value(value: &mut Value, moved: &HashMap<&str, &str>) -> bool {
     }
 }
 
-fn move_in_state(
+pub(crate) fn move_in_state(
     state: &mut UserStateV1,
     tracks: &HashMap<&str, &str>,
     albums: &HashMap<&str, &str>,
@@ -536,6 +536,30 @@ fn move_in_selection(sel: &mut LibrarySelection, moved: &Moved<'_>, catalog: &Ca
     sel.albums.extend(more_albums);
     sel.tracks.extend(more_tracks);
     changed
+}
+
+/// `tracks` (old → new) come from a library in other folders, which says no
+/// more of a song than its path: `Artist/Album/…`.
+pub(crate) fn relocate_selection(
+    sel: &mut LibrarySelection,
+    tracks: &HashMap<String, String>,
+    places: &[(String, Place)],
+) -> bool {
+    let round = MovedFiles {
+        tracks: tracks
+            .iter()
+            .map(|(old, new)| MovedTrack {
+                old: old.clone(),
+                new: new.clone(),
+                from: Place {
+                    album: crate::places::song_dir(old).to_string(),
+                    artist: old.split('/').next().unwrap_or(old).to_string(),
+                },
+            })
+            .collect(),
+        albums: Vec::new(),
+    };
+    move_in_selection(sel, &Moved::new(&[round]), &Catalog::new(places))
 }
 
 #[cfg(test)]

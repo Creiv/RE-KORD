@@ -68,6 +68,25 @@ pub(super) struct AccessKeyBody {
     key: String,
 }
 
+/// The answer when the key in use was given at start-up and cannot change here.
+fn fixed_access_key(state: &AppState, env_advice: &str) -> Option<Response> {
+    if !state.access_key.is_fixed() {
+        return None;
+    }
+    let (code, message) = if state.access_key.locked_by_env() {
+        (
+            "access_key_from_env",
+            format!("the access key is set by REKORD_ACCESS_KEY; {env_advice}"),
+        )
+    } else {
+        (
+            "access_key_session",
+            "this hub belongs to one app, which makes its key at every start".to_string(),
+        )
+    };
+    Some(err_code(StatusCode::CONFLICT, code, message))
+}
+
 /// Set or replace the access key from the admin panel (machine operation).
 /// The key is validated like `REKORD_ACCESS_KEY`, only its digest is saved,
 /// and every client (this panel included) must present it from now on.
@@ -78,12 +97,8 @@ pub(super) async fn set_access_key(
     Json(body): Json<AccessKeyBody>,
 ) -> Response {
     let _op = machine_op_or_err!(&state, &headers, peer);
-    if state.access_key.locked_by_env() {
-        return err_code(
-            StatusCode::CONFLICT,
-            "access_key_from_env",
-            "the access key is set by REKORD_ACCESS_KEY; change it there",
-        );
+    if let Some(refused) = fixed_access_key(&state, "change it there") {
+        return refused;
     }
     let gate = match crate::access_key::AccessGate::from_user_input(body.key.trim()) {
         Ok(gate) => gate,
@@ -120,12 +135,8 @@ pub(super) async fn clear_access_key(
     PeerAddr(peer): PeerAddr,
 ) -> Response {
     let _op = machine_op_or_err!(&state, &headers, peer);
-    if state.access_key.locked_by_env() {
-        return err_code(
-            StatusCode::CONFLICT,
-            "access_key_from_env",
-            "the access key is set by REKORD_ACCESS_KEY; unset it there",
-        );
+    if let Some(refused) = fixed_access_key(&state, "unset it there") {
+        return refused;
     }
     if let Err(e) = state.config.lock_or_recover().save_access_key_digest(None) {
         return internal(e.to_string());

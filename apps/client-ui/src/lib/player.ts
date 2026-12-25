@@ -1,5 +1,12 @@
 import { isAccessKeyRefused } from "./accessKey";
-import { getServerBaseUrl, markNeedsTranscode, mediaUrl } from "./config";
+import {
+  directMediaUrl,
+  getServerBaseUrl,
+  isUnplayableHere,
+  markNeedsTranscode,
+  mediaUrl,
+} from "./config";
+import { edition } from "./edition";
 import { hubScope, localAccountId } from "./hubScope";
 import { trackMoves, type TrackMoves } from "./trackMoves";
 import { ApiError, api, coverUrlFor, type Track } from "./api";
@@ -48,7 +55,11 @@ import {
   pageInBackground,
   pushNativeIntent,
   pushNativeQueue,
+  type NativeQueueTrack,
 } from "./nativeMedia";
+import { phoneStorage } from "./lite/storage.svelte";
+import { filesOf, knownFiles } from "./lite/trackFiles";
+import { unplayable as unplayableTracks } from "./lite/unplayable.svelte";
 import {
   countsTowardStats,
   isExternalTrack,
@@ -360,6 +371,17 @@ function loadPersistedSessionQueue(accountId: string): PersistedSessionQueue | n
   } catch {
     return null;
   }
+}
+
+/** What the Android shell shows of a queued track. */
+function nativeQueueNames(t: Track) {
+  return {
+    path: t.rel_path,
+    title: t.title,
+    artist: t.artist_name,
+    album: t.external?.sourceName ?? t.album_name,
+    durationMs: Math.max(0, Math.round(t.duration_ms || 0)),
+  };
 }
 
 /** Snapshot fields worth keeping; lyrics can be kilobytes per track. */
@@ -933,13 +955,38 @@ class PlayerController {
       }
       // "Format not supported" (e.g. WMA/AIFF/ALAC in WebKitGTK or Chromium): try
       // the hub's transcoded stream once before calling the file broken.
-      if (
-        errorCode === MediaError.MEDIA_ERR_SRC_NOT_SUPPORTED &&
-        markNeedsTranscode(track.rel_path)
-      ) {
-        transcode = true;
-        this.startAtNext = at > 0 ? { relPath: track.rel_path, time: at } : null;
-        return;
+      let unplayable = false;
+      if (errorCode === MediaError.MEDIA_ERR_SRC_NOT_SUPPORTED) {
+        if (edition.transcode) {
+          if (markNeedsTranscode(track.rel_path)) {
+            transcode = true;
+            this.startAtNext = at > 0 ? { relPath: track.rel_path, time: at } : null;
+            return;
+          }
+        } else if (await this.fileIsThere(track)) {
+          // Nobody converts it here: say what it is, once and for its row too.
+          unplayableTracks.note(track.rel_path);
+          unplayable = true;
+        }
+        if (gen !== this.loadGen || this.current?.rel_path !== track.rel_path) return;
+      }
+      if (edition.musicFolder && !unplayable && !isExternalTrack(track)) {
+        const away = await phoneStorage.outOfReach();
+        if (gen !== this.loadGen || this.current?.rel_path !== track.rel_path) return;
+        if (away) {
+          // The card is out, or the access was taken back: every track would fail like
+          // this one. The page says so and how to fix it; the queue waits here.
+          nativeLog("the music folder cannot be reached: stopping");
+          this.expectPause("error");
+          this.playRetry = false;
+          this.deck0.pause();
+          this.deck1.pause();
+          this.playing = false;
+          this.syncMediaPlaybackState();
+          this.emit();
+          if (wantPlay) toasts.error(t("lite.player.outOfReach"), { key: "player-track-skipped" });
+          return;
+        }
       }
       // A live stream broke off, or its station is still away since it did.
       const r = this.networkReloads;
@@ -988,9 +1035,8 @@ class PlayerController {
         });
         return;
       }
-      toasts.error(t("core.player.trackSkipped", { title: track.title }), {
-        key: "player-track-skipped",
-      });
+      const why = unplayable ? "lite.player.unplayable" : "core.player.trackSkipped";
+      toasts.error(t(why, { title: track.title }), { key: "player-track-skipped" });
       skipTo = this.nextIndexAfterFailure();
       if (skipTo == null) {
         this.playing = false;
@@ -1234,6 +1280,20 @@ class PlayerController {
       return true;
     } catch (e) {
       return !(e instanceof ApiError && e.offline);
+    }
+  }
+
+  /** The hub can read the file: what failed is the format, not a card taken out. */
+  private async fileIsThere(track: Track): Promise<boolean> {
+    if (isExternalTrack(track)) return false;
+    try {
+      const res = await fetch(directMediaUrl(track.rel_path), {
+        method: "HEAD",
+        signal: AbortSignal.timeout(MEDIA_ERROR_PROBE_MS),
+      });
+      return res.ok;
+    } catch {
+      return false;
     }
   }
 
@@ -1668,20 +1728,44 @@ class PlayerController {
     // A few tracks back and a long drive ahead: not thousands of them each time.
     const from = Math.max(0, this.index - NATIVE_QUEUE_BACK);
     const slice = this.queue.slice(from, this.index + NATIVE_QUEUE_AHEAD);
+    // Around again only if the list the shell has is the whole queue.
+    const repeat = this.repeat === "all" && slice.length < this.queue.length ? "off" : this.repeat;
+    if (edition.musicFolder) {
+      this.leaveFilesToShell(slice, this.index - from, repeat);
+      return;
+    }
     pushNativeQueue(
       slice.map((t) => ({
-        path: t.rel_path,
+        ...nativeQueueNames(t),
         url: absoluteUrl(mediaUrl(t.rel_path)),
-        title: t.title,
-        artist: t.artist_name,
-        album: t.external?.sourceName ?? t.album_name,
         artwork: absoluteUrl(coverUrlFor(t, 256) ?? ""),
-        durationMs: Math.max(0, Math.round(t.duration_ms || 0)),
       })),
       this.index - from,
-      // Around again only if the list the shell has is the whole queue.
-      this.repeat === "all" && slice.length < this.queue.length ? "off" : this.repeat,
+      repeat,
     );
+  }
+
+  /**
+   * RE-KORD LITE: the shell plays from the files, because with the app closed there
+   * is no hub to ask. Podcasts are not files, and a format this phone does not play
+   * would only be silence: left out.
+   */
+  private leaveFilesToShell(slice: Track[], index: number, repeat: RepeatMode) {
+    const files = filesOf(slice, () => {
+      this.syncNativeQueue();
+      if (this.current) this.updateMediaSession(this.current);
+    });
+    if (!files) return;
+    const tracks: NativeQueueTrack[] = [];
+    // One left out while it plays: the shell starts from the next.
+    let at = 0;
+    slice.forEach((t, i) => {
+      const f = files[i];
+      if (!f || isUnplayableHere(t.rel_path)) return;
+      if (i < index) at += 1;
+      tracks.push({ ...nativeQueueNames(t), file: f.file, cover: f.cover ?? "" });
+    });
+    pushNativeQueue(tracks, Math.min(at, tracks.length - 1), repeat);
   }
 
   /**
@@ -2192,6 +2276,11 @@ class PlayerController {
     if (track.album_id != null && this.excludedAlbumIds.has(track.album_id))
       return true;
     return false;
+  }
+
+  /** Not to be picked by chance: excluded by the person, or a format this device cannot play. */
+  isLeftOut(track: Track) {
+    return this.isTrackExcluded(track) || isUnplayableHere(track.rel_path);
   }
 
   isAlbumExcluded(albumId: number) {
@@ -2820,14 +2909,14 @@ class PlayerController {
   filterShufflePool(tracks: Track[], seed: Track | null = null) {
     if (seed && this.isTrackExcluded(seed)) return [...tracks];
     return tracks.filter(
-      (t) => (seed != null && t.rel_path === seed.rel_path) || !this.isTrackExcluded(t),
+      (t) => (seed != null && t.rel_path === seed.rel_path) || !this.isLeftOut(t),
     );
   }
 
   private exclusionOpts(respectExclusions = true) {
     return {
       respectExclusions,
-      isExcluded: (t: Track) => this.isTrackExcluded(t),
+      isExcluded: (t: Track) => this.isLeftOut(t),
     };
   }
 
@@ -4002,6 +4091,7 @@ class PlayerController {
       if (
         e instanceof DOMException &&
         e.name === "NotSupportedError" &&
+        edition.transcode &&
         !isAccessKeyRefused(getServerBaseUrl())
       ) {
         markNeedsTranscode(path);
@@ -4369,6 +4459,7 @@ class PlayerController {
       hasCover: coverUrlFor(track) != null,
       coverVersion: track.cover_version ?? null,
       artworkUrl: external ? coverUrlFor(track, 256) : null,
+      coverFile: edition.musicFolder ? knownFiles(track)?.cover : null,
     });
     setMediaSessionPlaybackState(this.playing ? "playing" : "paused");
     this.syncMediaPosition(true);

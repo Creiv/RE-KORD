@@ -98,6 +98,10 @@ are needed to ask for the key.
   count. Counters are in memory and never logged. **Trade-off:** since a right guess is
   answered at once, the lock does not slow down guessing; the protection against guessing
   is the key itself (its length and the weak-key rule above).
+- **RE-KORD LITE** (Android) has its hub inside the app, on `127.0.0.1` only. Other apps of
+  the phone can reach that address, so it always has a key: a random one at each start, kept
+  in memory and never saved, shown, logged or put in a backup. It cannot be changed or turned
+  off, and a restored backup does not replace it.
 - Clients up to 5.2.0 do not know about the key and cannot connect to a hub that has one.
 
 ### Network binding

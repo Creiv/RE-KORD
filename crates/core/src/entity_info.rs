@@ -102,13 +102,17 @@ fn album_segment<'a>(artist: &str, album: &'a str) -> &'a str {
 
 fn resolve_dirs(
     root: &Path,
+    db: Option<&Db>,
     artist: &str,
     album: Option<&str>,
 ) -> Result<(PathBuf, Option<PathBuf>)> {
     if artist.trim().is_empty() {
         return Err(MetaError::artist_required().err());
     }
-    let artist_seg = safe_seg(artist)?;
+    if let Some(db) = db.filter(|db| db.grouped_by_tags()) {
+        return resolve_by_tags(root, db, artist, album);
+    }
+    let artist_seg = artist_seg(db, artist)?;
     let artist_dir = root.join(&artist_seg);
     if !artist_dir.is_dir() || !under_root(&artist_dir, root) {
         return Err(MetaError::artist_not_found().err());
@@ -122,6 +126,44 @@ fn resolve_dirs(
         return Err(MetaError::album_not_found().err());
     }
     Ok((artist_dir, Some(album_dir)))
+}
+
+/// First level of the keys of an artist's albums.
+fn artist_seg(db: Option<&Db>, artist: &str) -> Result<String> {
+    if db.is_some_and(Db::grouped_by_tags) {
+        return Ok(crate::places::key_segment(artist));
+    }
+    safe_seg(artist)
+}
+
+/// [`resolve_dirs`] in a library grouped by tags: names and keys come from the
+/// catalog, folders from [`crate::places`].
+fn resolve_by_tags(
+    root: &Path,
+    db: &Db,
+    artist: &str,
+    album: Option<&str>,
+) -> Result<(PathBuf, Option<PathBuf>)> {
+    let artist_seg = crate::places::key_segment(artist);
+    let known = db
+        .album_keys()?
+        .iter()
+        .any(|a| a.folder_key.split('/').next() == Some(&artist_seg));
+    if !known {
+        return Err(MetaError::artist_not_found().err());
+    }
+    let artist_dir = crate::places::artist_home(root, &artist_seg);
+    let Some(album) = album.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Ok((artist_dir, None));
+    };
+    let key = if album.contains('/') {
+        album.to_string()
+    } else {
+        format!("{artist_seg}/{}", crate::places::key_segment(album))
+    };
+    let home = crate::places::album_home(db, root, &key)?
+        .ok_or_else(|| MetaError::album_not_found().err())?;
+    Ok((artist_dir, Some(home)))
 }
 
 fn str_field(obj: &serde_json::Map<String, Value>, key: &str, max: usize) -> Option<String> {
@@ -223,15 +265,16 @@ pub fn load_album_info_items(album_dir: &Path) -> Vec<EntityInfoItem> {
 
 pub fn get_entity_info(
     music_root: &Path,
+    db: Option<&Db>,
     artist: &str,
     album: Option<&str>,
 ) -> Result<EntityInfoBundle> {
     if album.map(str::trim) == Some(LOOSE_ALBUM_KEY) {
         // Loose tracks have no album folder: nothing stored, not an error.
-        resolve_dirs(music_root, artist, None)?;
+        resolve_dirs(music_root, db, artist, None)?;
         return Ok(EntityInfoBundle::default());
     }
-    let (artist_dir, album_dir) = resolve_dirs(music_root, artist, album)?;
+    let (artist_dir, album_dir) = resolve_dirs(music_root, db, artist, album)?;
     if let Some(album_dir) = album_dir {
         return Ok(EntityInfoBundle {
             items: load_album_info_items(&album_dir),
@@ -355,11 +398,16 @@ fn apply_mutation(prev: Vec<EntityInfoItem>, req: &EntityInfoSaveRequest, now: &
 
 /// Add / remove / edit items (no photo download; see
 /// [`save_entity_info_full`]). Blocking filesystem work.
-pub fn save_entity_info(music_root: &Path, req: EntityInfoSaveRequest) -> Result<EntityInfoBundle> {
+pub fn save_entity_info(
+    music_root: &Path,
+    db: Option<&Db>,
+    req: EntityInfoSaveRequest,
+) -> Result<EntityInfoBundle> {
     if req.album.as_deref().map(str::trim) == Some(LOOSE_ALBUM_KEY) {
         return Err(MetaError::invalid_request("loose tracks have no album folder").err());
     }
-    let (artist_dir, album_dir_opt) = resolve_dirs(music_root, &req.artist, req.album.as_deref())?;
+    let (artist_dir, album_dir_opt) =
+        resolve_dirs(music_root, db, &req.artist, req.album.as_deref())?;
     let now = chrono::Utc::now().to_rfc3339();
 
     if let Some(album_dir) = album_dir_opt {
@@ -469,6 +517,7 @@ pub async fn save_artist_image_from_url(artist_dir: &Path, url: &str) -> Result<
 /// in `imageError`.
 pub async fn save_entity_info_full(
     music_root: &Path,
+    db: Option<&Db>,
     req: EntityInfoSaveRequest,
 ) -> Result<EntityInfoBundle> {
     let image_url = req
@@ -484,9 +533,11 @@ pub async fn save_entity_info_full(
         .map(str::trim)
         .is_none_or(str::is_empty);
     let root = music_root.to_path_buf();
-    let mut bundle = tokio::task::spawn_blocking(move || save_entity_info(&root, req)).await??;
+    let own = db.cloned();
+    let save = move || save_entity_info(&root, own.as_ref(), req);
+    let mut bundle = tokio::task::spawn_blocking(save).await??;
     if let (Some(url), true) = (image_url, artist_level && !bundle.items.is_empty()) {
-        let dir = resolve_artist_dir(music_root, &artist)?;
+        let dir = resolve_artist_dir(music_root, db, &artist)?;
         match save_artist_image_from_url(&dir, &url).await {
             Ok(name) => bundle.image = Some(name),
             Err(e) => {
@@ -499,8 +550,8 @@ pub async fn save_entity_info_full(
     Ok(bundle)
 }
 
-pub fn resolve_artist_dir(music_root: &Path, artist: &str) -> Result<PathBuf> {
-    let (artist_dir, _) = resolve_dirs(music_root, artist, None)?;
+pub fn resolve_artist_dir(music_root: &Path, db: Option<&Db>, artist: &str) -> Result<PathBuf> {
+    let (artist_dir, _) = resolve_dirs(music_root, db, artist, None)?;
     Ok(artist_dir)
 }
 
@@ -513,13 +564,14 @@ pub fn resolve_artist_dir(music_root: &Path, artist: &str) -> Result<PathBuf> {
 /// folders exist. Partial results come with per-source `errors`.
 pub async fn search_entity_info(
     music_root: Option<&Path>,
+    db: Option<&Db>,
     opts: &EntitySearchOptions,
     folder_artist: Option<&str>,
     folder_album: Option<&str>,
 ) -> Result<crate::metadata::entity_search::EntitySearchResult> {
     let mut res = search_entity_sources(opts).await?;
     if let (Some(root), Some(artist)) = (music_root, folder_artist.or(Some(opts.artist.as_str()))) {
-        if let Ok(bundle) = get_entity_info(root, artist, folder_album) {
+        if let Ok(bundle) = get_entity_info(root, db, artist, folder_album) {
             mark_saved(&mut res.candidates, &bundle.items);
         }
     }
@@ -564,8 +616,24 @@ pub struct BatchTarget {
 
 /// Album folders of an artist (sub-directories, hidden / reserved skipped),
 /// in natural order.
-pub fn artist_album_folders(music_root: &Path, artist: &str) -> Result<Vec<String>> {
-    let dir = resolve_artist_dir(music_root, artist)?;
+pub fn artist_album_folders(
+    music_root: &Path,
+    db: Option<&Db>,
+    artist: &str,
+) -> Result<Vec<String>> {
+    let dir = resolve_artist_dir(music_root, db, artist)?;
+    if let Some(db) = db.filter(|db| db.grouped_by_tags()) {
+        let prefix = format!("{artist}/");
+        let mut out: Vec<String> = db
+            .album_keys()?
+            .iter()
+            .filter_map(|a| a.folder_key.strip_prefix(&prefix))
+            .filter(|album| *album != crate::layout::LOOSE_ALBUM_FOLDER)
+            .map(str::to_string)
+            .collect();
+        out.sort_by(|a, b| crate::db::nat_cmp(&a.to_lowercase(), &b.to_lowercase()));
+        return Ok(out);
+    }
     let mut out: Vec<String> = fs::read_dir(&dir)?
         .flatten()
         .filter(|e| e.path().is_dir())
@@ -588,9 +656,9 @@ pub fn batch_targets(
     artist: &str,
     scope: &BatchScope,
 ) -> Result<Vec<BatchTarget>> {
-    let artist_seg = safe_seg(artist)?;
+    let artist_seg = artist_seg(db, artist)?;
     let folders: Vec<String> = match scope {
-        BatchScope::Artist => artist_album_folders(music_root, &artist_seg)?,
+        BatchScope::Artist => artist_album_folders(music_root, db, &artist_seg)?,
         BatchScope::Albums(list) => list
             .iter()
             .map(|a| album_segment(&artist_seg, a).to_string())
@@ -679,7 +747,7 @@ pub async fn batch_search_entity_info(
     let total = targets.len();
     let mut rows = Vec::with_capacity(total);
     for (i, t) in targets.into_iter().enumerate() {
-        let saved = get_entity_info(music_root, artist, t.album.as_deref());
+        let saved = get_entity_info(music_root, db, artist, t.album.as_deref());
         let row = match saved {
             Err(e) => BatchSearchRow {
                 target: t.clone(),
@@ -761,10 +829,11 @@ pub struct BatchSaveResult {
 /// the others.
 pub async fn batch_save_entity_info(
     music_root: &Path,
+    db: Option<&Db>,
     artist: &str,
     rows: Vec<BatchSaveRow>,
 ) -> Result<Vec<BatchSaveResult>> {
-    let artist_seg = safe_seg(artist)?;
+    let artist_seg = artist_seg(db, artist)?;
     let mut out = Vec::with_capacity(rows.len());
     for row in rows {
         let album = row
@@ -784,7 +853,7 @@ pub async fn batch_save_entity_info(
             edit: row.edit,
             image_url: row.image_url,
         };
-        match save_entity_info_full(music_root, req).await {
+        match save_entity_info_full(music_root, db, req).await {
             Ok(b) => out.push(BatchSaveResult {
                 key,
                 album,
@@ -853,7 +922,7 @@ pub async fn batch_search_and_save_entity_info(
             ..Default::default()
         });
     }
-    let mut out = batch_save_entity_info(music_root, artist, save_rows).await?;
+    let mut out = batch_save_entity_info(music_root, db, artist, save_rows).await?;
     out.extend(failed);
     Ok(out)
 }
@@ -885,14 +954,14 @@ mod tests {
             r#"{"title":"Exuvia","info":{"lang":"it","text":"Un album sulla muta."}}"#,
         )
         .unwrap();
-        let a = get_entity_info(&root, "Caparezza", Some("Exuvia")).unwrap();
-        let b = get_entity_info(&root, "Caparezza", Some("Exuvia")).unwrap();
+        let a = get_entity_info(&root, None, "Caparezza", Some("Exuvia")).unwrap();
+        let b = get_entity_info(&root, None, "Caparezza", Some("Exuvia")).unwrap();
         assert_eq!(a.items.len(), 1);
         assert_eq!(a.items[0].id, b.items[0].id, "id stable across reads");
         // Saving migrates into kord-albuminfo.json/infoItems with the same id.
         let mut r = req(Some("Exuvia"));
         r.add = vec![json!({"lang": "it", "text": "Un album sulla muta!"})]; // duplicate text
-        let saved = save_entity_info(&root, r).unwrap();
+        let saved = save_entity_info(&root, None, r).unwrap();
         assert_eq!(saved.items.len(), 1);
         use crate::metadata::sidecar::FILE_ALBUM;
         assert_eq!(saved.duplicates, Some(1));
@@ -912,7 +981,7 @@ mod tests {
             json!({"lang": "it", "text": "Caparezza  è un rapper di Molfetta"}),
             json!({"lang": "it", "text": "Ha vinto molte Targhe Tenco."}),
         ];
-        let b = save_entity_info(&root, r).unwrap();
+        let b = save_entity_info(&root, None, r).unwrap();
         assert_eq!((b.added, b.duplicates), (Some(2), Some(1)));
         assert_eq!(b.items[0].source.as_deref(), Some("wikipedia"));
         assert_eq!(b.items[0].image_url.as_deref(), Some("https://x/y.jpg"));
@@ -923,13 +992,13 @@ mod tests {
             text: Some("Ha vinto quattro Targhe Tenco.".into()),
             title: Some("Premi".into()),
         }];
-        let b = save_entity_info(&root, r).unwrap();
+        let b = save_entity_info(&root, None, r).unwrap();
         assert_eq!(b.edited, Some(1));
         assert_eq!(b.items[1].text, "Ha vinto quattro Targhe Tenco.");
         assert_eq!(b.items[1].id, id, "edit keeps the id");
         let mut r = req(None);
         r.remove_ids = b.items.iter().map(|i| i.id.clone()).collect();
-        let b = save_entity_info(&root, r).unwrap();
+        let b = save_entity_info(&root, None, r).unwrap();
         assert!(b.items.is_empty());
         assert!(!root.join("Caparezza").join(FILE_ARTIST_INFO).exists());
         let _ = fs::remove_dir_all(&root);
@@ -940,17 +1009,19 @@ mod tests {
         let root = tmp();
         fs::create_dir_all(root.join("Caparezza/From Zero: A Cappellas")).unwrap();
         fs::create_dir_all(root.join("Caparezza/...Baby One More Time")).unwrap();
-        assert!(get_entity_info(&root, "Caparezza", Some("From Zero: A Cappellas")).is_ok());
-        assert!(get_entity_info(&root, "Caparezza", Some("...Baby One More Time")).is_ok());
-        assert!(get_entity_info(&root, "Caparezza", Some("Caparezza/Exuvia")).is_ok());
-        assert!(get_entity_info(&root, "Caparezza", Some("..")).is_err());
-        assert!(get_entity_info(&root, "Caparezza", Some("../Caparezza")).is_err());
-        assert!(get_entity_info(&root, "Caparezza", Some(LOOSE_ALBUM_KEY))
-            .unwrap()
-            .items
-            .is_empty());
+        assert!(get_entity_info(&root, None, "Caparezza", Some("From Zero: A Cappellas")).is_ok());
+        assert!(get_entity_info(&root, None, "Caparezza", Some("...Baby One More Time")).is_ok());
+        assert!(get_entity_info(&root, None, "Caparezza", Some("Caparezza/Exuvia")).is_ok());
+        assert!(get_entity_info(&root, None, "Caparezza", Some("..")).is_err());
+        assert!(get_entity_info(&root, None, "Caparezza", Some("../Caparezza")).is_err());
+        assert!(
+            get_entity_info(&root, None, "Caparezza", Some(LOOSE_ALBUM_KEY))
+                .unwrap()
+                .items
+                .is_empty()
+        );
         let (_, code, _) = crate::metadata::error::classify(
-            &get_entity_info(&root, "Caparezza", Some("Nope")).unwrap_err(),
+            &get_entity_info(&root, None, "Caparezza", Some("Nope")).unwrap_err(),
         );
         assert_eq!(code, "album_not_found");
         let t = batch_targets(&root, None, "Caparezza", &BatchScope::Artist).unwrap();

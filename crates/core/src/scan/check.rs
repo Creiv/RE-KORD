@@ -23,7 +23,13 @@ pub fn finds_changes(db: &Db, music_root: &Path) -> Result<bool> {
     // their real path, so there is no need to open them.
     layout.preferred_layout = PreferredLayout::default();
     layout.fallbacks.clear();
-    let collected = collect_groups(&root, &layout)?;
+    let by_tags = db.grouped_by_tags();
+    let collected = if by_tags {
+        // Every file by itself: what is grouped comes after, from the catalog.
+        super::by_tags::one_group(&root)?
+    } else {
+        collect_groups(&root, &layout)?
+    };
     let mut known = db.indexed_files()?;
     let stored = db.album_folder_covers()?;
     // Loose tracks can share the key of a real "Tracks" folder: as in a scan,
@@ -54,6 +60,27 @@ pub fn finds_changes(db: &Db, music_root: &Path) -> Result<bool> {
         // the root can miss here, under a name that comes from the tags.
         if stored.get(folder_key).is_some_and(|cover| found != *cover) {
             return changed(dir);
+        }
+    }
+    if by_tags {
+        // No file changed: the catalog knows the tags of them all.
+        let groups = super::by_tags::collect(
+            db,
+            &root,
+            &layout,
+            &Default::default(),
+            None,
+            &mut Default::default(),
+        )?
+        .groups;
+        for (key, dir) in groups
+            .iter()
+            .filter_map(|g| Some((&g.folder_key, g.cover_dir.as_deref()?)))
+        {
+            let found = find_cover_in_dir(dir).and_then(|p| crate::db::cover_version_of(&p));
+            if stored.get(key).is_some_and(|cover| found != *cover) {
+                return changed(dir);
+            }
         }
     }
     // Not listed: gone, or in a folder that could not be read this time.

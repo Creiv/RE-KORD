@@ -12,6 +12,7 @@ pub mod diagnostics;
 pub mod disk_space;
 pub mod download_tags;
 pub mod downloads;
+pub mod edition;
 pub mod embedded;
 pub mod entity_info;
 pub mod errors;
@@ -19,6 +20,7 @@ pub mod events;
 pub mod jobs;
 pub mod js_runtime;
 pub mod layout;
+pub mod lite_hub;
 pub mod logging;
 pub mod media;
 pub mod metadata;
@@ -28,8 +30,10 @@ pub mod net;
 pub mod origin;
 pub mod path_util;
 pub mod perm;
+pub(crate) mod places;
 pub mod podcasts;
 pub mod power;
+pub mod relocate;
 pub mod remote_access;
 pub mod scan;
 pub mod selection;
@@ -354,6 +358,15 @@ pub struct HubOptions {
     pub data_dir: std::path::PathBuf,
     pub client_ui_dir: Option<std::path::PathBuf>,
     pub admin_ui_dir: Option<std::path::PathBuf>,
+    /// Already listening: `bind` only says where. Whoever opened it (port 0) knows
+    /// the address before the hub is ready.
+    pub listener: Option<std::sync::Arc<std::net::TcpListener>>,
+    /// The key of the app this hub belongs to. It goes before `REKORD_ACCESS_KEY`
+    /// and the saved one, and nothing replaces it while the hub runs.
+    pub session_key: Option<access_key::SessionKey>,
+    pub edition: edition::Edition,
+    /// Where scratch files go (the data folder without it).
+    pub cache_dir: Option<std::path::PathBuf>,
 }
 
 impl Default for HubOptions {
@@ -363,6 +376,10 @@ impl Default for HubOptions {
             data_dir: AppConfig::default_data_dir(),
             client_ui_dir: None,
             admin_ui_dir: None,
+            listener: None,
+            session_key: None,
+            edition: edition::Edition::default(),
+            cache_dir: None,
         }
     }
 }
@@ -383,7 +400,10 @@ pub fn prepare_hub_state(
             .map(PathBuf::from)
     });
     // Fail closed before touching anything: a set but unusable key stops the hub.
-    let access_key = access_key::gate_from_env()?;
+    let access_key = match &opts.session_key {
+        Some(_) => None,
+        None => access_key::gate_from_env()?,
+    };
     let mut config = AppConfig::resolve(Some(opts.data_dir.clone()), opts.bind, manifest);
     config.ensure_dirs()?;
     modules::write_default_manifest(&config.modules_manifest)?;
@@ -397,8 +417,14 @@ pub fn prepare_hub_state(
         "starting RE-KORD hub"
     );
     let saved_digest = config.read_access_key_digest();
-    let state = AppState::new(config, registry)?;
-    if let Some(gate) = access_key {
+    let mut state = AppState::new(config, registry)?;
+    state.edition = opts.edition;
+    state.cache_dir = opts.cache_dir.clone();
+    if let Some(key) = &opts.session_key {
+        state
+            .access_key
+            .set(key.gate(), access_key::KeySource::Session);
+    } else if let Some(gate) = access_key {
         info!("access key required on /api and /media (REKORD_ACCESS_KEY)");
         state.access_key.set(gate, access_key::KeySource::Env);
     } else if let Some(hex) = saved_digest {
@@ -422,11 +448,28 @@ pub async fn run_hub(
     shutdown: impl Future<Output = ()> + Send + 'static,
 ) -> Result<()> {
     let state = prepare_hub_state(&opts, None, None)?;
+    run_prepared_hub(state, opts, shutdown).await
+}
+
+/// [`run_hub`] on a state prepared before, with the same options.
+pub async fn run_prepared_hub(
+    state: AppState,
+    opts: HubOptions,
+    shutdown: impl Future<Output = ()> + Send + 'static,
+) -> Result<()> {
     let ui = UiDirs {
-        client: opts.client_ui_dir.clone(),
-        admin: opts.admin_ui_dir.clone(),
+        client: opts.client_ui_dir,
+        admin: opts.admin_ui_dir,
     };
-    serve_with_shutdown(state, opts.bind, ui, shutdown).await
+    let listener = match opts.listener {
+        Some(open) => {
+            let std = std::sync::Arc::try_unwrap(open).or_else(|open| open.try_clone())?;
+            std.set_nonblocking(true)?;
+            tokio::net::TcpListener::from_std(std)?
+        }
+        None => tokio::net::TcpListener::bind(opts.bind).await?,
+    };
+    serve_on(state, listener, ui, shutdown).await
 }
 
 /// Resolves on Ctrl-C, or SIGTERM on Unix.
@@ -506,11 +549,24 @@ pub async fn serve_with_shutdown(
 ) -> Result<()> {
     // First: with the port taken nothing below may start for a hub that ends here.
     let listener = tokio::net::TcpListener::bind(addr).await?;
+    serve_on(state, listener, ui, shutdown).await
+}
+
+async fn serve_on(
+    state: AppState,
+    listener: tokio::net::TcpListener,
+    ui: UiDirs,
+    shutdown: impl Future<Output = ()> + Send + 'static,
+) -> Result<()> {
+    let addr = listener.local_addr()?;
     // Index library in the background when music_root is set but never scanned,
     // so client/admin UIs don't open against an empty DB until a manual scan.
     state.spawn_initial_scan_if_needed();
-    // Probe yt-dlp / ffmpeg / cloudflared versions in the background.
-    tools::spawn_warmup(&state.config.lock_or_recover().clone());
+    // Probe yt-dlp / ffmpeg / cloudflared versions in the background. A phone has
+    // none of them.
+    if !state.edition.is_lite() {
+        tools::spawn_warmup(&state.config.lock_or_recover().clone());
+    }
     // Finds what changed on disk while the hub was off, too.
     watcher::start(&state);
     thumbs::spawn_backfill(&state);

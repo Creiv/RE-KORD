@@ -14,6 +14,7 @@
   import { setSelectedAccountId } from "./lib/account";
   import { connectGate } from "./lib/connect.svelte";
   import { getServerBaseUrl, setServerBaseUrl } from "./lib/config";
+  import { edition } from "./lib/edition";
   import { noteHub } from "./lib/hubScope";
   import { t } from "./lib/i18n.svelte";
   import { player } from "./lib/player";
@@ -34,7 +35,8 @@
   onMount(() => {
     const unbindPlayer = session.bindPlayer();
     const unbindWindow = session.bindWindow();
-    session.restoreOnDevice();
+    // The hub inside the app has no address yet: `bootstrap` does it once it has.
+    if (edition.remoteHub) session.restoreOnDevice();
     void connectGate.decideOnStart().then((ready) => {
       // A hub that wants an access key starts the app once it is accepted.
       if (ready && connectGate.phase === "app") start();
@@ -79,6 +81,15 @@
   <!-- Startup probe, usually a few milliseconds: at first only the logo;
        bar and hints appear if the wait gets longer. -->
   <BootSplash />
+{:else if connectGate.phase === "first-start"}
+  {#await import("./components/lite/FirstStart.svelte") then { default: FirstStart }}
+    <FirstStart
+      onready={() => {
+        connectGate.close();
+        start();
+      }}
+    />
+  {/await}
 {:else}
   <!-- A key asked for while the app runs (rotated on the hub, Settings ›
        Change), or another hub to choose, covers the app instead of replacing

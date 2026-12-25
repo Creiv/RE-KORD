@@ -207,6 +207,8 @@ pub fn search_dirs(music_root: &Path, q: &str, limit: usize) -> Result<(Vec<FsSe
 pub struct DeletedAudio {
     pub deleted: Vec<String>,
     pub skipped: Vec<String>,
+    /// Some were skipped because the music folder cannot be written.
+    pub read_only: bool,
 }
 
 /// Deletes single audio files inside the library.
@@ -256,7 +258,10 @@ pub fn delete_tracks(
         }
         match fs::remove_file(&abs) {
             Ok(()) => out.deleted.push(rel),
-            Err(_) => out.skipped.push(rel),
+            Err(e) => {
+                out.read_only |= crate::metadata::error::is_read_only(&e);
+                out.skipped.push(rel);
+            }
         }
     }
     out
@@ -292,6 +297,69 @@ pub fn delete_album_folder(music_root: &Path, album_rel: &str) -> Result<Deleted
     Ok(DeletedAlbumFolder {
         folder: rel,
         deleted,
+    })
+}
+
+/// The same for an album made by the tags of its files: they may lie among
+/// others, so they are deleted one by one, with the cover and the sidecars the
+/// album keeps for itself. A folder left empty goes too.
+pub fn delete_tagged_album(
+    db: &crate::db::Db,
+    music_root: &Path,
+    album_key: &str,
+) -> Result<DeletedAlbumFolder> {
+    let key = safe_rel_path(album_key)?;
+    let Some(home) = crate::places::album_home(db, music_root, &key)? else {
+        bail!("album folder not found");
+    };
+    let files: Vec<(String, Option<PathBuf>)> = db
+        .tracks_by_album_folder(&key)?
+        .into_iter()
+        .map(|t| {
+            let file = db.track_file_path_by_rel(&t.rel_path).ok().flatten();
+            (t.rel_path, file)
+        })
+        .collect();
+    let rels: Vec<String> = files.iter().map(|(rel, _)| rel.clone()).collect();
+    let file_of = |rel: &str| {
+        let found = files.iter().find(|(r, _)| r == rel)?;
+        found.1.clone()
+    };
+    let report = delete_tracks(music_root, &rels, file_of);
+    if report.deleted.is_empty() {
+        if report.read_only {
+            return Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied).into());
+        }
+        bail!("no audio files in album folder");
+    }
+    if report.skipped.is_empty() {
+        for entry in fs::read_dir(&home).into_iter().flatten().flatten() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if crate::cover::is_cover_name(&name)
+                || crate::metadata::sidecar::is_sidecar_name(&name)
+            {
+                let _ = crate::watcher::own_remove(&entry.path());
+            }
+        }
+        // Discs first. Only empty ones: `remove_dir` says no to the others.
+        let mut dirs: Vec<PathBuf> = files
+            .iter()
+            .filter_map(|(rel, _)| music_root.join(rel).parent().map(Path::to_path_buf))
+            .filter(|dir| dir != music_root)
+            .collect();
+        dirs.push(home);
+        dirs.sort_by_key(|dir| std::cmp::Reverse(dir.components().count()));
+        dirs.dedup();
+        for dir in dirs {
+            let name = dir.file_name().unwrap_or_default().to_string_lossy();
+            if !crate::scan::is_common_folder(&name) {
+                let _ = fs::remove_dir(&dir);
+            }
+        }
+    }
+    Ok(DeletedAlbumFolder {
+        folder: key,
+        deleted: report.deleted,
     })
 }
 

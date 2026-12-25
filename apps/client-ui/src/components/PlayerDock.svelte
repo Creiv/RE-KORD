@@ -5,6 +5,7 @@
   import { isExternalTrack, isLiveTrack } from "../lib/externalItems";
   import { watchDown } from "../lib/breakpoints";
   import { castController } from "../lib/cast/castController.svelte";
+  import { edition } from "../lib/edition";
   import CastButton from "./cast/CastButton.svelte";
   import CastIcon from "./cast/CastIcon.svelte";
   import { t } from "../lib/i18n.svelte";
@@ -75,6 +76,7 @@
 
   onMount(() => {
     // The Cast SDK is fetched lazily: keep it off the startup path.
+    if (!edition.cast) return;
     const id = window.setTimeout(() => castController.init(), 1500);
     return () => window.clearTimeout(id);
   });
@@ -416,7 +418,7 @@
         </div>
 
         <div class="rail-end">
-          <CastButton />
+          {#if edition.cast}<CastButton />{/if}
           <SleepTimerControl />
           <IconButton label={t("player.radio")} disabled={external} onclick={onradio}>
             <UiIcon name="radio" />

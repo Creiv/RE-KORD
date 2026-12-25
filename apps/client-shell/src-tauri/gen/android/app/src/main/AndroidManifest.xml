@@ -1,6 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
-<manifest xmlns:android="http://schemas.android.com/apk/res/android"
-    xmlns:tools="http://schemas.android.com/tools">
+<!--
+  Common to the two apps of this project: the Client (src/client) and RE-KORD LITE
+  (src/lite) each add their own part. See REKORD_ANDROID_APP in build.gradle.kts.
+-->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <uses-permission android:name="android.permission.INTERNET" />
 
     <!--
@@ -27,18 +30,6 @@
     -->
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
 
-    <!--
-      Camera for scanning the hub's QR code (barcode-scanner plugin). The plugin
-      already declares it, but together with a *required* camera.any feature: on the
-      Play Store a TV or tablet without a camera could not install the app.
-      Here it is made optional (the address can always be typed by hand).
-    -->
-    <uses-permission android:name="android.permission.CAMERA" />
-    <uses-feature
-        android:name="android.hardware.camera.any"
-        android:required="false"
-        tools:replace="android:required" />
-    <uses-feature android:name="android.hardware.camera" android:required="false" />
     <!-- TVs have no touchscreen: without this line the Play Store excludes them. -->
     <uses-feature android:name="android.hardware.touchscreen" android:required="false" />
 
@@ -58,13 +49,6 @@
         android:label="@string/app_name"
         android:theme="@style/Theme.rekord_client"
         android:usesCleartextTraffic="${usesCleartextTraffic}">
-        <!--
-          Google Cast (RekordCast.kt): Play Services reads from here the class with
-          the options (Default Media Receiver, Cast SDK notification disabled).
-        -->
-        <meta-data
-            android:name="com.google.android.gms.cast.framework.OPTIONS_PROVIDER_CLASS_NAME"
-            android:value="app.rekord.client.RekordCastOptionsProvider" />
         <activity
             android:configChanges="orientation|keyboardHidden|keyboard|screenSize|locale|smallestScreenSize|screenLayout|uiMode"
             android:launchMode="singleTask"

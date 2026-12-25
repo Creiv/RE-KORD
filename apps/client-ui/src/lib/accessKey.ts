@@ -5,8 +5,10 @@
  * because every lookup goes through the origin of the URL being built. API
  * calls carry it in the `X-Rekord-Access-Key` header; `<audio>`, `<img>`,
  * downloads and Cast cannot send headers, so their URLs carry `accessKey=`
- * (see `config.ts`). Never logged.
+ * (see `config.ts`). Never logged. The key of the hub inside RE-KORD LITE is made
+ * at every start and is kept in memory only.
  */
+import { edition } from "./edition";
 
 export const ACCESS_KEY_HEADER = "X-Rekord-Access-Key";
 export const ACCESS_KEY_QUERY = "accessKey";
@@ -74,10 +76,12 @@ export function getAccessKey(base: string): string | null {
   if (!origin) return null;
   if (cache.has(origin)) return cache.get(origin) ?? null;
   let value: string | null = null;
-  try {
-    value = localStorage.getItem(storageKey(origin)) || null;
-  } catch {
-    value = null;
+  if (edition.remoteHub) {
+    try {
+      value = localStorage.getItem(storageKey(origin)) || null;
+    } catch {
+      value = null;
+    }
   }
   cache.set(origin, value);
   return value;
@@ -88,6 +92,7 @@ export function setAccessKey(base: string, key: string) {
   if (!origin) return;
   cache.set(origin, key);
   refused.delete(origin);
+  if (!edition.remoteHub) return;
   try {
     localStorage.setItem(storageKey(origin), key);
     // A new key is a new thing to warn about before casting.
@@ -153,6 +158,7 @@ export function stripAccessKeyFragment(hash: string): string {
 
 if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
   window.addEventListener("storage", (event: StorageEvent) => {
+    if (!edition.remoteHub) return;
     if (event.key == null || event.key.startsWith(STORAGE_PREFIX)) cache.clear();
   });
 }

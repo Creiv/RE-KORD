@@ -13,8 +13,11 @@ use tracing_subscriber::EnvFilter;
 /// Size at which the file is put aside (`.old`) and started again: with the
 /// previous one it takes twice this at most.
 const FILE_MAX_BYTES: u64 = 1024 * 1024;
+/// `lofty` has a warning for every MP3 without a length in its header: a line per
+/// song at the first scan, and nothing to be done about it.
+const DEFAULT_FILTER: &str = "info,tower_http=info,lofty=error";
 
-/// Start logging, `RUST_LOG` permitting (`info,tower_http=info` without it).
+/// Start logging, `RUST_LOG` permitting ([`DEFAULT_FILTER`] without it).
 /// Called once, before the hub starts. A file that cannot be written does not
 /// keep the hub from starting.
 pub fn init(file: Option<&Path>) {
@@ -35,7 +38,7 @@ fn subscriber(file: Option<CappedFile>) -> impl Subscriber + Send + Sync {
         terminal = terminal.with_ansi(false);
     }
     tracing_subscriber::registry()
-        .with(EnvFilter::try_from_default_env().unwrap_or_else(|_| "info,tower_http=info".into()))
+        .with(EnvFilter::try_from_default_env().unwrap_or_else(|_| DEFAULT_FILTER.into()))
         // Before the terminal: the two share the text of the spans, which the first
         // one writes, and there must be no colour codes in the file.
         .with(file.map(|file| {

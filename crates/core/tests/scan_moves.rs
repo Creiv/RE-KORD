@@ -458,8 +458,7 @@ async fn accounts_left_behind_follow_when_the_hub_starts() {
         let opts = rekord_core::HubOptions {
             bind: "127.0.0.1:0".parse().unwrap(),
             data_dir: hub.data.clone(),
-            client_ui_dir: None,
-            admin_ui_dir: None,
+            ..Default::default()
         };
         rekord_core::prepare_hub_state(&opts, None, None).unwrap();
         let counts = load_user_state(&hub.data, "default").play_counts;

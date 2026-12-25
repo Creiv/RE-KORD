@@ -5,6 +5,7 @@
   import IntegrationList from "../IntegrationList.svelte";
   import IntegrationRow from "../IntegrationRow.svelte";
   import { api, formatBytes, type HubConfig } from "../../lib/api";
+  import { edition } from "../../lib/edition";
   import { fmtDate, fmtRelative, t, tp } from "../../lib/i18n.svelte";
   import { session } from "../../lib/session.svelte";
   import type { SettingsAccounts } from "./settingsAccounts.svelte";
@@ -134,105 +135,114 @@
   </div>
 {/snippet}
 
-<Panel title={t("settings.panel.library")}>
-  <Field label={t("settings.libraryPath")}>
-    <TextInput value={session.stats?.music_root ?? "—"} readonly />
-  </Field>
-  {#if session.stats?.disk_total_bytes != null && session.stats?.disk_available_bytes != null}
-    <Field label={t("settings.libraryDisk")}>
-      <DiskSpaceMeter
-        freeBytes={session.stats.disk_available_bytes}
-        totalBytes={session.stats.disk_total_bytes}
-        label={t("settings.libraryDisk")}
-        valueText={t("settings.libraryDiskValue", {
-          free: formatBytes(session.stats.disk_available_bytes),
-          total: formatBytes(session.stats.disk_total_bytes),
-        })}
-      />
+{#if edition.musicFolder}
+  {#await import("../lite/MusicFolderPanel.svelte") then panel}<panel.default />{/await}
+{:else}
+  <Panel title={t("settings.panel.library")}>
+    <Field label={t("settings.libraryPath")}>
+      <TextInput value={session.stats?.music_root ?? "—"} readonly />
     </Field>
-  {/if}
-  <p class="hint">
-    {t("core.settings.libraryHint", {
-      at: session.stats?.last_scan_at
-        ? `${fmtDate(session.stats.last_scan_at, "datetime")} (${fmtRelative(session.stats.last_scan_at)})`
-        : t("core.settings.neverScanned"),
-    })}
-  </p>
-  <ActionRow>
-    <Button
-      variant="ghost"
-      disabled={!canManageMachine}
-      onclick={() => void session.refreshAll({ rescan: true })}
-      >{t("settings.libraryReload")}</Button
-    >
-  </ActionRow>
-  {#if !canManageMachine}
+    {#if session.stats?.disk_total_bytes != null && session.stats?.disk_available_bytes != null}
+      <Field label={t("settings.libraryDisk")}>
+        <DiskSpaceMeter
+          freeBytes={session.stats.disk_available_bytes}
+          totalBytes={session.stats.disk_total_bytes}
+          label={t("settings.libraryDisk")}
+          valueText={t("settings.libraryDiskValue", {
+            free: formatBytes(session.stats.disk_available_bytes),
+            total: formatBytes(session.stats.disk_total_bytes),
+          })}
+        />
+      </Field>
+    {/if}
     <p class="hint">
-      {t("settings.machineOpsHubOnly")}
-      {" "}
-      <a
-        class="rk-link"
-        href={session.hubPanelUrl}
-        target="_blank"
-        rel="noopener noreferrer">{t("settings.openHubPanel")}</a
-      >
+      {t("core.settings.libraryHint", {
+        at: session.stats?.last_scan_at
+          ? `${fmtDate(session.stats.last_scan_at, "datetime")} (${fmtRelative(session.stats.last_scan_at)})`
+          : t("core.settings.neverScanned"),
+      })}
     </p>
-  {/if}
-</Panel>
+    <ActionRow>
+      <Button
+        variant="ghost"
+        disabled={!canManageMachine}
+        onclick={() => void session.refreshAll({ rescan: true })}
+        >{t("settings.libraryReload")}</Button
+      >
+    </ActionRow>
+    {#if !canManageMachine}
+      <p class="hint">
+        {t("settings.machineOpsHubOnly")}
+        {" "}
+        <a
+          class="rk-link"
+          href={session.hubPanelUrl}
+          target="_blank"
+          rel="noopener noreferrer">{t("settings.openHubPanel")}</a
+        >
+      </p>
+    {/if}
+  </Panel>
+{/if}
+{#if edition.podcastSetup}
+  {#await import("../lite/PodcastSetupPanel.svelte") then panel}<panel.default />{/await}
+{/if}
 <Panel title={t("settings.panel.integrations")} class="settings-integrations-section">
   <IntegrationList>
-    <IntegrationRow
-      title={t("settings.youtubeCookiesHeading")}
-      statusOn={!!hubConfig?.youtubeCookiesConfigured}
-      stretchActions
-      actions={ytActionsOpen ? youtubeActions : undefined}
-    >
-      {#snippet children()}
-        <p class="integration-row__lead">
-          {t("settings.youtubeCookiesLead")}
-        </p>
-        <p class="integration-row__lead">{t("settings.youtubeCookiesHowTo")}</p>
-      {/snippet}
-      {#snippet status()}
-        {#if hubConfig?.youtubeCookiesConfigured}
-          {t("settings.youtubeCookiesActive", {
-            name: hubConfig.youtubeCookiesLabel || "cookies.txt",
-          })}
-          {#if hubConfig.youtubeCookiesUpdatedAt}
-            {" · "}{t("settings.youtubeCookiesUpdated", {
-              when: fmtRelative(hubConfig.youtubeCookiesUpdatedAt),
-            })}
-          {/if}
-          {#if hubConfig.youtubeCookiesEntries != null}
-            {" · "}{tp("settings.youtubeCookiesEntries", hubConfig.youtubeCookiesEntries, {
-              yt: hubConfig.youtubeCookiesYoutubeEntries ?? 0,
-            })}
-          {/if}
-        {:else if hubConfig?.youtubeCookiesPresent}
-          {t("settings.youtubeCookiesInvalid")}
-        {:else}
-          {t("settings.youtubeCookiesMissing")}
-        {/if}
-      {/snippet}
-      {#snippet aside()}
-        {#if hubConfig?.youtubeCookiesConfigured && hubConfig.youtubeCookiesYoutubeEntries === 0}
-          <p class="integration-row__warn">{t("settings.youtubeCookiesNoYoutube")}</p>
-        {/if}
-        {#if hubConfig?.youtubeCookiesLockedByEnv}
-          <p class="integration-row__warn">
-            {t("settings.youtubeCookiesEnvLocked")}
-          </p>
-        {:else if !ctx.isDefaultSessionAccount}
+    {#if edition.downloads}
+      <IntegrationRow
+        title={t("settings.youtubeCookiesHeading")}
+        statusOn={!!hubConfig?.youtubeCookiesConfigured}
+        stretchActions
+        actions={ytActionsOpen ? youtubeActions : undefined}
+      >
+        {#snippet children()}
           <p class="integration-row__lead">
-            {t("settings.defaultAccountOnly")}
+            {t("settings.youtubeCookiesLead")}
           </p>
-        {:else if !canManageMachine || hubConfig?.youtubeCookiesWritable === false}
-          <p class="integration-row__lead">
-            {t("settings.machineOpsHubOnly")}
-          </p>
-        {/if}
-      {/snippet}
-    </IntegrationRow>
+          <p class="integration-row__lead">{t("settings.youtubeCookiesHowTo")}</p>
+        {/snippet}
+        {#snippet status()}
+          {#if hubConfig?.youtubeCookiesConfigured}
+            {t("settings.youtubeCookiesActive", {
+              name: hubConfig.youtubeCookiesLabel || "cookies.txt",
+            })}
+            {#if hubConfig.youtubeCookiesUpdatedAt}
+              {" · "}{t("settings.youtubeCookiesUpdated", {
+                when: fmtRelative(hubConfig.youtubeCookiesUpdatedAt),
+              })}
+            {/if}
+            {#if hubConfig.youtubeCookiesEntries != null}
+              {" · "}{tp("settings.youtubeCookiesEntries", hubConfig.youtubeCookiesEntries, {
+                yt: hubConfig.youtubeCookiesYoutubeEntries ?? 0,
+              })}
+            {/if}
+          {:else if hubConfig?.youtubeCookiesPresent}
+            {t("settings.youtubeCookiesInvalid")}
+          {:else}
+            {t("settings.youtubeCookiesMissing")}
+          {/if}
+        {/snippet}
+        {#snippet aside()}
+          {#if hubConfig?.youtubeCookiesConfigured && hubConfig.youtubeCookiesYoutubeEntries === 0}
+            <p class="integration-row__warn">{t("settings.youtubeCookiesNoYoutube")}</p>
+          {/if}
+          {#if hubConfig?.youtubeCookiesLockedByEnv}
+            <p class="integration-row__warn">
+              {t("settings.youtubeCookiesEnvLocked")}
+            </p>
+          {:else if !ctx.isDefaultSessionAccount}
+            <p class="integration-row__lead">
+              {t("settings.defaultAccountOnly")}
+            </p>
+          {:else if !canManageMachine || hubConfig?.youtubeCookiesWritable === false}
+            <p class="integration-row__lead">
+              {t("settings.machineOpsHubOnly")}
+            </p>
+          {/if}
+        {/snippet}
+      </IntegrationRow>
+    {/if}
 
     <IntegrationRow
       title={t("settings.discogsHeading")}

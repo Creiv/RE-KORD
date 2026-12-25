@@ -1,6 +1,7 @@
 // The subpath keeps the component library out of node tests that load this store.
 import { pluralKey } from "@rekord/ui/plural";
 import it from "../locales/it.json";
+import { edition } from "./edition";
 import {
   loadUserPrefs,
   normalizeLocale,
@@ -21,7 +22,7 @@ type Table = Record<string, string>;
  * chunk; the other languages are separate chunks fetched only when someone
  * uses them (see `ready` / `ensureLocale`).
  */
-const IT_FRAGMENTS = import.meta.glob<Table>("../locales/*/it.json", {
+const IT_FRAGMENTS = import.meta.glob<Table>(["../locales/*/it.json", "!../locales/lite/*"], {
   eager: true,
   import: "default",
 });
@@ -32,12 +33,28 @@ type LazyLocale = Exclude<AppLocale, "it">;
 const LAZY_TABLES: Record<LazyLocale, { base: () => Promise<Table>; fragments: Record<string, () => Promise<Table>> }> = {
   en: {
     base: () => import("../locales/en.json").then((m) => (m.default ?? m) as Table),
-    fragments: import.meta.glob<Table>("../locales/*/en.json", { import: "default" }),
+    fragments: import.meta.glob<Table>(["../locales/*/en.json", "!../locales/lite/*"], {
+      import: "default",
+    }),
   },
   de: {
     base: () => import("../locales/de.json").then((m) => (m.default ?? m) as Table),
-    fragments: import.meta.glob<Table>("../locales/*/de.json", { import: "default" }),
+    fragments: import.meta.glob<Table>(["../locales/*/de.json", "!../locales/lite/*"], {
+      import: "default",
+    }),
   },
+};
+
+/**
+ * RE-KORD LITE speaks to somebody who has a phone with music on it: no hub, no
+ * account. Its table goes over the others (the only one that may repeat their
+ * keys), for its own screens and for what must be said another way there. No
+ * other client loads it.
+ */
+const LITE_TABLES: Record<AppLocale, () => Promise<{ default: Table }>> = {
+  it: () => import("../locales/lite/it.json"),
+  en: () => import("../locales/lite/en.json"),
+  de: () => import("../locales/lite/de.json"),
 };
 
 /** BCP 47 tags for `Intl` (numbers, dates, plural rules, collation). */
@@ -57,20 +74,32 @@ const TABLES: Partial<Record<AppLocale, Table>> = {
   it: mergeTables(Object.values(IT_FRAGMENTS), it as Table),
 };
 
+/** Locales whose table is complete. */
+const loaded = new Set<AppLocale>(edition.lite ? [] : ["it"]);
 const pendingTables = new Map<AppLocale, Promise<void>>();
 
-/** Load a locale's table once (no-op for Italian, which is always there). */
+async function fullTable(locale: AppLocale): Promise<Table> {
+  if (locale === "it") return TABLES.it!;
+  const lazy = LAZY_TABLES[locale];
+  const [base, ...fragments] = await Promise.all([
+    lazy.base(),
+    ...Object.values(lazy.fragments).map((load) => load()),
+  ]);
+  return mergeTables(fragments, base);
+}
+
+/** Load a locale's table once (Italian is always there, but for what LITE says its own way). */
 function loadTable(locale: AppLocale): Promise<void> {
-  if (TABLES[locale]) return Promise.resolve();
+  if (loaded.has(locale)) return Promise.resolve();
   const pending = pendingTables.get(locale);
   if (pending) return pending;
   const task = (async () => {
-    const lazy = LAZY_TABLES[locale as LazyLocale];
-    const [base, ...fragments] = await Promise.all([
-      lazy.base(),
-      ...Object.values(lazy.fragments).map((load) => load()),
+    const [table, own] = await Promise.all([
+      fullTable(locale),
+      edition.lite ? LITE_TABLES[locale]() : null,
     ]);
-    TABLES[locale] = mergeTables(fragments, base);
+    TABLES[locale] = own ? { ...table, ...own.default } : table;
+    loaded.add(locale);
   })().finally(() => pendingTables.delete(locale));
   pendingTables.set(locale, task);
   return task;
@@ -157,7 +186,7 @@ class I18nStore {
   /** Switch to `next` as soon as its table is there (at once for Italian). */
   private ensureLocale(next: AppLocale): Promise<void> {
     this.wanted = next;
-    if (TABLES[next]) {
+    if (loaded.has(next)) {
       this.locale = next;
       return Promise.resolve();
     }

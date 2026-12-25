@@ -14,7 +14,9 @@
     serializeTrackGenres,
     trackGenres,
   } from "../lib/genres";
+  import { edition } from "../lib/edition";
   import { i18n, t, tp } from "../lib/i18n.svelte";
+  import { phoneStorage } from "../lib/lite/storage.svelte";
   import { session } from "../lib/session.svelte";
   import { toasts } from "../lib/toasts.svelte";
   import { trackLyricsKind, wordsMissing } from "../lib/trackLyrics";
@@ -34,6 +36,9 @@
     type TrackMoodId,
   } from "../lib/trackMoods";
   import { loadUserPrefs, patchUserPrefs } from "../lib/userPrefs";
+
+  /** RE-KORD LITE with leave to read only: moods are RE-KORD's own, the rest is written in files. */
+  const locked = $derived(phoneStorage.listenOnly);
 
   let draftTitle = $state("");
   let draftMoods = $state<TrackMoodId[]>([]);
@@ -204,18 +209,24 @@
     try {
       const genre = serializeTrackGenres(draftGenres);
       const releaseDate = draftRelease.trim();
-      await api.trackInfoSave(tr.rel_path, {
-        title: draftTitle.trim() || tr.title,
-        genre: genre ?? "",
-        releaseDate: releaseDate || undefined,
-        ...(lyricsReady ? { lyrics: draftLyrics } : {}),
-      });
+      if (!locked) {
+        await api.trackInfoSave(tr.rel_path, {
+          title: draftTitle.trim() || tr.title,
+          genre: genre ?? "",
+          releaseDate: releaseDate || undefined,
+          ...(lyricsReady ? { lyrics: draftLyrics } : {}),
+        });
+      }
       const prev = { ...loadUserPrefs().trackMoods };
       // Stable key = rel_path (legacy parity / survives a re-scan).
       delete prev[String(tr.id)];
       const trackMoods = { ...prev, [tr.rel_path]: $state.snapshot(draftMoods) };
       patchUserPrefs({ trackMoods });
       session.bumpMoodPrefs();
+      if (locked) {
+        session.closeEdit();
+        return;
+      }
       // Lists, the queue, the player bar and the OS media controls follow.
       session.patchTrack(tr.rel_path, {
         title: draftTitle.trim() || tr.title,
@@ -380,6 +391,11 @@
     }
   }
 
+  /** The question opens under what the dialog shows, and its buttons with it. */
+  function intoView(node: HTMLElement) {
+    node.scrollIntoView({ block: "nearest" });
+  }
+
   async function deleteAlbumFromDisk() {
     const a = session.selectedAlbum;
     if (!a || deleteBusy) return;
@@ -448,6 +464,12 @@
   });
 </script>
 
+{#snippet listenOnly()}
+  {#if edition.musicFolder}
+    {#await import("./lite/ListenOnlyNotice.svelte") then notice}<notice.default />{/await}
+  {/if}
+{/snippet}
+
 <Modal
   open={session.editDialog === "track"}
   eyebrow={t("trackMeta.editEyebrow")}
@@ -459,13 +481,14 @@
   }}
 >
   {#if session.editTrack}
+    {@render listenOnly()}
     <Field label={t("trackMeta.fieldTitle")}>
-      <TextInput bind:value={draftTitle} autocomplete="off" />
+      <TextInput bind:value={draftTitle} autocomplete="off" disabled={locked} />
     </Field>
     <Field label={t("trackMeta.fieldReleaseDate")}>
-      <TextInput type="date" bind:value={draftRelease} />
+      <TextInput type="date" bind:value={draftRelease} disabled={locked} />
     </Field>
-    <div class="meta-field">
+    <fieldset class="meta-field" disabled={locked}>
       <span class="meta-label">{t("trackMeta.fieldGenre")}</span>
       <div class="genre-chips" role="list">
         {#each draftGenres as g (genreLabelKey(g))}
@@ -541,7 +564,7 @@
           {/if}
         {/if}
       </div>
-    </div>
+    </fieldset>
     <div class="meta-field">
       <span class="meta-label meta-label--row">
         <span>{t("trackMeta.fieldMood")}</span>
@@ -574,13 +597,13 @@
         <Button
           variant="ghost"
           class="lyrics-btn"
-          disabled={busy || autoLrcBusy || lyricsFetchBusy || lyricsLoading}
+          disabled={locked || busy || autoLrcBusy || lyricsFetchBusy || lyricsLoading}
           onclick={() => void openLyricsDialog()}>{t("trackMeta.lyricsEditBtn")}</Button
         >
         <Button
           variant="ghost"
           class="lyrics-btn"
-          disabled={busy || autoLrcBusy || lyricsFetchBusy}
+          disabled={locked || busy || autoLrcBusy || lyricsFetchBusy}
           onclick={() => void runAutoLrcQuickSave()}
           >{autoLrcBusy ? t("trackMeta.fetchLrcBusy") : t("trackMeta.fetchLrc")}</Button
         >
@@ -592,7 +615,7 @@
       </div>
     </div>
     {#if deleteAsk}
-      <div class="meta-danger" role="alert">
+      <div class="meta-danger" role="alert" use:intoView>
         <p class="meta-danger__text">{t("trackMeta.deleteWarn")}</p>
         <p class="meta-danger__path">{session.editTrack.rel_path}</p>
         <div class="meta-danger__actions">
@@ -608,7 +631,7 @@
     {#if editError}<p class="warnline" role="alert">{editError}</p>{/if}
   {/if}
   {#snippet footer()}
-    {#if session.editTrack && session.canManageMachine && !deleteAsk}
+    {#if session.editTrack && session.canManageMachine && !deleteAsk && !locked}
       <Button
         variant="ghost"
         tone="danger"
@@ -664,17 +687,18 @@
 >
   {#if session.selectedAlbum}
     {@const a = session.selectedAlbum}
+    {@render listenOnly()}
     <Field label={t("albumMeta.fieldTitle")}>
-      <TextInput bind:value={draftAlbumTitle} autocomplete="off" />
+      <TextInput bind:value={draftAlbumTitle} autocomplete="off" disabled={locked} />
     </Field>
     <Field label={t("albumMeta.fieldReleaseDate")}>
-      <TextInput type="date" bind:value={draftAlbumRelease} />
+      <TextInput type="date" bind:value={draftAlbumRelease} disabled={locked} />
     </Field>
     <Field label={t("albumMeta.fieldLabel")}>
-      <TextInput bind:value={draftAlbumLabel} autocomplete="off" />
+      <TextInput bind:value={draftAlbumLabel} autocomplete="off" disabled={locked} />
     </Field>
     <Field label={t("albumMeta.fieldCountry")}>
-      <TextInput bind:value={draftAlbumCountry} autocomplete="off" />
+      <TextInput bind:value={draftAlbumCountry} autocomplete="off" disabled={locked} />
     </Field>
     <Field label={t("albumMeta.fieldTrackCount")}>
       <TextInput value={String(a.track_count)} readonly />
@@ -707,11 +731,12 @@
       </div>
     {/if}
     {#if deleteAsk}
-      <div class="meta-danger" role="alert">
+      <div class="meta-danger" role="alert" use:intoView>
         <p class="meta-danger__text">
           {tp("albumMeta.deleteWarn", a.track_count)}
         </p>
-        <p class="meta-danger__path">{a.folder_key}</p>
+        <!-- In LITE an album is what the tags say: there may be no such folder. -->
+        {#if !edition.musicFolder}<p class="meta-danger__path">{a.folder_key}</p>{/if}
         <div class="meta-danger__actions">
           <Button variant="ghost" disabled={deleteBusy} onclick={() => (deleteAsk = false)}
             >{t("trackMeta.editCancel")}</Button
@@ -725,7 +750,7 @@
     {#if editError}<p class="warnline" role="alert">{editError}</p>{/if}
   {/if}
   {#snippet footer()}
-    {#if session.selectedAlbum && !session.selectedAlbum.loose && session.canManageMachine && !deleteAsk}
+    {#if session.selectedAlbum && !session.selectedAlbum.loose && session.canManageMachine && !deleteAsk && !locked}
       <Button
         variant="ghost"
         tone="danger"
@@ -735,7 +760,7 @@
     {/if}
     <span class="rk-modal-foot-spacer" aria-hidden="true"></span>
     <Button variant="ghost" onclick={() => session.closeEdit()}>{t("trackMeta.editCancel")}</Button>
-    <Button disabled={busy || deleteBusy} onclick={() => void saveAlbum()}
+    <Button disabled={locked || busy || deleteBusy} onclick={() => void saveAlbum()}
       >{busy ? t("trackMeta.editSaving") : t("trackMeta.editSave")}</Button
     >
   {/snippet}
@@ -748,6 +773,7 @@
   onclose={() => session.closeEdit()}
 >
   {#if session.selectedAlbum}
+    {@render listenOnly()}
     <div class="cover-preview">
       {#if session.selectedAlbum.has_cover}
         <img src={coverUrlFor(session.selectedAlbum) ?? ""} alt="" />
@@ -767,12 +793,16 @@
   {/if}
   {#snippet footer()}
     <Button variant="ghost" onclick={() => session.closeEdit()}>{t("ui.close")}</Button>
-    <Button disabled={busy || !coverFile} onclick={() => void uploadCover()}>{t("editDialogs.coverUpload")}</Button>
+    <Button disabled={locked || busy || !coverFile} onclick={() => void uploadCover()}>{t("editDialogs.coverUpload")}</Button>
   {/snippet}
 </Modal>
 
 <style>
   .meta-field {
+    min-width: 0;
+    margin: 0;
+    padding: 0;
+    border: 0;
     display: flex;
     flex-direction: column;
     gap: 0.28rem;

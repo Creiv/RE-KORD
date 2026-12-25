@@ -210,6 +210,8 @@
   "settings.restoreConfirm": "„{{name}}“ ersetzt Einstellungen, Konten, Favoriten, Playlists und Wiedergabezähler des Hubs durch die aus dem Backup. Das lässt sich nicht rückgängig machen. Ein Theme-Paket ändert nur das Aussehen.",
   "settings.restoreConfirmYes": "Wiederherstellen",
   "settings.restoreOk": "Wiederherstellung ok — v{{version}} · {{tracks}} · {{favorites}} · {{playlists}}. Lade bei Bedarf neu.",
+  "settings.restoreOkFolder": "Der Musikordner des Backups ist nicht auf diesem Gerät: Der bisherige bleibt, {{folder}}.",
+  "settings.restoreOkSkipped": "Cover und Dateidetails wurden nicht neben die Musik gelegt: In den Ordner kann nicht geschrieben werden.",
   "settings.legacyImport": "Aus altem .kord-Ordner importieren…",
   "settings.importRunning": "Import… {{phase}}",
   "settings.activityLogEmpty": "Noch keine Aktivität erfasst.",

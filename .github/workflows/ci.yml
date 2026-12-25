@@ -121,9 +121,13 @@ jobs:
           retention-days: 7
 
   android:
-    name: Android (debug APK)
+    name: Android (debug APK, ${{ matrix.app }})
     runs-on: ubuntu-latest
     needs: [web]
+    strategy:
+      fail-fast: false
+      matrix:
+        app: [client, lite]
     env:
       NDK_VERSION: 28.2.13676358
     steps:
@@ -145,7 +149,7 @@ jobs:
           targets: aarch64-linux-android
       - uses: Swatinem/rust-cache@v2
         with:
-          key: android
+          key: android-${{ matrix.app }}
       - uses: pnpm/action-setup@v4
         with:
           package_json_file: package.json
@@ -156,10 +160,10 @@ jobs:
           cache-dependency-path: pnpm-lock.yaml
       - run: pnpm install --frozen-lockfile
       - name: Build debug APK (arm64)
-        run: pnpm android:build
+        run: pnpm android:build --app ${{ matrix.app }}
       - uses: actions/upload-artifact@v4
         with:
-          name: rekord-client-android-debug
+          name: rekord-${{ matrix.app }}-android-debug
           path: apps/client-shell/src-tauri/gen/android/app/build/outputs/apk/**/*.apk
           retention-days: 7
 

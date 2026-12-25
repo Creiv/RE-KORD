@@ -786,8 +786,12 @@ class AdminSession {
         favorites: tp("count.favorites", r.favorites ?? 0),
         playlists: tp("count.playlists", r.playlists ?? 0),
       });
+      const notes = [done];
+      if (r.music_root_kept) notes.push(t("msg.backupRestoredFolder", { folder: r.music_root ?? "" }));
+      if (r.skipped_files) notes.push(t("msg.backupRestoredSkipped"));
       // The hub was open, the backup's was not: the panel is about to ask for that key.
-      return r.access_key === "restored" ? `${done} ${t("msg.backupRestoredKey")}` : done;
+      if (r.access_key === "restored") notes.push(t("msg.backupRestoredKey"));
+      return notes.join(" ");
     });
   }
 

@@ -483,6 +483,10 @@ export type ScanReport = {
   removedArtists: number;
   mode: string;
   music_root: string;
+  /** Tracks whose file was not found. */
+  missingTracks?: number;
+  /** Too many at once to forget them without asking: they are still in the library. */
+  pruneSkipped?: string;
 };
 
 export type LibraryLayoutConfig = {
@@ -513,6 +517,8 @@ export type WatcherStatus = {
   enabled: boolean;
   running: boolean;
   root: string | null;
+  /** The music folder is not there: a disk or a card taken out, a new name (hub ≥ 6.0). */
+  rootMissing?: boolean;
   events: number;
   lastEventAt: string | null;
   lastScanAt: string | null;
@@ -650,6 +656,19 @@ export const api = {
       method: "PUT",
       body: JSON.stringify(layout),
     }),
+  musicPath: () => request<{ music_root: string | null }>("/api/v1/library/path"),
+  /** The hub starts indexing a folder it does not know, in the background. */
+  setMusicPath: (path: string) =>
+    request<{ music_root: string }>("/api/v1/library/path", {
+      method: "PUT",
+      body: JSON.stringify({ music_root: path }),
+    }),
+  /** Where tracks and covers are on this device (only the hub inside RE-KORD LITE tells). */
+  trackFiles: (relPaths: string[]) =>
+    request<{ files: { relPath: string; file: string; cover: string | null }[] }>(
+      "/api/v1/library/files",
+      { method: "POST", body: JSON.stringify({ relPaths }) },
+    ),
   watchStatus: () => request<WatcherStatus>("/api/v1/library/watch"),
   setWatch: (enabled: boolean) =>
     request<WatcherStatus>("/api/v1/library/watch", {
@@ -866,6 +885,12 @@ export const api = {
         track_meta_merged?: number;
         /** The hub's access key after the restore; absent when nothing changed. */
         access_key?: "kept" | "restored";
+        /** Hub ≥ 6.0: the music folder in use after the restore. */
+        music_root?: string;
+        /** The backup's folder is not on that machine, the hub's own stayed. */
+        music_root_kept?: boolean;
+        /** Covers and details not put next to the music: the folder cannot be written. */
+        skipped_files?: number;
         themeImported?: boolean;
         theme?: string | null;
         glassSurfaces?: boolean;

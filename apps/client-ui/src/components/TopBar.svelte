@@ -1,6 +1,7 @@
 <script lang="ts">
   import { BrandLogo, IconButton } from "@rekord/ui";
   import { onMount } from "svelte";
+  import { edition } from "../lib/edition";
   import { t } from "../lib/i18n.svelte";
   import { session } from "../lib/session.svelte";
   import { APP_VERSION } from "../lib/version";
@@ -32,6 +33,13 @@
         : tone === "online"
           ? t("core.status.online")
           : t("core.status.connecting"),
+  );
+
+  // With the hub inside the app "online" says nothing, and "connecting" is wrong.
+  const showStatus = $derived(
+    edition.remoteHub
+      ? Boolean(status) || session.hubOffline
+      : tone === "offline" || tone === "indexing",
   );
 
   onMount(() => {
@@ -85,7 +93,7 @@
       </div>
     </div>
     <div class="end">
-      {#if status || session.hubOffline}
+      {#if showStatus}
         {#if tone === "offline"}
           <!-- Unmissable, and a way out: probe the hub now. -->
           <button
@@ -104,6 +112,7 @@
         {:else}
           <span
             class="status status--{tone}"
+            class:status--dot={!edition.remoteHub}
             title={t("topbar.hubStatus")}
             role="status"
             aria-label={`${t("topbar.hubStatus")}: ${statusLabel}`}
@@ -115,7 +124,7 @@
       {/if}
       <span class="ver">{APP_VERSION}</span>
       <IconButton surface label={t("topbar.sync")} onclick={() => void sync()}>
-        <span class:spin={syncSpin}><UiIcon name="sync" /></span>
+        <span class:spin={syncSpin || (edition.musicFolder && tone === "indexing")}><UiIcon name="sync" /></span>
       </IconButton>
       <IconButton surface label={t("topbar.search")} onclick={openSearch}>
         <UiIcon name="search" />
@@ -194,6 +203,7 @@
     font-weight: 650;
     letter-spacing: 0.08em;
     text-transform: uppercase;
+    white-space: nowrap;
     color: color-mix(in srgb, var(--rk-accent-2) 65%, var(--rk-muted) 35%);
     line-height: var(--rk-lh-tight);
   }
@@ -275,13 +285,21 @@
   /* Phones: online is the normal case, the dot alone says it. */
   @media (max-width: 559.98px) {
     .status--online .status__text,
-    .status--busy .status__text {
+    .status--busy .status__text,
+    .status--dot .status__text {
       position: absolute;
       width: 1px;
       height: 1px;
       overflow: hidden;
       clip: rect(0 0 0 0);
       white-space: nowrap;
+    }
+  }
+
+  /* Phones: the one thing to read is that nobody answers. */
+  @media (max-width: 559.98px) {
+    .status--offline ~ .ver {
+      display: none;
     }
   }
 

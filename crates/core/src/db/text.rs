@@ -80,7 +80,7 @@ fn is_junk_parens(inner: &str) -> bool {
     patterns.iter().any(|r| r.is_match(inner))
 }
 
-fn collapse_spaces(s: &str) -> String {
+pub(crate) fn collapse_spaces(s: &str) -> String {
     s.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 

@@ -165,5 +165,9 @@ choose the music folder:
 | Tags | any | ID3 and other tags win over folder names |
 
 The layout is stored in `<music folder>/.kord/library-layout.json`, so it travels with the
-library. Hidden folders, RE-KORD's own folders (`.kord`, `.rekord`) and NAS housekeeping
+library. [RE-KORD LITE](ANDROID.md#re-kord-lite) reads a folder without that file by its tags,
+wherever the songs are: albums are grouped by album artist and album, a song without an album
+goes into **Tracks** of its artist, one without tags is named after its folders and its file.
+
+Hidden folders, RE-KORD's own folders (`.kord`, `.rekord`) and NAS housekeeping
 folders (`@eaDir`, `#recycle`) are never indexed.

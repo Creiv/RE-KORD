@@ -124,7 +124,7 @@ fn too_large() -> Response {
     )
 }
 
-/// Save the `file` field in a scratch file of the data folder, up to `max`
+/// Save the `file` field in a scratch file (see `AppState::scratch_dir`), up to `max`
 /// bytes: a full backup can be larger than the memory of the machine.
 #[allow(clippy::result_large_err)]
 async fn receive_file(
@@ -200,7 +200,7 @@ pub(super) async fn upload_restore(
         Ok(m) => m,
         Err(e) => return err_code(StatusCode::BAD_REQUEST, "invalid_request", e.body_text()),
     };
-    let received = receive_file(&mut multipart, data_dir(&state), max_bytes).await;
+    let received = receive_file(&mut multipart, state.scratch_dir(), max_bytes).await;
     drop(multipart);
     let mut file = match received {
         Ok(f) => f,
@@ -294,7 +294,7 @@ pub(super) async fn upload_restore(
                         "{} tracce, {} preferiti, {} playlist",
                         report.scanned_tracks, report.favorites, report.playlists
                     ),
-                )
+                );
             }
             Err(e) => job.fail(e.to_string()),
         }

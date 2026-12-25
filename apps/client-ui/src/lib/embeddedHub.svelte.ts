@@ -1,4 +1,4 @@
-/** The hub inside the desktop app: asked why it did not start when none answers. */
+/** The hub inside the app: asked why it did not start when none answers. */
 import { hubStartErrorText, type HubStartError } from "./hubStartError";
 import { t } from "./i18n.svelte";
 import { isDesktopShell } from "./platform/env";
@@ -8,6 +8,11 @@ class EmbeddedHub {
 
   /** Why this computer has no hub, in the user's language; empty when it is fine. */
   readonly problem = $derived(hubStartErrorText(this.error, t));
+
+  /** RE-KORD LITE hears it with the address (`lib/lite/start.svelte`). */
+  tell(error: HubStartError | null) {
+    this.error = error;
+  }
 
   /** Only the server flavor has something to say; elsewhere this changes nothing. */
   async check() {

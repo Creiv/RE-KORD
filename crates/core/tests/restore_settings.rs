@@ -48,8 +48,7 @@ fn restarted(hub: &Hub) -> AppState {
     let opts = HubOptions {
         bind: "127.0.0.1:0".parse().unwrap(),
         data_dir: hub.data.clone(),
-        client_ui_dir: None,
-        admin_ui_dir: None,
+        ..Default::default()
     };
     prepare_hub_state(&opts, None, None).unwrap()
 }
@@ -217,12 +216,14 @@ async fn a_damaged_key_in_the_backup_is_dropped() {
     assert_eq!(saved["access_key_sha256"], Value::Null);
 }
 
-/// Restoring on a computer whose music is elsewhere is refused: the hub must be
-/// left as it was, not with the other computer's music folder at the next start.
+/// Restoring on a computer that has neither that music folder nor one of its own is
+/// refused: the hub must be left as it was, not with the other computer's music
+/// folder at the next start.
 #[tokio::test]
 async fn a_refused_restore_changes_nothing() {
     let hub = Hub::new("restore-refused");
     set_key(&hub, MINE).await;
+    std::fs::remove_dir_all(&hub.root).unwrap();
     let before = std::fs::read_to_string(hub.data.join("settings.json")).unwrap();
     let elsewhere = hub.base.join("not-on-this-computer");
     let settings = json!({ "music_root": elsewhere, "watch_library": false });

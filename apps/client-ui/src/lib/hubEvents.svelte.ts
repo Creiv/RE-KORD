@@ -11,6 +11,7 @@
 import { apiUrl, getServerBaseUrl } from "./config";
 import { isAccessKeyRefused } from "./accessKey";
 import { onPageInView, pageInBackground } from "./nativeMedia";
+import { edition } from "./edition";
 
 export type HubEventKind = "hello" | "jobs" | "library" | "userState" | "remoteAccess" | "downloads";
 export type HubEventHandler = (kind: HubEventKind, data: Record<string, unknown>) => void;
@@ -62,6 +63,8 @@ class HubEvents {
     if (!this.wanted || typeof EventSource === "undefined") return;
     if (pageInBackground()) return;
     const base = getServerBaseUrl();
+    // The hub inside the app has not said where it is yet: `rebind` when it has.
+    if (!edition.remoteHub && !base) return;
     if (this.source && this.base === base) return;
     this.close();
     if (isAccessKeyRefused(base)) return;

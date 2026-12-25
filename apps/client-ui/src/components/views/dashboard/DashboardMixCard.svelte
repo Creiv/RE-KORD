@@ -112,7 +112,7 @@
   /** Shuffle-eligible tracks (exclusions honoured, like every random mix). */
   const pool = $derived.by(() => {
     void prefsRevision.exclusions;
-    return session.catalogTracks.filter((tr) => !player.isTrackExcluded(tr));
+    return session.catalogTracks.filter((tr) => !player.isLeftOut(tr));
   });
 
   const entries = $derived<MixEntry[]>(

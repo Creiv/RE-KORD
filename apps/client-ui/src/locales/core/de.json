@@ -145,6 +145,7 @@
   "core.api.errorCode.playlist_tracks_mismatch": "Die Playlist hat sich inzwischen geändert: neu laden und erneut versuchen.",
   "core.api.errorCode.scan_in_progress": "Ein Scan läuft bereits.",
   "core.api.errorCode.music_root_not_directory": "Der eingestellte Musikordner existiert nicht oder ist kein Ordner.",
+  "core.api.errorCode.music_folder_read_only": "Der Musikordner kann nur gelesen werden: Dort lässt sich nichts schreiben oder löschen.",
   "core.api.errorCode.name_required": "Ein Name ist erforderlich.",
   "core.api.errorCode.not_a_zip": "Die Datei ist kein ZIP-Archiv.",
   "core.api.errorCode.not_a_theme_archive": "Kein RE-KORD-Themenpaket.",
@@ -225,5 +226,7 @@
   "connect.embeddedHubAddressError": "Der integrierte Hub ist nicht gestartet: Er kann auf dieser Adresse nicht lauschen ({{detail}}). Schreibe in hub.json oder REKORD_BIND 127.0.0.1:7420 (nur dieser Rechner) oder 0.0.0.0:7420 (das ganze Netz) und starte die App neu.",
   "connect.embeddedHubPortError": "Der integrierte Hub ist nicht gestartet: Ein anderes Programm belegt den Port {{detail}}. Schließe es oder ändere den Port in hub.json und starte die App neu.",
   "connect.embeddedHubDataError": "Der integrierte Hub ist nicht gestartet: Sein Datenordner ist nicht verwendbar. {{detail}}",
+  "connect.embeddedHubDiskFullError": "Der integrierte Hub ist nicht gestartet: Es ist kein Speicherplatz mehr frei. Schaffe etwas Platz und versuche es noch einmal. {{detail}}",
+  "connect.embeddedHubDatabaseError": "Der integrierte Hub ist nicht gestartet: Die Datenbank der Bibliothek ist beschädigt. {{detail}}",
   "connect.embeddedHubKeyError": "Der integrierte Hub ist nicht gestartet: REKORD_ACCESS_KEY ist gesetzt, aber ungültig (leer, kürzer als 32 Zeichen oder mit anderen Zeichen als A–Z a–z 0–9 . _ ~ -). Korrigiere oder entferne die Variable und starte die App neu."
 }

@@ -8,6 +8,7 @@
    */
   import { Button, modalSurface, uiLabels } from "@rekord/ui";
   import { connectGate } from "../lib/connect.svelte";
+  import { edition } from "../lib/edition";
   import { embeddedHub } from "../lib/embeddedHub.svelte";
   import { isThisComputer } from "../lib/hubAddress";
   import { t } from "../lib/i18n.svelte";
@@ -117,9 +118,11 @@
         <Button variant="primary" onclick={retry}>
           {retrying ? t("core.hub.retrying") : t("core.hub.retryNow")}
         </Button>
-        <Button variant="secondary" onclick={() => connectGate.open()}>
-          {t("settings.changeHub")}
-        </Button>
+        {#if edition.remoteHub}
+          <Button variant="secondary" onclick={() => connectGate.open()}>
+            {t("settings.changeHub")}
+          </Button>
+        {/if}
       </div>
     </div>
   </div>

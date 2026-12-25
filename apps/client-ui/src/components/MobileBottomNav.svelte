@@ -331,6 +331,14 @@
   .grid button.square {
     aspect-ratio: 1;
     align-content: center;
+    padding-inline: 0;
+  }
+
+  /* "Achievement" in a quarter of the narrowest phones. */
+  @media (max-width: 379.98px) {
+    .grid button.square {
+      letter-spacing: -0.03em;
+    }
   }
 
   .grid button.active {
