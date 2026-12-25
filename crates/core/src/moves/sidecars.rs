@@ -7,26 +7,24 @@
 //! it says what the catalog says; otherwise it is written again from there. Doing
 //! it twice changes nothing.
 
-use super::{folder_of, Moved};
+use super::{folder_of, homes, Moved};
 use crate::backup::{curated_album_from_sidecar, curated_track_from_sidecar};
 use crate::db::{field, Curated, Db, FieldValues};
 use crate::metadata::sidecar::{self, FIELDS};
-use crate::places::{album_folders, own_home, song_dir, without_disc};
 use anyhow::Result;
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::io::ErrorKind;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use tracing::warn;
 
-type Row = Map<String, Value>;
+pub(super) type Row = Map<String, Value>;
 
 /// A folder and a name in it.
 type Spot<'a> = (&'a str, &'a str);
 
 /// What happened to the files of one folder.
 #[derive(Default)]
-struct Folder<'a> {
+pub(super) struct Folder<'a> {
     /// Files that moved here, and where their rows are.
     arrived: BTreeMap<&'a str, Spot<'a>>,
     /// Names of files that are not here any more.
@@ -46,10 +44,40 @@ fn split(rel: &str) -> Spot<'_> {
     rel.rsplit_once('/').unwrap_or(("", rel))
 }
 
-/// False: not now, the disk is away or something could not be written.
-pub(super) fn follow(db: &Db, root: &Path, moved: &Moved<'_>) -> Result<bool> {
+/// How it went.
+pub(super) struct Followed {
+    /// False: try again later, something could not be written.
+    pub done: bool,
+    /// Folders that cannot be written, with rows under the names of before: not to
+    /// be read by name.
+    pub behind: BTreeSet<String>,
+}
+
+impl Followed {
+    pub(super) fn note(&mut self, root: &Path, dir: &Path, result: Result<()>) -> bool {
+        let Err(e) = result else { return true };
+        warn!(folder = %dir.display(), error = %e, "a sidecar could not follow the moved files");
+        let io = e.downcast_ref::<std::io::Error>();
+        if io.is_some_and(crate::metadata::error::is_read_only) {
+            let rel = dir.strip_prefix(root).unwrap_or(dir);
+            self.behind.insert(rel.to_string_lossy().replace('\\', "/"));
+        } else {
+            self.done = false;
+        }
+        false
+    }
+}
+
+/// `behind`: the folders of [`Followed::behind`] so far. `None`: not now, the disk is
+/// away.
+pub(super) fn follow(
+    db: &Db,
+    root: &Path,
+    moved: &Moved<'_>,
+    behind: &BTreeSet<String>,
+) -> Result<Option<Followed>> {
     if !root.is_dir() {
-        return Ok(false);
+        return Ok(None);
     }
     let mut folders: BTreeMap<&str, Folder<'_>> = BTreeMap::new();
     // Names of the files that left each folder.
@@ -74,12 +102,13 @@ pub(super) fn follow(db: &Db, root: &Path, moved: &Moved<'_>) -> Result<bool> {
             }
         }
     }
-    for stop in &moved.stops {
+    let behind_too = behind.iter().map(String::as_str);
+    for stop in moved.stops.iter().copied().chain(behind_too) {
         let folder = folders.entry(stop).or_default();
         (folder.mixed, folder.joined) = (true, true);
     }
     if is_away(db, root, &folders)? {
-        return Ok(false);
+        return Ok(None);
     }
 
     // The rows that change folder are read before anything is written.
@@ -98,7 +127,10 @@ pub(super) fn follow(db: &Db, root: &Path, moved: &Moved<'_>) -> Result<bool> {
         });
         away.extend(taken);
     }
-    let mut done = true;
+    let mut out = Followed {
+        done: true,
+        behind: BTreeSet::new(),
+    };
     // Where files arrived first: stopped in between, a row is there twice.
     let (arrivals, others): (Vec<_>, Vec<_>) = folders
         .iter()
@@ -106,40 +138,42 @@ pub(super) fn follow(db: &Db, root: &Path, moved: &Moved<'_>) -> Result<bool> {
     for (&at, folder) in arrivals.into_iter().chain(others) {
         let dir = root.join(at);
         if !dir.is_dir() {
+            // One that is away for now is still to be brought up to date.
+            if behind.contains(at) && !db.curated_tracks_in(at)?.is_empty() {
+                out.behind.insert(at.to_string());
+            }
             continue;
         }
-        done &= written(
-            &dir,
-            sidecar::mutate_tracks(&dir, |rows| {
-                // Not before: what is typed meanwhile waits for this file.
-                let known = db.curated_tracks_in(at)?;
-                let mut now = folder.rows(at, rows, &known, &away);
-                // A row of nobody may have come with the files, and be of one
-                // that went elsewhere (now or before) or stayed where they were:
-                // it does not wait for the next file with that name.
-                let of_others = |name: &str| {
-                    let left = |from: &str| had.get(from).is_some_and(|names| names.contains(name));
-                    folder.joined || left(at) || folder.sources.iter().any(|from| left(from))
-                };
-                now.retain(|name, _| known.contains_key(name) || !of_others(name));
-                if now.keys().any(|name| !known.contains_key(name)) {
-                    for from in &folder.sources {
-                        let there = db.curated_tracks_in(from)?;
-                        now.retain(|name, _| known.contains_key(name) || !there.contains_key(name));
-                    }
+        let result = sidecar::mutate_tracks(&dir, |rows| {
+            // Not before: what is typed meanwhile waits for this file.
+            let known = db.curated_tracks_in(at)?;
+            let mut now = folder.rows(at, rows, &known, &away);
+            // A row of nobody may have come with the files, and be of one
+            // that went elsewhere (now or before) or stayed where they were:
+            // it does not wait for the next file with that name.
+            let of_others = |name: &str| {
+                let left = |from: &str| had.get(from).is_some_and(|names| names.contains(name));
+                folder.joined || left(at) || folder.sources.iter().any(|from| left(from))
+            };
+            now.retain(|name, _| known.contains_key(name) || !of_others(name));
+            if now.keys().any(|name| !known.contains_key(name)) {
+                for from in &folder.sources {
+                    let there = db.curated_tracks_in(from)?;
+                    now.retain(|name, _| known.contains_key(name) || !there.contains_key(name));
                 }
-                let changed = now != *rows;
-                *rows = now;
-                Ok((changed, ()))
-            }),
-        );
+            }
+            let changed = now != *rows;
+            *rows = now;
+            Ok((changed, ()))
+        });
+        out.note(root, &dir, result);
     }
-    let albums = if db.grouped_by_tags() {
-        follow_tagged_albums(db, root, moved, &folders)?
+    if db.grouped_by_tags() {
+        homes::settle(db, root, moved, &folders, behind, &mut out)?;
     } else {
-        follow_albums(db, root, moved, &folders)?
-    };
-    Ok(albums && done)
+        follow_albums(db, root, moved, &folders, &mut out)?;
+    }
+    Ok(Some(out))
 }
 
 /// None of the files is where the catalog has them: an empty mount point.
@@ -157,18 +191,6 @@ fn is_away(db: &Db, root: &Path, folders: &BTreeMap<&str, Folder<'_>>) -> Result
         }
     }
     Ok(false)
-}
-
-/// False: try again later. A folder that is not to be written stays as it is.
-fn written(dir: &Path, result: Result<()>) -> bool {
-    let Err(e) = result else { return true };
-    warn!(folder = %dir.display(), error = %e, "a sidecar could not follow the moved files");
-    e.downcast_ref::<std::io::Error>().is_some_and(|e| {
-        matches!(
-            e.kind(),
-            ErrorKind::PermissionDenied | ErrorKind::ReadOnlyFilesystem
-        )
-    })
 }
 
 impl Folder<'_> {
@@ -238,7 +260,7 @@ fn stem(name: &str) -> &str {
 }
 
 /// The name of the file or folder is no title: neither is the one it had.
-fn forget_name_as_title(row: &mut Row, was: &str) {
+pub(super) fn forget_name_as_title(row: &mut Row, was: &str) {
     if row.get("title").and_then(Value::as_str).map(str::trim) == Some(was.trim()) {
         sidecar::unmark_user_edited(row, "title");
         row.remove("title");
@@ -247,7 +269,13 @@ fn forget_name_as_title(row: &mut Row, was: &str) {
 
 /// Is this what the catalog has? All that is typed or emptied must be there.
 /// What was only found, of the fields in `found`, must not be another.
-fn agrees(says: &FieldValues, user: i64, removed: i64, known: &Curated, found: i64) -> bool {
+pub(super) fn agrees(
+    says: &FieldValues,
+    user: i64,
+    removed: i64,
+    known: &Curated,
+    found: i64,
+) -> bool {
     says.iter().all(|(bit, value)| {
         let bit = *bit;
         let there = known.values.iter().find(|(b, _)| *b == bit);
@@ -273,7 +301,7 @@ fn agrees(says: &FieldValues, user: i64, removed: i64, known: &Curated, found: i
 }
 
 /// What a person typed or emptied and the row does not have (`in_row`).
-fn complete(row: &mut Row, in_row: i64, known: &Curated) {
+pub(super) fn complete(row: &mut Row, in_row: i64, known: &Curated) {
     for (key, bit) in FIELDS {
         if known.user & bit == 0 || in_row & bit != 0 {
             continue;
@@ -290,7 +318,7 @@ fn complete(row: &mut Row, in_row: i64, known: &Curated) {
 }
 
 /// A row that says what the catalog has besides the tags.
-fn from_catalog(known: &Curated) -> Option<Row> {
+pub(super) fn from_catalog(known: &Curated) -> Option<Row> {
     let mut row = Row::new();
     for (key, bit) in FIELDS {
         let value = known.values.iter().find(|(b, _)| *b == bit);
@@ -319,7 +347,8 @@ fn follow_albums(
     root: &Path,
     moved: &Moved<'_>,
     folders: &BTreeMap<&str, Folder<'_>>,
-) -> Result<bool> {
+    out: &mut Followed,
+) -> Result<()> {
     // Folder of an album → where its file may be.
     let mut files: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
     let mut look = |old, new| {
@@ -358,7 +387,6 @@ fn follow_albums(
         .flatten()
         .map(|&folder| (folder, read(folder)))
         .collect();
-    let mut done = true;
     // Those that are only left come last.
     let (arrivals, others): (Vec<_>, Vec<_>) =
         files.iter().partition(|(_, places)| !places.is_empty());
@@ -378,97 +406,9 @@ fn follow_albums(
             None if left.contains(folder) => None,
             None => continue,
         };
-        done &= written(&dir, put_album(&dir, row));
+        out.note(root, &dir, put_album(&dir, row));
     }
-    Ok(done)
-}
-
-/// The same where albums come from the tags: each has a folder for itself, or one
-/// made up for it ([`crate::places`]), and which one depends on the songs around.
-fn follow_tagged_albums(
-    db: &Db,
-    root: &Path,
-    moved: &Moved<'_>,
-    folders: &BTreeMap<&str, Folder<'_>>,
-) -> Result<bool> {
-    let songs = db.track_places()?;
-    let homes = album_folders(&songs);
-    let album_of: HashMap<&str, &str> = songs
-        .iter()
-        .map(|(rel, place)| (rel.as_str(), place.album.as_str()))
-        .collect();
-    // Folders where something changed, and the albums with songs in them or
-    // with a new name.
-    let changed: BTreeSet<&str> = folders.keys().map(|dir| without_disc(dir)).collect();
-    let mut albums: BTreeMap<&str, BTreeSet<PathBuf>> = moved
-        .albums
-        .iter()
-        .flat_map(|(&old, &new)| [old, new])
-        .map(|key| (key, BTreeSet::new()))
-        .collect();
-    for (rel, place) in &songs {
-        if changed.contains(song_dir(rel)) {
-            albums.entry(&place.album).or_default();
-        }
-    }
-    // Where the file of each may be.
-    for (key, places) in &mut albums {
-        places.insert(own_home(root, key));
-    }
-    for (rel, place) in &songs {
-        if let Some(places) = albums.get_mut(place.album.as_str()) {
-            places.insert(root.join(song_dir(rel)));
-        }
-    }
-    for t in &moved.tracks {
-        let before = without_disc(moved.place(folder_of(t.old)));
-        let album = album_of.get(t.new).and_then(|key| albums.get_mut(key));
-        if let Some(places) = album {
-            places.insert(root.join(before));
-        }
-    }
-    let mut names: HashMap<&str, &str> = HashMap::new();
-    for (&old, &new) in &moved.albums {
-        names.insert(new, old);
-        let before = albums[old].clone();
-        albums.entry(new).or_default().extend(before);
-    }
-
-    let found: BTreeMap<PathBuf, Value> = albums
-        .values()
-        .flatten()
-        .cloned()
-        .chain(changed.iter().map(|dir| root.join(dir)))
-        .filter(|dir| dir != root)
-        .map(|dir| {
-            let row = sidecar::read_object(&sidecar::album_read_path(&dir));
-            (dir, row)
-        })
-        .collect();
-    let mut done = true;
-    let mut lived_in: BTreeSet<PathBuf> = BTreeSet::new();
-    for (key, places) in &albums {
-        let (Some(folder), Some(album)) = (homes.get(key), db.curated_album(key)?) else {
-            continue;
-        };
-        let home = folder.map_or_else(|| own_home(root, key), |dir| root.join(dir));
-        // First the one that is there already.
-        let places = std::iter::once(&home).chain(places.iter().filter(|dir| **dir != home));
-        let name = names.get(key).copied().unwrap_or(key);
-        let rows = places.filter_map(|dir| Some((name, found.get(dir)?.as_object()?)));
-        let row = album_row(rows, key, &album);
-        if row.is_some() || home.is_dir() {
-            done &= written(&home, put_album(&home, row));
-        }
-        lived_in.insert(home);
-    }
-    // The others are nobody's home any more.
-    for dir in found.keys().filter(|dir| !lived_in.contains(*dir)) {
-        if dir.is_dir() {
-            done &= written(dir, put_album(dir, None));
-        }
-    }
-    Ok(done)
+    Ok(())
 }
 
 fn album_row<'a>(
@@ -500,7 +440,7 @@ fn album_row<'a>(
         .flatten()
 }
 
-fn put_album(dir: &Path, row: Option<Row>) -> Result<()> {
+pub(super) fn put_album(dir: &Path, row: Option<Row>) -> Result<()> {
     let path = dir.join(sidecar::FILE_ALBUM);
     let row = match row {
         Some(row) => row,

@@ -587,9 +587,7 @@ impl Collected {
 
 /// The folders a file is in, from its own up to `artist/album`.
 fn folders_above(rel: &str) -> impl Iterator<Item = &str> {
-    rel.rmatch_indices('/')
-        .map(|(i, _)| &rel[..i])
-        .take_while(|folder| folder.contains('/'))
+    rel.rmatch_indices('/').map(|(i, _)| &rel[..i])
 }
 
 impl<'a> Moves<'a> {

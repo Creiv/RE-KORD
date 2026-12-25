@@ -2,14 +2,15 @@
 
 use super::keys::{track_key, TrackKey};
 use super::{field, Db};
+use crate::moves::homes::Homes;
 use crate::moves::{
-    album_before, remember, renamed_folders, MovedFiles, MovedTrack, Place, SongId, FOLLOWED_KEY,
-    MOVED_KEY, PENDING_KEY,
+    album_before, remember, renamed_folders, MovedFiles, MovedTrack, Place, SongId, BEHIND_KEY,
+    FOLLOWED_KEY, HOMES_KEY, MOVED_KEY, PENDING_KEY,
 };
 use anyhow::Result;
 use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 use std::cmp::Reverse;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::Path;
 
 /// One file found again under another path.
@@ -565,6 +566,28 @@ impl Db {
 
     pub fn set_moves_followed(&self, followed: &HashMap<String, usize>) -> Result<()> {
         put_meta(&self.lock(), FOLLOWED_KEY, followed)
+    }
+
+    /// `None`: never written down.
+    pub(crate) fn album_homes(&self) -> Result<Option<Homes>> {
+        let homes = meta(&self.read(), HOMES_KEY)?;
+        Ok(homes.and_then(|raw| serde_json::from_str(&raw).ok()))
+    }
+
+    pub(crate) fn set_album_homes(&self, homes: &Homes) -> Result<()> {
+        if self.album_homes()?.as_ref() == Some(homes) {
+            return Ok(());
+        }
+        put_meta(&self.lock(), HOMES_KEY, homes)
+    }
+
+    /// Folders with a sidecar of before that cannot be written.
+    pub(crate) fn sidecars_behind(&self) -> Result<BTreeSet<String>> {
+        read_meta(&self.read(), BEHIND_KEY)
+    }
+
+    pub(crate) fn set_sidecars_behind(&self, folders: &BTreeSet<String>) -> Result<()> {
+        put_meta(&self.lock(), BEHIND_KEY, folders)
     }
 
     pub fn clear_pending_moves(&self) -> Result<()> {

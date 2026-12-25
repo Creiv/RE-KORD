@@ -427,6 +427,8 @@ fn read_sidecars(db: &Db, music_root: &Path, folders: &[PathBuf]) -> Result<Side
     } else {
         Default::default()
     };
+    // Their rows go by the names of before.
+    let behind = db.sidecars_behind()?;
     let folders = made_up.keys().chain(folders);
     let wanted = |e: &walkdir::DirEntry| {
         !matches!(
@@ -462,6 +464,9 @@ fn read_sidecars(db: &Db, music_root: &Path, folders: &[PathBuf]) -> Result<Side
             continue;
         };
         let folder_rel = folder_rel.to_string_lossy().replace('\\', "/");
+        if behind.contains(&folder_rel) {
+            continue;
+        }
         let folder_key = match made_up.get(parent) {
             Some(key) => key.clone(),
             None if by_tags && is_album => match db.album_alone_in(&folder_rel) {

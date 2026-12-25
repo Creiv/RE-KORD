@@ -125,6 +125,14 @@ pub fn paths_in_state(state: &UserStateV1) -> Vec<&str> {
     let lists = [&state.recent_rel_paths, &state.excluded_rel_paths];
     out.extend(lists.into_iter().flatten().map(String::as_str));
     state.settings.values().for_each(|v| in_value(v, &mut out));
+    // Plectr has its records by path.
+    let plectr = state.settings.get("plectr");
+    let records = ["bests", "byDifficulty"].map(|kind| plectr?.get(kind)?.as_object());
+    let records = records
+        .into_iter()
+        .flatten()
+        .flat_map(|by_path| by_path.keys());
+    out.extend(records.map(String::as_str));
     out
 }
 

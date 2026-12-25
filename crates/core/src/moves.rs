@@ -30,6 +30,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path;
 use tracing::{info, warn};
 
+pub(crate) mod homes;
 mod sidecars;
 
 /// FAT and some network shares round dates to two seconds.
@@ -43,6 +44,10 @@ const MAX_ALIKE: usize = 200;
 /// them each account (or [`SIDECARS`]) that did has.
 pub(crate) const PENDING_KEY: &str = "pending_moves";
 pub(crate) const FOLLOWED_KEY: &str = "pending_moves_followed";
+/// Where each album lives, in a library grouped by tags ([`homes`]).
+pub(crate) const HOMES_KEY: &str = "album_homes";
+/// Folders whose sidecar could not be written ([`sidecars::Followed::behind`]).
+pub(crate) const BEHIND_KEY: &str = "sidecars_behind";
 /// `library_meta` key: where the files went, for the clients that were closed
 /// meanwhile (see [`remember`]).
 pub(crate) const MOVED_KEY: &str = "moved_files";
@@ -334,7 +339,12 @@ pub(crate) fn renamed_folders(
         let Some((new, n)) = to.iter().rev().max_by_key(|(_, n)| **n) else {
             continue;
         };
-        if old != new && !kept.contains(new) && from.get(new).is_none_or(|(most, _)| n > most) {
+        let root = old.is_empty() || new.is_empty();
+        if old != new
+            && !root
+            && !kept.contains(new)
+            && from.get(new).is_none_or(|(most, _)| n > most)
+        {
             from.insert(new, (*n, old));
         }
     }
@@ -525,29 +535,43 @@ fn note_followed(db: &Db, followed: &HashMap<String, usize>) {
 /// Only the sidecars, for who is about to read them ([`follow_moves`] is still
 /// to come). False: they could not, the disk is away.
 pub fn follow_in_sidecars(db: &Db, music_root: &Path) -> bool {
-    let Some((rounds, mut followed)) = rounds_on_record(db) else {
-        return true;
-    };
+    let (rounds, mut followed) = rounds_on_record(db).unwrap_or_default();
     let seen = followed.get(SIDECARS).copied().unwrap_or(0);
-    let Some(news) = rounds.get(seen..).filter(|r| !r.is_empty()) else {
+    let news = rounds.get(seen..).unwrap_or_default();
+    let behind = db.sidecars_behind().unwrap_or_default();
+    // Albums that come from the tags can have another home without any move.
+    if news.is_empty() && behind.is_empty() && !db.grouped_by_tags() {
         return true;
-    };
-    if scan_cut_short(db) {
-        return false;
     }
-    match sidecars::follow(db, music_root, &Moved::new(news)) {
-        Ok(true) => {}
-        Ok(false) => return false,
+    if scan_cut_short(db) {
+        return news.is_empty();
+    }
+    let done = match sidecars::follow(db, music_root, &Moved::new(news), &behind) {
+        Ok(Some(went)) => {
+            if went.behind != behind {
+                if let Err(e) = db.set_sidecars_behind(&went.behind) {
+                    warn!(error = %e, "could not note which sidecars cannot be written");
+                    return false;
+                }
+            }
+            went.done
+        }
+        Ok(None) => false,
         Err(e) => {
             warn!(error = %e, "sidecars could not follow the moved files; will retry");
-            return false;
+            false
         }
+    };
+    if news.is_empty() {
+        return true;
     }
-    // After, not before: they are made to say what the catalog says, and the
-    // second time finds nothing to change.
-    followed.insert(SIDECARS.into(), rounds.len());
-    note_followed(db, &followed);
-    true
+    if done {
+        // After, not before: they are made to say what the catalog says, and the
+        // second time finds nothing to change.
+        followed.insert(SIDECARS.into(), rounds.len());
+        note_followed(db, &followed);
+    }
+    done
 }
 
 /// The rounds an account has still to follow, for what is not yet among its
