@@ -207,8 +207,8 @@ Albums made of loose files are labelled **"Loose tracks"**.
 
 You can rename or move files and folders in the music folder with a file manager or a tag
 editor. At the next scan RE-KORD recognises the same files under the new name, and
-favourites, playlists, play counts, moods, shuffle exclusions and the details you typed stay
-with them. A file changed in every respect at once (name, title and length), or one that
+favourites, playlists, play counts, moods, shuffle exclusions, Plectr records and the details
+you typed (or emptied) stay with them. A file changed in every respect at once (name, title and length), or one that
 cannot be told apart from another, counts as new.
 
 ### Track actions
