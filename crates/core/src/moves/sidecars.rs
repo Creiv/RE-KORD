@@ -314,13 +314,23 @@ pub(super) fn agrees(
     })
 }
 
-/// What a person typed or emptied and the row does not have (`in_row`).
+/// What a person typed or emptied and the row does not have (`in_row`), and what was
+/// found for it since: the row may be one that was left behind.
 pub(super) fn complete(row: &mut Row, in_row: i64, known: &Curated) {
     for (key, bit) in FIELDS {
-        if known.user & bit == 0 || in_row & bit != 0 {
+        if in_row & bit != 0 {
             continue;
         }
-        match known.values.iter().find(|(b, _)| *b == bit) {
+        let value = known.values.iter().find(|(b, _)| *b == bit);
+        if known.user & bit == 0 {
+            // A title may have been the name of the file.
+            let found = known.edited & bit != 0 && bit != field::TITLE && !row.contains_key(key);
+            if let Some((_, value)) = value.filter(|(_, v)| found && !v.is_null()) {
+                row.insert(key.to_string(), value.clone());
+            }
+            continue;
+        }
+        match value {
             Some((_, value)) if !value.is_null() => {
                 sidecar::mark_user_edited(row, &[key]);
                 row.insert(key.to_string(), value.clone());
@@ -538,8 +548,19 @@ mod tests {
     fn an_old_copy_of_the_words_is_dropped() {
         let old = json!({ "title": "Typed", "genre": null, "lyrics": "la",
             "userEdited": ["title", "genre", "lyrics"] });
-        let kept = json!({ "title": "Typed", "genre": null, "userEdited": ["title", "genre"] });
+        let kept = json!({ "title": "Typed", "genre": null, "releaseDate": "1994-08-01",
+            "userEdited": ["title", "genre"] });
         assert_eq!(row(old), kept);
+    }
+
+    /// The row was left in a folder before the date was found.
+    #[test]
+    fn what_was_found_since_is_added() {
+        let old = json!({ "title": "Typed", "genre": null, "source": "manual",
+            "userEdited": ["title", "genre"] });
+        let mut now = old.clone();
+        now["releaseDate"] = json!("1994-08-01");
+        assert_eq!(row(old), now);
     }
 
     #[test]
