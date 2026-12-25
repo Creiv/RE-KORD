@@ -1605,6 +1605,28 @@ pub(crate) fn resolve_meta(
     }
 }
 
+/// The title a file gives itself (its tags when `read_tags`, else its name),
+/// and whether it is the tags'.
+pub(crate) fn own_title(path: &Path, artist_folder: &str, read_tags: bool) -> (String, bool) {
+    let tags = if read_tags {
+        let request = ReadRequest {
+            tags: true,
+            picture: false,
+            properties: false,
+        };
+        crate::embedded::tags::read_file(path, request).tags
+    } else {
+        Default::default()
+    };
+    let stem = path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("Unknown");
+    let meta = resolve_meta(tags, stem, artist_folder, 0);
+    let from_tag = meta.embedded_mask & crate::db::field::TITLE != 0;
+    (meta.title, from_tag)
+}
+
 /// Tags (when `read_tags`), the picture (when asked) and the exact duration
 /// of one file, from a single read of its headers.
 fn read_audio_meta(

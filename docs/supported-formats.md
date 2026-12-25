@@ -106,7 +106,9 @@ format's main tag first, the others for what it lacks.
 
 Per field, the first value found wins:
 
-1. a value typed by a person in Studio (always);
+1. a value typed by a person in Studio (always), or emptied: then the field stays empty,
+   whatever the file or the web say, until a person fills it or asks for it (a fetch for
+   that album in Studio, a Discogs release chosen by hand);
 2. with the default priority **"Studio > embedded > file name"**: a curated value (Studio,
    `kord-albuminfo.json` / `kord-trackinfo.json` sidecars, a metadata fetch, the legacy
    library);
@@ -114,9 +116,14 @@ Per field, the first value found wins:
 4. the file and folder names.
 
 With the priority **"Embedded > Studio (filling only)"** the tags also replace curated
-values nobody typed (step 3 before step 2). Typed values are replaced only by the admin's
-explicit **"Re-read and replace Studio values too"**. The API reports where values come
+values nobody typed (step 3 before step 2). Typed and emptied values are replaced only by
+the admin's explicit **"Re-read and replace Studio values too"**. The API reports where values come
 from: `curated_fields` and `embedded_fields` on tracks and albums.
+
+A title cannot be empty: emptied, it goes back to the file's own (the title tag, else the
+file name; for an album its tag, else the folder name). In the sidecars an emptied field is
+`null` and is listed in `userEdited`; an empty text from an older version means nothing.
+When files are renamed or moved outside RE-KORD their sidecar rows follow them.
 
 A value that came from the tags follows the file: when the tag changes the value changes,
 when the tag is removed the file-name fallback (or nothing) takes its place. Lyrics stored
@@ -142,7 +149,7 @@ An album's cover is, in this order:
 
 Embedded pictures are stored in `<data dir>/covers/embedded/` (one JPEG per album; a
 JPEG of up to 1500 px is kept as it is, anything larger or in PNG / WebP is scaled to 1500 px
-at most and stored as JPEG). The scan never writes into the music folder: it may be
+at most and stored as JPEG). The scan writes no picture into the music folder: it may be
 read-only or on a NAS, and new files there would wake the folder watcher. A picture that
 cannot be decoded is skipped and logged once; the album is looked at again only when its
 files change. Stored covers that no album uses any more are deleted after each scan.

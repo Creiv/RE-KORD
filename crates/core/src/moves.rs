@@ -3,9 +3,10 @@
 //! The catalog knows a track by its path. When a path vanishes and the same
 //! file shows up under another one, the scan moves the row instead of dropping
 //! it and adding a new one: favorites, playlists, typed values and the "added"
-//! date stay with it. What the accounts keep by path (play counts, moods,
-//! exclusions, recents, queue, library selection) follows in
-//! [`follow_in_accounts`].
+//! date stay with it. What is kept by path elsewhere follows in
+//! [`follow_moves`]: the accounts' files (play counts, moods, exclusions,
+//! recents, queue, library selection) and the sidecars in the music folders,
+//! whose rows go by file name.
 //!
 //! - same size, date and extension: the same file ([`match_same_file`]);
 //! - same title and length, when the tags were rewritten on the way
@@ -14,13 +15,14 @@
 //! An ambiguous match is no match: the track is then new, as it always was.
 
 use crate::db::Db;
+use crate::metadata::sidecar;
 use crate::selection::LibrarySelection;
 use crate::user_state::UserStateV1;
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::collections::{HashMap, HashSet};
-use std::path::Path;
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::path::{Path, PathBuf};
 use tracing::{info, warn};
 
 /// FAT and some network shares round dates to two seconds.
@@ -30,10 +32,15 @@ const SONG_SLACK_MS: i64 = 1000;
 /// Files alike beyond this many are not worth comparing one by one.
 const MAX_ALIKE: usize = 200;
 
-/// `library_meta` keys: moves some account has not followed yet, and how many
-/// of them each account that did has.
+/// `library_meta` keys: moves somebody has not followed yet, and how many of
+/// them each account (or [`SIDECARS`]) that did has.
 pub(crate) const PENDING_KEY: &str = "pending_moves";
 pub(crate) const FOLLOWED_KEY: &str = "pending_moves_followed";
+/// `library_meta` key: where the files went, for the clients that were closed
+/// meanwhile (see [`remember`]).
+pub(crate) const MOVED_KEY: &str = "moved_files";
+/// A library of this size can be moved as a whole and still be remembered.
+const MAX_REMEMBERED: usize = 20_000;
 
 /// A file as the catalog last saw it, or as it is on disk now.
 #[derive(Debug, Clone)]
@@ -263,11 +270,67 @@ fn before<'a>(
     moved.extend(ends);
 }
 
-/// Bring the accounts' files up to date with the moves the scans recorded.
-/// They stay recorded until every account has followed, so a hub stopped in
-/// between finishes when it starts again. Each account follows a round once: with
-/// names that went round, twice would be wrong.
-pub fn follow_in_accounts(db: &Db, data_dir: &Path) {
+/// Add the moves of a scan to the list of every path that was left, with the
+/// place of now. A path left again, or taken by another file, has nothing more
+/// to say of the file that was there before.
+pub(crate) fn remember(log: &mut Vec<(String, String)>, moves: &[(String, String)]) {
+    let to: HashMap<&str, &str> = moves
+        .iter()
+        .map(|(old, new)| (old.as_str(), new.as_str()))
+        .collect();
+    let taken: HashSet<&str> = to.values().copied().collect();
+    for (_, now) in log.iter_mut() {
+        if let Some(new) = to.get(now.as_str()) {
+            *now = new.to_string();
+        }
+    }
+    log.retain(|(old, now)| {
+        old != now && !to.contains_key(old.as_str()) && !taken.contains(old.as_str())
+    });
+    log.extend(moves.iter().cloned());
+    log.drain(..log.len().saturating_sub(MAX_REMEMBERED));
+}
+
+/// Who has followed the rounds on record, next to the accounts: no account can
+/// have this id.
+const SIDECARS: &str = "/sidecars";
+
+/// Bring the sidecars in the music folders and the accounts' files up to date
+/// with the moves the scans recorded. They stay recorded until all have followed,
+/// so a hub stopped in between finishes when it starts again. Each follows a round
+/// once: with names that went round, twice would be wrong.
+pub fn follow_moves(db: &Db, data_dir: &Path, music_root: Option<&Path>) {
+    let sidecars = music_root.is_none_or(|root| follow_in_sidecars(db, root));
+    follow_in_accounts(db, data_dir, sidecars);
+}
+
+/// Only the sidecars, for who is about to read them ([`follow_moves`] is still
+/// to come). False: they could not, the disk is away.
+pub fn follow_in_sidecars(db: &Db, music_root: &Path) -> bool {
+    let (rounds, mut followed) = match db.pending_moves() {
+        Ok(p) => p,
+        Err(e) => {
+            warn!(error = %e, "could not read the moved files");
+            return false;
+        }
+    };
+    let seen = followed.get(SIDECARS).copied().unwrap_or(0);
+    let Some(news) = rounds.get(seen..).filter(|r| !r.is_empty()) else {
+        return true;
+    };
+    if !music_root.is_dir() {
+        return false;
+    }
+    move_in_sidecars(music_root, &Moved::new(news));
+    followed.insert(SIDECARS.into(), rounds.len());
+    if let Err(e) = db.set_moves_followed(&followed) {
+        warn!(error = %e, "could not note who followed the moved files");
+    }
+    true
+}
+
+/// `complete`: the sidecars have followed.
+fn follow_in_accounts(db: &Db, data_dir: &Path, mut complete: bool) {
     // Stopped half way, the tracks are not in their new albums yet: a chosen
     // album would be looked for in the wrong place. The next full scan ends
     // here again.
@@ -297,7 +360,6 @@ pub fn follow_in_accounts(db: &Db, data_dir: &Path) {
         }
     };
     let catalog = Catalog::new(&places);
-    let mut complete = true;
     for account in &accounts {
         let seen = followed.get(&account.id).copied().unwrap_or(0);
         let Some(news) = rounds.get(seen..).filter(|r| !r.is_empty()) else {
@@ -327,6 +389,72 @@ pub fn follow_in_accounts(db: &Db, data_dir: &Path) {
             warn!(error = %e, "could not forget the moved files");
         }
     }
+}
+
+/// What a person typed or emptied is also in the folder, for the day the
+/// catalog is made anew. A read-only folder keeps its old rows: the catalog
+/// has the values all the same.
+fn move_in_sidecars(music_root: &Path, moved: &Moved<'_>) {
+    let mut by_folders: BTreeMap<(PathBuf, PathBuf), Vec<(String, String)>> = BTreeMap::new();
+    for (old, new) in &moved.tracks {
+        let (from, to) = (music_root.join(old), music_root.join(new));
+        // Loose tracks have a path of their own invention, and no sidecar.
+        if !to.is_file() {
+            continue;
+        }
+        let (Some((old_dir, old_name)), Some((new_dir, new_name))) =
+            (split_file(&from), split_file(&to))
+        else {
+            continue;
+        };
+        let names = (old_name, new_name);
+        // Between folders that swapped names each sidecar went with its own.
+        if old_dir != new_dir && from.exists() {
+            continue;
+        }
+        if names.0 != names.1 && old_dir != new_dir {
+            // The folder was renamed too, and took its sidecar along.
+            let whole = moved
+                .albums
+                .get(folder_of(old))
+                .is_some_and(|to| *to == folder_of(new));
+            if !new_dir.join(&names.0).exists() || (whole && !old_dir.exists()) {
+                by_folders
+                    .entry((new_dir.clone(), new_dir.clone()))
+                    .or_default()
+                    .push(names.clone());
+            }
+        }
+        by_folders
+            .entry((old_dir, new_dir))
+            .or_default()
+            .push(names);
+    }
+    for ((from, to), names) in &by_folders {
+        if let Err(e) = sidecar::move_track_rows(from, to, names) {
+            warn!(error = %e, folder = %to.display(), "track sidecar could not follow the moved files");
+        }
+    }
+    for (old, new) in &moved.albums {
+        let (from, to) = (music_root.join(old), music_root.join(new));
+        if !to.is_dir() {
+            continue;
+        }
+        if let Err(e) = sidecar::move_album_file(&from, &to) {
+            warn!(error = %e, folder = %to.display(), "album sidecar could not follow the moved files");
+        }
+    }
+}
+
+fn folder_of(rel: &str) -> &str {
+    rel.rsplit_once('/').map_or("", |(folder, _)| folder)
+}
+
+fn split_file(path: &Path) -> Option<(PathBuf, String)> {
+    Some((
+        path.parent()?.to_path_buf(),
+        path.file_name()?.to_str()?.to_string(),
+    ))
 }
 
 fn follow(data_dir: &Path, account: &str, moved: &Moved<'_>, catalog: &Catalog<'_>) -> Result<()> {
@@ -406,6 +534,65 @@ fn move_in_value(value: &mut Value, moved: &HashMap<&str, &str>) -> bool {
     }
 }
 
+/// The better of two Plectr records of a track, as the client joins them
+/// (`pickBetterRaw` in `plectr/records.ts`): score, then accuracy; a full
+/// combo stays a full combo. One from before the reset counts for nothing.
+fn better_record(there: Value, moved: Value, reset_at: Option<&str>) -> Value {
+    let fresh = |v: &Value| {
+        reset_at.is_none_or(|reset| v["updatedAt"].as_str().is_some_and(|at| at > reset))
+    };
+    match (fresh(&there), fresh(&moved)) {
+        (true, false) => return there,
+        (false, true) => return moved,
+        _ => {}
+    }
+    let rank = |v: &Value| {
+        let number = |key: &str| v[key].as_f64().unwrap_or(0.0);
+        (number("score"), number("accuracy"))
+    };
+    let flags = ["fc", "ap"].map(|flag| (flag, there[flag] == true || moved[flag] == true));
+    let mut best = if rank(&moved) > rank(&there) {
+        moved
+    } else {
+        there
+    };
+    if let Some(best) = best.as_object_mut() {
+        for (flag, _) in flags.iter().filter(|(_, on)| *on) {
+            best.insert(flag.to_string(), Value::Bool(true));
+        }
+    }
+    best
+}
+
+/// Plectr keeps its records in objects keyed by path: `bests`, and
+/// `byDifficulty` with one per level. Nowhere else in the settings is a key a
+/// path, whatever it looks like.
+fn move_in_plectr(store: &mut Value, moved: &HashMap<&str, &str>) -> bool {
+    let reset_at = store["resetAt"].as_str().map(str::to_string);
+    let better = |there, moved| better_record(there, moved, reset_at.as_deref());
+    let mut changed = false;
+    if let Some(bests) = store.get_mut("bests").and_then(Value::as_object_mut) {
+        changed |= move_keys(bests, moved, better);
+    }
+    if let Some(levels) = store.get_mut("byDifficulty").and_then(Value::as_object_mut) {
+        changed |= move_keys(levels, moved, |there, moved| match (there, moved) {
+            (Value::Object(mut there), Value::Object(moved)) => {
+                for (level, record) in moved {
+                    let joined = match there.remove(&level) {
+                        Some(cur) => better(cur, record),
+                        None => record,
+                    };
+                    there.insert(level, joined);
+                }
+                Value::Object(there)
+            }
+            (there, moved) if there.is_object() || !moved.is_object() => there,
+            (_, moved) => moved,
+        });
+    }
+    changed
+}
+
 fn move_in_state(
     state: &mut UserStateV1,
     tracks: &HashMap<&str, &str>,
@@ -420,7 +607,11 @@ fn move_in_state(
     let settings = state.settings.values_mut().fold(false, |hit, v| {
         move_in_value(v, tracks) | move_in_value(v, albums) | hit
     });
-    plays | moods | recent | excluded | settings
+    let records = state
+        .settings
+        .get_mut("plectr")
+        .is_some_and(|store| move_in_plectr(store, tracks));
+    plays | moods | recent | excluded | settings | records
 }
 
 /// Albums and artists of the catalog after the scan, with their tracks.
@@ -705,6 +896,96 @@ mod tests {
             json!({ "relPaths": ["Z/1.mp3", "A/C/1.mp3"], "relPath": "A/C/1.mp3" })
         );
         assert_eq!(state.settings["legacyExcludedAlbumKeys"], json!(["A/C"]));
+    }
+
+    /// `[score, accuracy, day]` of a Plectr record.
+    fn best(score: i64, accuracy: f64, day: u8) -> Value {
+        let at = format!("2026-01-{day:02}T00:00:00.000Z");
+        json!({ "score": score, "accuracy": accuracy, "hits": 1, "updatedAt": at })
+    }
+
+    fn move_records(plectr: Value) -> Value {
+        let moved = HashMap::from([("old", "new")]);
+        let mut state = UserStateV1::default();
+        state.settings.insert("plectr".into(), plectr);
+        assert!(move_in_state(&mut state, &moved, &HashMap::new()));
+        state.settings["plectr"].clone()
+    }
+
+    #[test]
+    fn plectr_records_of_the_same_track_are_joined() {
+        let mut full_combo = best(5, 0.5, 2);
+        full_combo["fc"] = json!(true);
+        let mut joined = best(9, 0.9, 1);
+        joined["fc"] = json!(true);
+        let after = move_records(json!({
+            "bests": { "old": best(9, 0.9, 1), "new": full_combo, "else": best(1, 0.1, 1) },
+            "byDifficulty": {
+                "old": { "easy": best(3, 0.3, 1), "hard": best(9, 0.8, 1) },
+                "new": { "easy": best(5, 0.5, 2), "hard": best(9, 0.9, 2), "expert": best(1, 0.1, 2) },
+            },
+            "keys": { "old": "d" },
+        }));
+        assert_eq!(
+            after,
+            json!({
+                "bests": { "new": joined, "else": best(1, 0.1, 1) },
+                "byDifficulty": {
+                    "new": { "easy": best(5, 0.5, 2), "hard": best(9, 0.9, 2), "expert": best(1, 0.1, 2) },
+                },
+                "keys": { "old": "d" },
+            })
+        );
+    }
+
+    #[test]
+    fn a_plectr_record_from_before_a_reset_beats_none_after_it() {
+        let after = move_records(json!({
+            "resetAt": "2026-01-10T00:00:00.000Z",
+            "bests": { "old": best(900, 0.9, 1), "new": best(5, 0.5, 11) },
+            "byDifficulty": {
+                "old": { "easy": best(5, 0.5, 11) }, "new": { "easy": best(900, 0.9, 1) },
+            },
+        }));
+        assert_eq!(after["bests"], json!({ "new": best(5, 0.5, 11) }));
+        assert_eq!(
+            after["byDifficulty"],
+            json!({ "new": { "easy": best(5, 0.5, 11) } })
+        );
+    }
+
+    fn pairs(list: &[(&str, &str)]) -> Vec<(String, String)> {
+        list.iter()
+            .map(|(a, b)| (a.to_string(), b.to_string()))
+            .collect()
+    }
+
+    #[test]
+    fn the_list_of_moves_knows_names_that_went_round() {
+        let mut log = pairs(&[("x", "a")]);
+        remember(&mut log, &pairs(&[("a", "b"), ("b", "a")]));
+        assert_eq!(log, pairs(&[("x", "b"), ("a", "b"), ("b", "a")]));
+    }
+
+    #[test]
+    fn the_list_of_moves_says_where_a_file_is_now() {
+        let mut log = Vec::new();
+        remember(&mut log, &pairs(&[("a", "b"), ("x", "y")]));
+        remember(&mut log, &pairs(&[("b", "c")]));
+        assert_eq!(log, pairs(&[("a", "c"), ("x", "y"), ("b", "c")]));
+        remember(&mut log, &pairs(&[("y", "x")]));
+        assert_eq!(log, pairs(&[("a", "c"), ("b", "c"), ("y", "x")]), "back");
+        remember(&mut log, &pairs(&[("n", "a")]));
+        assert_eq!(
+            log,
+            pairs(&[("b", "c"), ("y", "x"), ("n", "a")]),
+            "a new file"
+        );
+        let many: Vec<_> = (0..MAX_REMEMBERED)
+            .map(|i| (format!("o{i}"), format!("n{i}")))
+            .collect();
+        remember(&mut log, &many);
+        assert_eq!(log, many, "the oldest are forgotten");
     }
 
     /// The selection after `rounds`, with the catalog now holding `now`.

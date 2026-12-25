@@ -348,21 +348,24 @@ export function mergePlectrStores(primary: PlectrStore, other: PlectrStore): Ple
   const fresh = (s: PlectrStore) => !resetAt || s.resetAt === resetAt;
   const keep = (best: PlectrBestScore) =>
     !resetAt || (typeof best.updatedAt === "string" && best.updatedAt > resetAt);
-  const bests: Record<string, PlectrBestScore> = {};
-  for (const [relPath, best] of Object.entries(mergePlectrBests(primary.bests, other.bests))) {
-    if (keep(best)) bests[relPath] = best;
-  }
-  const byDifficulty: Record<string, DifficultyBests> = {};
-  for (const [relPath, slots] of Object.entries(
-    mergeDifficultyBests(primary.byDifficulty, other.byDifficulty),
-  )) {
-    const row: DifficultyBests = {};
-    for (const id of DIFFICULTY_IDS) {
-      const best = slots[id];
-      if (best && keep(best)) row[id] = best;
+  // Before they are compared: a better one from before the reset would win over
+  // the one from after it, and then go.
+  const keptBests = (s: PlectrStore) =>
+    Object.fromEntries(Object.entries(s.bests).filter(([, best]) => keep(best)));
+  const keptLevels = (s: PlectrStore) => {
+    const out: Record<string, DifficultyBests> = {};
+    for (const [relPath, slots] of Object.entries(s.byDifficulty)) {
+      const row: DifficultyBests = {};
+      for (const id of DIFFICULTY_IDS) {
+        const best = slots[id];
+        if (best && keep(best)) row[id] = best;
+      }
+      if (Object.keys(row).length) out[relPath] = row;
     }
-    if (Object.keys(row).length) byDifficulty[relPath] = row;
-  }
+    return out;
+  };
+  const bests = mergePlectrBests(keptBests(primary), keptBests(other));
+  const byDifficulty = mergeDifficultyBests(keptLevels(primary), keptLevels(other));
   const counted = [primary, other].filter(fresh);
   return {
     ...primary,

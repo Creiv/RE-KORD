@@ -17,6 +17,7 @@ import { apiUrl } from "./config";
 import { externalArtPath, isExternalPath, type ExternalMeta } from "./externalItems";
 import { customThemeBgImageUrl } from "./customThemeBgUrl";
 import { t } from "./i18n.svelte";
+import type { AlbumEdit, TrackEdit } from "./metaEdits";
 
 export type { Account, AccountsResponse } from "./account";
 export { customThemeBgImageUrl };
@@ -39,6 +40,9 @@ export {
 
 /** Per-call knobs every API method accepts as its last argument. */
 export type CallOptions = Pick<RequestOptions, "signal" | "timeoutMs">;
+
+/** `fillRemoved`: also the fields a person had emptied; for a fetch they ask for. */
+export type FetchOptions = { fillRemoved?: boolean };
 
 /**
  * Cached cover variants: pass a CSS size for grids, omit it for hero artwork.
@@ -686,6 +690,15 @@ export const api = {
       `/api/v1/library/changes?lyrics=0${since ? `&since=${encodeURIComponent(since)}` : ""}`,
       { timeoutMs: 30_000, ...opts },
     ),
+  /**
+   * Where the tracks at these paths are now, for those renamed or moved on the
+   * hub's disk. A hub before 6.0 does not know.
+   */
+  movedTracks: (relPaths: string[]) =>
+    request<{ moved: Record<string, string> }>("/api/v1/library/moved", {
+      method: "POST",
+      body: JSON.stringify({ relPaths }),
+    }),
   /** Hub caps the limit at 500; the list is windowed, so ask for the full page. */
   search: (q: string, limit = 500, opts?: CallOptions) =>
     request<Track[]>(
@@ -1051,7 +1064,7 @@ export const api = {
     albumPath: string,
     artist?: string,
     album?: string,
-    opts?: CallOptions,
+    { fillRemoved, ...opts }: CallOptions & FetchOptions = {},
   ) =>
     requestJson<{
       ok?: boolean;
@@ -1060,12 +1073,12 @@ export const api = {
       meta: Record<string, unknown>;
     }>("/api/v1/album-info/fetch", {
       method: "POST",
-      body: JSON.stringify({ albumPath, artist, album }),
+      body: JSON.stringify({ albumPath, artist, album, fillRemoved }),
       timeoutMs: LONG_TIMEOUT_MS,
       ...opts,
     }),
 
-  trackInfoFetchAlbum: (albumPath: string) =>
+  trackInfoFetchAlbum: (albumPath: string, { fillRemoved }: FetchOptions = {}) =>
     request<{
       fetched: number;
       failed: number;
@@ -1073,7 +1086,7 @@ export const api = {
       errors: unknown[];
     }>("/api/v1/track-info/fetch-album", {
       method: "POST",
-      body: JSON.stringify({ albumPath }),
+      body: JSON.stringify({ albumPath, fillRemoved }),
       timeoutMs: UPLOAD_TIMEOUT_MS,
     }),
 
@@ -1196,16 +1209,9 @@ export const api = {
       body: JSON.stringify(body),
     }),
 
-  trackInfoSave: (
-    relPath: string,
-    patch: {
-      title?: string;
-      genre?: string;
-      releaseDate?: string;
-      lyrics?: string;
-    },
-  ) =>
-    request<{ saved?: boolean }>("/api/v1/track-info/save", {
+  /** `""` removes a value for good (a title goes back to the file's); hub ≥ 6.0. */
+  trackInfoSave: (relPath: string, patch: TrackEdit) =>
+    request<{ saved?: boolean; track?: Track | null }>("/api/v1/track-info/save", {
       method: "POST",
       body: JSON.stringify({ relPath, patch }),
     }),
@@ -1235,17 +1241,8 @@ export const api = {
       timeoutMs: LONG_TIMEOUT_MS,
     }),
 
-  albumInfoSave: (
-    albumPath: string,
-    patch: {
-      title?: string;
-      genre?: string;
-      releaseDate?: string;
-      label?: string;
-      country?: string;
-    },
-  ) =>
-    request<{ saved?: boolean }>("/api/v1/album-info/save", {
+  albumInfoSave: (albumPath: string, patch: AlbumEdit) =>
+    request<{ saved?: boolean; libraryAlbum?: Album | null }>("/api/v1/album-info/save", {
       method: "POST",
       body: JSON.stringify({ albumPath, patch }),
     }),

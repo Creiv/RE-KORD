@@ -804,7 +804,8 @@ pub(super) fn backfill_album_meta_from_tracks(
         }
     }
     let album_artist = most_common_track_value(conn, album_id, "tag_album_artist")?;
-    if cur_mb.as_deref().map(str::trim).unwrap_or("").is_empty() {
+    let mb_empty = cur_mb.as_deref().map(str::trim).unwrap_or("").is_empty();
+    if mb_empty && user & field::MUSICBRAINZ == 0 {
         if let Some(mb) = most_common_track_value(conn, album_id, "mb_release_id")? {
             conn.execute(
                 "UPDATE albums SET musicbrainz_release_id = ?2 WHERE id = ?1",

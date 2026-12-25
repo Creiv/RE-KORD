@@ -411,7 +411,8 @@ pub fn prepare_hub_state(
         }
     }
     // Stopped between a scan and this: no other scan may come to finish it.
-    moves::follow_in_accounts(&state.db, &opts.data_dir);
+    let root = state.config.lock_or_recover().music_root.clone();
+    moves::follow_moves(&state.db, &opts.data_dir, root.as_deref());
     Ok(state)
 }
 

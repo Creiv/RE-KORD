@@ -77,6 +77,7 @@ pub fn routes() -> Router<AppState> {
         .route("/api/v1/library/tracks-page", get(tracks_page))
         .route("/api/v1/library/artists-page", get(artists_page))
         .route("/api/v1/library/changes", get(library_changes))
+        .route("/api/v1/library/moved", post(library_moved))
         .route("/api/v1/library/artists", get(list_artists))
         .route("/api/v1/library/artists/{id}", get(get_artist))
         .route("/api/v1/library/artists/{id}/albums", get(artist_albums))
@@ -186,10 +187,15 @@ struct LyricsQuery {
 }
 
 impl LyricsQuery {
+    fn left_out(&self) -> bool {
+        self.lyrics.as_deref() == Some("0")
+    }
+
     fn db(&self, state: &AppState) -> crate::db::Db {
-        match self.lyrics.as_deref() {
-            Some("0") => state.db.without_lyrics(),
-            _ => state.db.clone(),
+        if self.left_out() {
+            state.db.without_lyrics()
+        } else {
+            state.db.clone()
         }
     }
 }

@@ -23,9 +23,9 @@
     genreLabelKey,
     parseTrackGenres,
     serializeTrackGenres,
-    trackGenres,
   } from "../../../lib/genres";
   import { fmtDate, i18n, t, tp } from "../../../lib/i18n.svelte";
+  import { savedTrackPatch } from "../../../lib/metaEdits";
   import { player } from "../../../lib/player";
   import { prefsRevision } from "../../../lib/prefsRevision.svelte";
   import { session } from "../../../lib/session.svelte";
@@ -146,10 +146,10 @@
         const has = cur.some((x) => genreLabelKey(x) === key);
         if (mode === "add" ? has : !has) continue;
         const next = mode === "add" ? [...cur, g] : cur.filter((x) => genreLabelKey(x) !== key);
-        const serialized = serializeTrackGenres(next);
-        await api.trackInfoSave(tr.rel_path, { genre: serialized ?? "" });
+        const edit = { genre: serializeTrackGenres(next) ?? "" };
+        const saved = await api.trackInfoSave(tr.rel_path, edit);
         // Lists are immutable ($state.raw): replace the track everywhere it appears.
-        session.patchTrack(tr.rel_path, { genre: serialized, genres: trackGenres({ genre: serialized }) });
+        session.patchTrack(tr.rel_path, savedTrackPatch(edit, saved.track));
       }
     } catch (e) {
       genreErr = e instanceof Error ? e.message : String(e);

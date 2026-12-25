@@ -4,7 +4,7 @@
 
 use super::{Db, LibraryTrack};
 use anyhow::Result;
-use rusqlite::{params, params_from_iter};
+use rusqlite::{params, params_from_iter, Connection, OptionalExtension};
 use std::collections::HashMap;
 
 /// Ids per `IN (…)` list (SQLite allows far more; statements stay small).
@@ -23,6 +23,13 @@ pub struct AlbumKey {
     pub id: i64,
     pub folder_key: String,
     pub artist_name: String,
+}
+
+pub(super) fn track_key(conn: &Connection, rel: &str) -> Result<Option<TrackKey>> {
+    let sql = "SELECT id, rel_path, album_id, artist_name FROM tracks WHERE rel_path = ?1";
+    Ok(conn
+        .query_row(sql, params![rel], map_track_key)
+        .optional()?)
 }
 
 impl Db {

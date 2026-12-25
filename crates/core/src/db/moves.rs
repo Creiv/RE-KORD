@@ -1,7 +1,10 @@
 //! Catalog rows that follow a renamed or moved file (see [`crate::moves`]).
 
+use super::keys::{track_key, TrackKey};
 use super::{field, Db};
-use crate::moves::{MovedFiles, MovedTrack, Place, SongId, FOLLOWED_KEY, PENDING_KEY};
+use crate::moves::{
+    remember, MovedFiles, MovedTrack, Place, SongId, FOLLOWED_KEY, MOVED_KEY, PENDING_KEY,
+};
 use anyhow::Result;
 use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -300,13 +303,14 @@ impl Db {
         for (id, album_id, mv) in rows {
             // One that moves as well is not in the way.
             if let Some(there) = track_id(&tx, mv.new_rel)?.filter(|there| !ids.contains(there)) {
+                // Lyrics count as edited on rows from before 5.1: only those
+                // a person typed (or emptied) do here.
                 let edited: i64 = tx.query_row(
-                    "SELECT edited_fields | user_fields FROM tracks WHERE id = ?1",
-                    params![there],
+                    "SELECT (edited_fields & ~?2) | user_fields FROM tracks WHERE id = ?1",
+                    params![there, field::LYRICS],
                     |r| r.get(0),
                 )?;
-                // Lyrics count as edited on rows from before 5.1.
-                if edited & !field::LYRICS != 0 {
+                if edited != 0 {
                     copy_user_links(&tx, id, there)?;
                     drop_row(&tx, &mv.old_rel, id)?;
                     continue;
@@ -331,6 +335,10 @@ impl Db {
         }
         done.albums = move_albums(&tx, &left, &ids, gone)?;
         let count = done.tracks.len() as u64;
+        let mut log: Vec<(String, String)> = read_meta(&tx, MOVED_KEY)?;
+        let news = done.tracks.iter().map(|t| (t.old.clone(), t.new.clone()));
+        remember(&mut log, &news.collect::<Vec<_>>());
+        put_meta(&tx, MOVED_KEY, &log)?;
         let mut pending: Vec<MovedFiles> = read_meta(&tx, PENDING_KEY)?;
         pending.push(done);
         put_meta(&tx, PENDING_KEY, &pending)?;
@@ -346,6 +354,25 @@ impl Db {
             read_meta(&conn, PENDING_KEY)?,
             read_meta(&conn, FOLLOWED_KEY)?,
         ))
+    }
+
+    /// The tracks that used to be at these paths and were seen moving, by old
+    /// path. A path the catalog has now is its own.
+    pub fn tracks_moved_from(&self, paths: &[String]) -> Result<Vec<(String, TrackKey)>> {
+        let conn = self.read();
+        let log: Vec<(String, String)> = read_meta(&conn, MOVED_KEY)?;
+        let log: HashMap<String, String> = log.into_iter().collect();
+        let mut out = Vec::new();
+        for old in paths {
+            let Some(new) = log.get(old) else { continue };
+            if track_id(&conn, old)?.is_some() {
+                continue;
+            }
+            if let Some(track) = track_key(&conn, new)? {
+                out.push((old.clone(), track));
+            }
+        }
+        Ok(out)
     }
 
     pub fn set_moves_followed(&self, followed: &HashMap<String, usize>) -> Result<()> {
