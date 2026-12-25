@@ -8,7 +8,6 @@
   import type { Track } from "../lib/api";
   import { collectionSubtitle } from "../lib/collectionInfo";
   import { t } from "../lib/i18n.svelte";
-  import { player } from "../lib/player";
   import { prefsRevision } from "../lib/prefsRevision.svelte";
   import { session } from "../lib/session.svelte";
 
@@ -46,7 +45,7 @@
           label={t("page.recent.play")}
           onclick={() => session.playPoolShuffle(tracks)}
         />
-        <Button variant="ghost" onclick={() => player.clearRecent()}>
+        <Button variant="ghost" onclick={() => session.clearRecent()}>
           {t("core.recent.clear")}
         </Button>
       {/if}

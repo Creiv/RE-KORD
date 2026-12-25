@@ -479,6 +479,16 @@ pub struct Playlist {
     pub name: String,
     pub created_at: String,
     pub track_count: i64,
+    /// Artwork of the first track's album; null when there is none.
+    #[serde(default)]
+    pub cover: Option<PlaylistCover>,
+}
+
+/// What a client needs to draw a playlist's thumbnail without its tracks.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PlaylistCover {
+    pub album_id: i64,
+    pub cover_version: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

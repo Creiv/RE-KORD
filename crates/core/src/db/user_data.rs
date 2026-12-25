@@ -5,7 +5,9 @@
 //! `catalog.rs`. Exports include parked links so backups never lose them.
 
 use super::catalog::{park_favorite, park_playlist_track, track_id_by_rel};
-use super::{Db, LibraryTrack, Playlist, PlaylistBackup, PlaylistBackupTrack, Track};
+use super::{
+    Db, LibraryTrack, Playlist, PlaylistBackup, PlaylistBackupTrack, PlaylistCover, Track,
+};
 use anyhow::Result;
 use rusqlite::{params, Connection, OptionalExtension};
 use std::collections::HashSet;
@@ -48,6 +50,7 @@ fn insert_playlist_at(
         name: name.to_string(),
         created_at: created_at.to_string(),
         track_count: 0,
+        cover: None,
     })
 }
 
@@ -430,8 +433,14 @@ impl Db {
         let mut stmt = conn.prepare(
             r#"
             SELECT p.id, p.name, p.created_at,
-                   (SELECT COUNT(*) FROM playlist_tracks pt WHERE pt.playlist_id = p.id)
+                   (SELECT COUNT(*) FROM playlist_tracks pt WHERE pt.playlist_id = p.id),
+                   a.id, a.cover_version
             FROM playlists p
+            LEFT JOIN tracks t ON t.id = (
+              SELECT pt.track_id FROM playlist_tracks pt
+              WHERE pt.playlist_id = p.id ORDER BY pt.position LIMIT 1
+            )
+            LEFT JOIN albums a ON a.id = t.album_id AND a.has_cover = 1
             WHERE p.account_id = ?1
             ORDER BY p.created_at DESC
             "#,
@@ -442,6 +451,13 @@ impl Db {
                 name: r.get(1)?,
                 created_at: r.get(2)?,
                 track_count: r.get(3)?,
+                cover: match r.get(4)? {
+                    Some(album_id) => Some(PlaylistCover {
+                        album_id,
+                        cover_version: r.get(5)?,
+                    }),
+                    None => None,
+                },
             })
         })?;
         Ok(rows.filter_map(|r| r.ok()).collect())

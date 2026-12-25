@@ -1,29 +1,16 @@
-<script lang="ts" module>
-  import type { Playlist, Track } from "../lib/api";
-
-  /**
-   * First track of each playlist (for its thumbnail), keyed by playlist id
-   * and its track count: a count change means the first track may have too.
-   * Shared across mounts; the hub list carries no cover of its own.
-   */
-  const firstTracks = new Map<string, { count: number; track: Track | null }>();
-
-  function cachedFirst(pl: Playlist): Track | null | undefined {
-    const hit = firstTracks.get(pl.id);
-    return hit && hit.count === pl.track_count ? hit.track : undefined;
-  }
-</script>
-
 <script lang="ts">
-  import { onDestroy } from "svelte";
+  import { tick } from "svelte";
   import { Button, CoverArt, EmptyState } from "@rekord/ui";
   import PageToolbar from "../components/PageToolbar.svelte";
   import TrackList from "../components/TrackList.svelte";
   import UiIcon from "../components/icons/UiIcon.svelte";
-  import { api, coverUrlFor } from "../lib/api";
+  import { coverUrlFor, type Playlist } from "../lib/api";
+  import { matchesDown } from "../lib/breakpoints";
   import { collectionSubtitle } from "../lib/collectionInfo";
   import { confirmDialog } from "../lib/confirm.svelte";
   import { fmtDate, t, tp } from "../lib/i18n.svelte";
+  import { FirstTrackLookUp, noteFirstTrack, playlistCoverUrl } from "../lib/playlistCovers";
+  import { scrollParent } from "../lib/scrollParent";
   import { session } from "../lib/session.svelte";
 
   const activePlaylist = $derived(
@@ -40,62 +27,69 @@
     session.playlists.length ? tp("core.count.playlists", session.playlists.length) : "",
   );
 
-  /** Bumps when a thumbnail arrives (the cache itself is not reactive). */
+  /** Bumps when an older hub's thumbnail arrives (that cache is not reactive). */
   let thumbsRev = $state(0);
   let menuFor = $state<string | null>(null);
   let renaming = $state(false);
   let renameDraft = $state("");
   let renameEl: HTMLInputElement | null = $state(null);
   let newNameEl: HTMLInputElement | null = $state(null);
-  let destroyed = false;
+  let pageEl: HTMLDivElement | null = $state(null);
 
-  onDestroy(() => {
-    destroyed = true;
+  /*
+   * Phones: the open playlist takes the place of the list (see collections.css).
+   * It starts from its top, and Back finds the list where it was left.
+   */
+  let pageOpen = session.playlistPageId != null;
+  let listScroll = 0;
+  $effect.pre(() => {
+    const open = session.playlistPageId != null;
+    if (open === pageOpen) return;
+    pageOpen = open;
+    if (!pageEl || !matchesDown("xl")) return;
+    if (open) listScroll = scrollParent(pageEl)?.scrollTop ?? 0;
+    const top = open ? 0 : listScroll;
+    void tick().then(() => {
+      const scroller = pageEl && scrollParent(pageEl);
+      if (scroller) scroller.scrollTop = top;
+    });
   });
 
   function thumbFor(pl: Playlist): string | null {
     void thumbsRev;
     // The open playlist already has its tracks.
-    const first =
-      pl.id === session.activePlaylistId && session.playlistTracks.length
-        ? session.playlistTracks[0]!
-        : cachedFirst(pl);
-    return first ? coverUrlFor(first, 128) : null;
+    const first = pl.id === session.activePlaylistId ? session.playlistTracks[0] : undefined;
+    return first ? coverUrlFor(first, 128) : playlistCoverUrl(pl, 128);
   }
 
-  /** Fetch first tracks for the thumbnails, two playlists at a time. */
-  $effect(() => {
-    const todo = session.playlists.filter(
-      (pl) => pl.track_count > 0 && cachedFirst(pl) === undefined,
-    );
-    if (!todo.length) return;
-    let cancelled = false;
-    const queue = todo.slice(0, 60);
-    const worker = async () => {
-      while (!cancelled && !destroyed && queue.length) {
-        const pl = queue.shift()!;
-        try {
-          const data = await api.playlistTracks(pl.id);
-          firstTracks.set(pl.id, { count: pl.track_count, track: data.tracks[0] ?? null });
-        } catch {
-          firstTracks.set(pl.id, { count: pl.track_count, track: null });
-        }
-        if (!cancelled) thumbsRev += 1;
-      }
+  /** Older hubs send no cover with the list: looked up for the rows on screen. */
+  const lookUp = new FirstTrackLookUp(() => (thumbsRev += 1));
+  function thumbWhenSeen(row: HTMLElement, pl: Playlist) {
+    if (pl.cover !== undefined) return;
+    let current = pl;
+    let seen = false;
+    const observer = new IntersectionObserver((entries) => {
+      seen = entries.at(-1)!.isIntersecting;
+      if (seen) lookUp.want(current);
+      else lookUp.drop(current.id);
+    });
+    observer.observe(row);
+    return {
+      update(next: Playlist) {
+        current = next;
+        if (seen) lookUp.want(next);
+      },
+      destroy() {
+        observer.disconnect();
+        lookUp.drop(current.id);
+      },
     };
-    void worker();
-    void worker();
-    return () => {
-      cancelled = true;
-    };
-  });
+  }
 
   // The open playlist's tracks are the freshest source for its thumbnail.
   $effect(() => {
-    const pl = activePlaylist;
     const tracks = session.playlistTracks;
-    if (!pl || !tracks.length) return;
-    firstTracks.set(pl.id, { count: pl.track_count, track: tracks[0] ?? null });
+    if (activePlaylist && tracks.length) noteFirstTrack(activePlaylist, tracks[0]);
   });
 
   // Leaving a playlist ends its rename.
@@ -105,7 +99,8 @@
   });
 
   async function playPlaylist(id: string) {
-    await session.openPlaylist(id);
+    // Just play it: on a phone the list stays on screen.
+    await session.loadPlaylist(id);
     if (session.playlistTracks.length) {
       session.playAll(session.playlistTracks);
     }
@@ -124,7 +119,8 @@
 
   async function startRename(pl: Playlist) {
     menuFor = null;
-    if (session.activePlaylistId !== pl.id) await session.openPlaylist(pl.id);
+    // The name is edited on the playlist's page.
+    if (session.playlistPageId !== pl.id) await session.openPlaylist(pl.id);
     renameDraft = pl.name;
     renaming = true;
     queueMicrotask(() => {
@@ -168,7 +164,11 @@
 
 <svelte:window onclick={onWindowClick} onkeydown={onWindowKey} />
 
-<div class="view-page playlists-page">
+<div
+  class="view-page playlists-page"
+  class:is-playlist-open={session.playlistPageId != null}
+  bind:this={pageEl}
+>
   <PageToolbar
     eyebrow={t("page.playlists.eyebrow")}
     title={t("nav.playlists")}
@@ -196,7 +196,7 @@
   </PageToolbar>
 
   <section class="playlists-page__main">
-    <div class="view-stack">
+    <div class="view-stack playlists-page__list">
       <section class="rk-surface-card">
         {#if session.playlists.length === 0}
           <EmptyState title={t("core.playlists.emptyTitle")} body={t("core.playlists.emptyBody")}>
@@ -218,7 +218,11 @@
         {:else}
           <ul class="pl-list">
             {#each session.playlists as pl (pl.id)}
-              <li class="pl-row" class:is-active={session.activePlaylistId === pl.id}>
+              <li
+                class="pl-row"
+                class:is-active={session.activePlaylistId === pl.id}
+                use:thumbWhenSeen={pl}
+              >
                 <button
                   type="button"
                   class="pl-row__main"
@@ -295,10 +299,19 @@
       </section>
     </div>
 
-    <div class="view-stack">
+    <div class="view-stack playlists-page__detail">
       {#if activePlaylist}
         <section class="rk-surface-card pl-detail">
           <header class="pl-detail__head">
+            <button
+              type="button"
+              class="page-toolbar-back-ic pl-detail__back"
+              title={t("page.playlists.backToList")}
+              aria-label={t("page.playlists.backToList")}
+              onclick={() => session.closePlaylistPage()}
+            >
+              <UiIcon name="chevronLeft" class="page-toolbar-back-ic__ic" />
+            </button>
             <CoverArt
               kind="album"
               size="md"
@@ -367,6 +380,7 @@
               favoriteIds={session.favoriteIds}
               playlistOptions={session.playlistOptions}
               activeTrackId={session.current?.id ?? null}
+              followActive={!renaming}
               emptyMessage={t("core.recent.loading")}
               onplay={(track, list) => {
                 const idx = list.findIndex((tr) => tr.id === track.id);
@@ -548,6 +562,11 @@
     align-items: center;
   }
 
+  /* Only where the page takes the place of the list (collections.css). */
+  .pl-detail__back {
+    display: none;
+  }
+
   .pl-detail__text {
     min-width: 0;
   }
@@ -590,9 +609,21 @@
     font-variant-numeric: tabular-nums;
   }
 
+  @media (max-width: 899.98px) {
+    .pl-detail__head {
+      grid-template-columns: auto auto minmax(0, 1fr) auto;
+    }
+
+    .pl-detail__back {
+      display: inline-flex;
+      align-self: stretch;
+      margin-right: -0.45rem;
+    }
+  }
+
   @media (max-width: 559.98px) {
     .pl-detail__head {
-      grid-template-columns: auto minmax(0, 1fr);
+      grid-template-columns: auto auto minmax(0, 1fr);
     }
 
     .pl-detail__head > :global(:last-child:not(.pl-detail__text)) {

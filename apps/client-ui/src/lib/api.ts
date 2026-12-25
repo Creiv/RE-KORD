@@ -215,6 +215,11 @@ export type Playlist = {
   name: string;
   created_at: string;
   track_count: number;
+  /**
+   * Artwork of the first track (hub ≥ 6.0), null when it has none. Absent on
+   * older hubs: see `playlistCovers`.
+   */
+  cover?: { album_id: number; cover_version?: string | number | null } | null;
 };
 
 export type LibraryStats = {

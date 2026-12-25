@@ -28,16 +28,15 @@
   import { t } from "../lib/i18n.svelte";
   import { listenMetaParts, type ListenMetaPart } from "../lib/listenMeta";
   import { formatTime, player } from "../lib/player";
+  import { moodsIn, prefsRevision } from "../lib/prefsRevision.svelte";
   import { session, type StudioPane } from "../lib/session.svelte";
   import {
     fmtDate,
     lyricsKind,
-    resolveTrackMoods,
     trackGenre,
     trackHasFileMeta,
     trackYear,
   } from "../lib/trackMoods";
-  import { loadUserPrefs } from "../lib/userPrefs";
   import { studioAccess } from "../lib/studio/access.svelte";
   import { studioDownloads } from "../lib/studio/downloadStore.svelte";
   import { downloadFlow, readSavedDownloadDest } from "../lib/studio/downloadFlow.svelte";
@@ -69,9 +68,10 @@
   const favCurrent = $derived(
     session.current ? session.favoriteIds.has(session.current.id) : false,
   );
-  const excludedCurrent = $derived(
-    session.current ? player.isTrackExcluded(session.current) : false,
-  );
+  // The session's values follow the player: its exclusion sets are not reactive.
+  const excludedCurrent = $derived(session.isCurrentExcluded);
+  /** Excluded through its album: the track alone cannot be put back. */
+  const excludeLocked = $derived(session.isCurrentAlbumExcluded);
   const playCount = $derived.by(() => {
     session.tick;
     return session.current ? player.playCount(session.current) : 0;
@@ -100,7 +100,7 @@
   const currentMoods = $derived.by(() => {
     const t = session.current;
     if (!t) return [];
-    return resolveTrackMoods(t.id, t.rel_path, loadUserPrefs().trackMoods);
+    return moodsIn(prefsRevision.trackMoodsMap, t);
   });
   const currentMissingMeta = $derived.by(() => {
     const t = session.current;
@@ -352,13 +352,18 @@
                                 type="button"
                                 class="track-row__ic track-row__ic--exclude"
                                 class:is-on={excludedCurrent}
-                                title={excludedCurrent
-                                  ? t("studio.listen.includeShuffle")
-                                  : t("studio.listen.excludeShuffle")}
+                                disabled={excludeLocked}
+                                title={excludeLocked
+                                  ? t("trackRow.excludeLockedByAlbumTitle")
+                                  : excludedCurrent
+                                    ? t("studio.listen.includeShuffle")
+                                    : t("studio.listen.excludeShuffle")}
                                 aria-pressed={excludedCurrent}
-                                aria-label={excludedCurrent
-                                  ? t("studio.listen.includeShuffle")
-                                  : t("studio.listen.excludeShuffle")}
+                                aria-label={excludeLocked
+                                  ? t("trackRow.excludeLockedByAlbumAria")
+                                  : excludedCurrent
+                                    ? t("studio.listen.includeShuffle")
+                                    : t("studio.listen.excludeShuffle")}
                                 onclick={() =>
                                   session.current &&
                                   player.toggleExcludeTrack(session.current)}

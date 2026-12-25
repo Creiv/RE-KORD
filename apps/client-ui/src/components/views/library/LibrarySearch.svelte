@@ -32,7 +32,10 @@
     if (open && !wasOpen) {
       filter = "all";
       // The field lives here: whoever opened the page (topbar, Ctrl+K, `/`) cannot focus it.
-      queueMicrotask(() => document.getElementById("library-search-input")?.focus());
+      // Coming back to the results it stays alone: a phone's keyboard would cover them.
+      if (!session.libraryFromSearch) {
+        queueMicrotask(() => document.getElementById("library-search-input")?.focus());
+      }
     }
     wasOpen = open;
   });

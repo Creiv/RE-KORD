@@ -260,6 +260,18 @@ function captureStreamOf(el: HTMLAudioElement): MediaStream | null {
   }
 }
 
+/** What `clearQueue` took away, for the Undo that puts it back. */
+export type ClearedQueue = {
+  queue: Track[];
+  privateQueue: Track[];
+  manualQueuedPaths: string[];
+  index: number;
+  time: number;
+  playing: boolean;
+  /** The play of the current track was counted already. */
+  listenCounted: boolean;
+};
+
 type DeckSource = MediaElementAudioSourceNode | MediaStreamAudioSourceNode;
 
 function isTrackLike(v: unknown): v is Track {
@@ -917,6 +929,7 @@ class PlayerController {
         markNeedsTranscode(track.rel_path)
       ) {
         transcode = true;
+        this.startAtNext = at > 0 ? { relPath: track.rel_path, time: at } : null;
         return;
       }
       // A live stream broke off, or its station is still away since it did.
@@ -2775,8 +2788,19 @@ class PlayerController {
     return [] as number[];
   }
 
-  clearRecent() {
+  /** Empty the listening history; returns what it held (see `restoreRecent`). */
+  clearRecent(): string[] {
+    const cleared = this.recentRelPaths();
     patchUserPrefs({ recentRelPaths: [], recentTrackIds: [] });
+    this.emit();
+    return cleared;
+  }
+
+  /** Undo of `clearRecent`: what was played meanwhile stays on top. */
+  restoreRecent(cleared: string[]) {
+    const since = this.recentRelPaths();
+    const recentRelPaths = [...since, ...cleared.filter((p) => !since.includes(p))].slice(0, 80);
+    patchUserPrefs({ recentRelPaths, recentTrackIds: [] });
     this.emit();
   }
 
@@ -3219,7 +3243,19 @@ class PlayerController {
     this.emit();
   }
 
-  clearQueue() {
+  /** Empty the queue and stop; returns what it held (see `restoreQueue`), null if nothing. */
+  clearQueue(): ClearedQueue | null {
+    const cleared: ClearedQueue | null = this.queue.length
+      ? {
+          queue: this.queue,
+          privateQueue: this.privateQueue,
+          manualQueuedPaths: [...this.manualQueuedPaths],
+          index: this.index,
+          time: this.resumePoint(),
+          playing: this.wantsPlay(),
+          listenCounted: this.halfListenCounted,
+        }
+      : null;
     this.cancelPendingLoad();
     this.abortCrossfade();
     this.manualQueuedPaths.clear();
@@ -3229,8 +3265,40 @@ class PlayerController {
     this.pauseHard();
     this.currentTime = 0;
     this.duration = 0;
+    // Nothing left to wait for, nor a stall to look for.
+    this.outage = null;
     this.updateMediaSession(null);
+    this.syncNativeIntent();
     this.emit();
+    return cleared;
+  }
+
+  /**
+   * Undo of `clearQueue`: same list, track and position, playing again if it
+   * was. Refused when another queue has started since.
+   */
+  restoreQueue(cleared: ClearedQueue): boolean {
+    if (this.queue.length > 0) return false;
+    this.cancelPendingLoad();
+    this.abortCrossfade();
+    this.queue = cleared.queue;
+    this.privateQueue = cleared.privateQueue;
+    this.manualQueuedPaths = new Set(cleared.manualQueuedPaths);
+    this.queueDirty = true;
+    this.index = cleared.index;
+    const track = this.current;
+    if (!track) {
+      this.emit();
+      return true;
+    }
+    this.startAtNext =
+      cleared.time > 0 && !isLiveTrack(track)
+        ? { relPath: track.rel_path, time: cleared.time }
+        : null;
+    void this.loadCurrent(cleared.playing);
+    // Past half of it the play is counted already: not once more.
+    this.halfListenCounted = cleared.listenCounted;
+    return true;
   }
 
   /**
@@ -4004,12 +4072,12 @@ class PlayerController {
     this.resetHalfListen(track);
     this.cancelPendingSeek();
     this.restorePosition = null;
+    // Resume point (an episode, a queue brought back), else the top. Consumed
+    // here, so it never fires on a later load.
+    const startAt = this.takeStartAt(track.rel_path);
 
     if (this.remote) {
       // Remote output: state and events only, the receiver does the playing.
-      // An episode's resume point applies there too (and is consumed, so it
-      // never fires on a later local load).
-      const startAt = this.takeStartAt(track.rel_path);
       this.currentTime = startAt;
       this.duration = track.duration_ms > 0 ? track.duration_ms / 1000 : 0;
       this.playing = autoplay;
@@ -4056,7 +4124,6 @@ class PlayerController {
 
     // Kept until the deck really is there: whatever loads the track in the end
     // (a reconnect, the last resort below) resumes an episode where it was left.
-    const startAt = this.takeStartAt(path);
     this.restorePosition = startAt > 0 ? { relPath: path, time: startAt } : null;
     this.currentTime = startAt;
     this.duration =

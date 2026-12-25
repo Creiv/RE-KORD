@@ -29,6 +29,7 @@ import { cleanHubId, hubScope, localAccountId, noteHub } from "./hubScope";
 import { isExternalTrack } from "./externalItems";
 import { i18n, t, tp } from "./i18n.svelte";
 import { player, type QueueSnapshot, type QueueSyncChange } from "./player";
+import { playlistCoverOf } from "./playlistCovers";
 import { parseHubQueue } from "./queueSync";
 import { buildSearchIndex, searchTracks, trackMatchesQuery, type SearchIndex } from "./search";
 import { describeError, toasts } from "./toasts.svelte";
@@ -86,6 +87,16 @@ export type SettingsSection = "Account" | "Interfaccia" | "Libreria" | "Rete" | 
 /** A panel to scroll to once the settings tab is shown. */
 export type SettingsTarget = { section: SettingsSection; anchor?: "integrations" };
 export type LibraryLevel = "artists" | "artist" | "album" | "search";
+
+/** A library page and what it shows: enough for Back to open it again. */
+export type LibraryPlace = {
+  level: LibraryLevel;
+  artist: Artist | null;
+  album: Album | null;
+  fromSearch: boolean;
+  /** The words searched, for the arrow of a page that came from the results. */
+  query: string;
+};
 export type LibraryBrowse = "artists" | "genres" | "moods" | "nebula";
 /** Legacy `libOverviewSort`: artists / genres overview order. */
 export type LibraryOverviewSort = "name" | "plays";
@@ -197,6 +208,17 @@ class ClientSession {
   playlists = $state<Playlist[]>([]);
   activePlaylistId = $state<string | null>(null);
   playlistTracks = $state<Track[]>([]);
+  private playlistOpened = $state<string | null>(null);
+  /**
+   * Playlist opened by the person. On a phone, where list and detail do not fit
+   * side by side, its page takes the place of the list (null: the list).
+   */
+  readonly playlistPageId = $derived(
+    this.playlistOpened === this.activePlaylistId &&
+      this.playlists.some((p) => p.id === this.playlistOpened)
+      ? this.playlistOpened
+      : null,
+  );
   stats = $state<LibraryStats | null>(null);
   /**
    * Whether this client may run host-level operations (library path, scans,
@@ -205,8 +227,14 @@ class ClientSession {
    */
   machineAccess = $state<MachineAccess | null>(null);
 
+  /**
+   * Artist page on show, or the one the open album belongs to (null when the
+   * album was opened from elsewhere: search results, Statistics).
+   */
   selectedArtist = $state<Artist | null>(null);
   selectedAlbum = $state<Album | null>(null);
+  /** The open artist / album (or the one just left) was reached from the search results. */
+  libraryFromSearch = $state(false);
   editDialog = $state<EditDialog>("none");
   editTrack = $state<Track | null>(null);
 
@@ -336,6 +364,16 @@ class ClientSession {
     this.tick;
     const c = this.current;
     return c?.album_id != null ? player.isAlbumExcluded(c.album_id) : false;
+  });
+
+  /** Where the arrow of the open library page leads. */
+  readonly libraryBack = $derived.by((): "artist" | "search" | "artists" => {
+    if (this.libraryLevel === "album") {
+      if (this.selectedArtist) return "artist";
+      if (this.libraryFromSearch) return "search";
+      return this.selectedAlbum?.artist_id != null ? "artist" : "artists";
+    }
+    return this.libraryLevel === "artist" && this.libraryFromSearch ? "search" : "artists";
   });
 
   readonly playlistOptions = $derived(
@@ -1555,6 +1593,7 @@ class ClientSession {
       this.playlistTracks = [];
       this.selectedArtist = null;
       this.selectedAlbum = null;
+      this.libraryFromSearch = false;
       this.libraryLevel = "artists";
       this.moodPrefsTick += 1;
       i18n.applySaved();
@@ -2115,6 +2154,13 @@ class ClientSession {
     this.playlistTracks = apply(this.playlistTracks);
 
     if (byAlbum.size) {
+      this.playlists = this.playlists.map((pl) => {
+        const a = pl.cover ? byAlbum.get(pl.cover.album_id) : undefined;
+        if (!pl.cover || !a) return pl;
+        if (a.has_cover === false) return { ...pl, cover: null };
+        if (!("cover_version" in a)) return pl;
+        return { ...pl, cover: { ...pl.cover, cover_version: a.cover_version ?? null } };
+      });
       this.allAlbums = this.allAlbums.map((a) =>
         byAlbum.has(a.id) ? { ...a, ...byAlbum.get(a.id) } : a,
       );
@@ -2204,27 +2250,53 @@ class ClientSession {
   }
 
   async openArtist(artist: Artist) {
+    this.noteLibraryOrigin();
+    await this.showArtist(artist);
+  }
+
+  async openAlbum(album: Album) {
+    this.noteLibraryOrigin();
+    await this.showAlbum(album);
+  }
+
+  /** Whether the page about to open comes, at any depth, from the search results. */
+  private noteLibraryOrigin() {
+    const level = this.view === "library" ? this.libraryLevel : "artists";
+    if (level === "search") this.libraryFromSearch = true;
+    else if (level === "artists") this.libraryFromSearch = false;
+  }
+
+  /** `albums` go with the artist: the same one again (back from an album) keeps them. */
+  private selectLibraryArtist(artist: Artist | null) {
+    if (this.selectedArtist?.id !== artist?.id) this.albums = [];
+    this.selectedArtist = artist;
+  }
+
+  private async showArtist(artist: Artist) {
     this.view = "library";
     this.libraryLevel = "artist";
-    this.selectedArtist = artist;
+    this.selectLibraryArtist(artist);
     this.selectedAlbum = null;
     this.tracks = [];
-    this.albums = [];
     const stillHere = this.libraryPage();
+    const shown = () => this.selectedArtist?.id === artist.id;
     try {
       const albums = await api.artistAlbums(artist.id);
-      if (!stillHere()) return;
+      if (!shown()) return;
       this.albums = albums.length
         ? albums.slice()
         : this.allAlbums.filter((a) => a.artist_id === artist.id);
     } catch (e) {
-      if (!stillHere()) return;
+      if (!shown()) return;
       this.albums = this.allAlbums.filter((a) => a.artist_id === artist.id);
+      if (!stillHere()) return;
       toasts.fail(e);
     }
   }
 
-  async openAlbum(album: Album) {
+  private async showAlbum(album: Album) {
+    // An artist visited before, in another section or search, is not this album's.
+    if (this.selectedArtist?.id !== album.artist_id) this.selectLibraryArtist(null);
     this.view = "library";
     this.libraryLevel = "album";
     this.selectedAlbum = album;
@@ -2247,6 +2319,75 @@ class ClientSession {
     const { view } = this;
     const stillHere = this.libraryPage();
     return () => this.view === view && stillHere();
+  }
+
+  /** The artist page of the open album; the artists list when it has no artist. */
+  async openAlbumArtist() {
+    const album = this.selectedAlbum;
+    if (!album) return;
+    const id = album.artist_id;
+    if (id == null) {
+      await this.showLibraryRoot();
+      return;
+    }
+    // Not `selectedArtist` as it is: it may have gone with this album.
+    let artist = this.artists.find((a) => a.id === id) ?? null;
+    if (!artist) {
+      let failure: unknown = null;
+      try {
+        artist = await api.artist(id);
+      } catch (e) {
+        failure = e;
+      }
+      // Gone elsewhere while the hub answered.
+      if (this.view !== "library" || this.libraryLevel !== "album") return;
+      if (this.selectedAlbum?.id !== album.id) return;
+      if (isOfflineError(failure)) {
+        toasts.fail(failure);
+        return;
+      }
+    }
+    // No such artist any more (its last album was just deleted): the list.
+    if (artist) await this.openArtist(artist);
+    else await this.showLibraryRoot();
+  }
+
+  get libraryPlace(): LibraryPlace {
+    return {
+      level: this.libraryLevel,
+      artist: this.selectedArtist,
+      album: this.selectedAlbum,
+      fromSearch: this.libraryFromSearch,
+      query: this.query,
+    };
+  }
+
+  /** Its album or artist left the library (deleted here or elsewhere): an empty page. */
+  libraryPlaceGone(place: LibraryPlace): boolean {
+    const gone = (list: { id: number }[], id?: number) =>
+      list.length > 0 && !list.some((item) => item.id === id);
+    if (place.level === "album") return gone(this.allAlbums, place.album?.id);
+    return place.level === "artist" && gone(this.artists, place.artist?.id);
+  }
+
+  /** Back / Forward to a library page already seen (see navHistory). */
+  showLibraryPlace(place: LibraryPlace) {
+    this.libraryFromSearch = place.level === "search" || place.fromSearch;
+    // The search may have been emptied since, and the arrow leads to its results.
+    if (place.level !== "search" && place.fromSearch) this.query = place.query;
+    // As they are now: name or cover may have been edited since.
+    const artist = this.artists.find((a) => a.id === place.artist?.id) ?? place.artist;
+    const album = this.allAlbums.find((a) => a.id === place.album?.id) ?? place.album;
+    if (place.level === "album" && album) {
+      this.selectLibraryArtist(artist);
+      void this.showAlbum(album);
+    } else if (place.level === "artist" && artist) {
+      void this.showArtist(artist);
+    } else if (place.level === "search") {
+      this.showSearch();
+    } else {
+      void this.showLibraryRoot();
+    }
   }
 
   async openLibraryForTrack(track: Track) {
@@ -2282,30 +2423,22 @@ class ClientSession {
   }
 
   async backLibrary() {
-    if (this.libraryLevel === "album" && this.selectedArtist) {
-      const artist = this.selectedArtist;
-      this.selectedAlbum = null;
-      this.tracks = [];
-      this.libraryLevel = "artist";
-      const stillHere = this.libraryPage();
-      try {
-        const albums = await api.artistAlbums(artist.id);
-        if (stillHere()) this.albums = albums;
-      } catch (e) {
-        if (!stillHere()) return;
-        this.albums = this.allAlbums.filter((a) => a.artist_id === artist.id);
-        toasts.fail(e);
-      }
-      return;
+    const to = this.libraryBack;
+    if (to === "artist") {
+      await this.openAlbumArtist();
+    } else if (to === "search") {
+      this.showSearch();
+    } else {
+      if (this.libraryLevel === "search") this.query = "";
+      await this.showLibraryRoot();
     }
-    if (this.libraryLevel === "search") {
-      this.query = "";
-      this.libraryLevel = "artists";
-      this.tracks = [];
-      await this.quiet(this.loadArtists());
-      return;
-    }
+  }
+
+  /** The artists / genres / moods list, on the tab it was left on. */
+  private async showLibraryRoot() {
+    this.view = "library";
     this.libraryLevel = "artists";
+    this.libraryFromSearch = false;
     this.selectedArtist = null;
     this.selectedAlbum = null;
     this.albums = [];
@@ -2349,7 +2482,7 @@ class ClientSession {
     try {
       // Hub full-text search (same rules); older hubs answer the bare list.
       const res = (await api.searchAll(q)) as unknown;
-      if (this.query.trim() !== q) return;
+      if (this.query.trim() !== q || this.libraryLevel !== "search") return;
       const found = Array.isArray(res) ? (res as Track[]) : ((res as { tracks?: Track[] }).tracks ?? []);
       this.tracks = found.filter((tr) => trackMatchesQuery(tr, q));
     } catch (e) {
@@ -2358,11 +2491,20 @@ class ClientSession {
   }
 
   focusSearch() {
+    // Asked for, not a way back to the results: the field takes the focus.
+    this.libraryFromSearch = false;
+    this.showSearch();
+  }
+
+  /** The search page, with the results of the words it was left with. */
+  private showSearch() {
     this.view = "library";
     if (this.query.trim()) {
       void this.searchLibrary();
     } else {
       this.libraryLevel = "search";
+      this.selectedArtist = null;
+      this.selectedAlbum = null;
       this.tracks = [];
     }
   }
@@ -2410,6 +2552,17 @@ class ClientSession {
   }
 
   async openPlaylist(id: string) {
+    this.playlistOpened = id;
+    await this.loadPlaylist(id);
+  }
+
+  /** Back to the list of playlists (phones); the row stays marked. */
+  closePlaylistPage() {
+    this.playlistOpened = null;
+  }
+
+  /** Make a playlist the active one, without opening its page on a phone. */
+  async loadPlaylist(id: string) {
     // Another playlist's tracks must not show (or play) under this name.
     if (this.activePlaylistId !== id) this.playlistTracks = [];
     this.activePlaylistId = id;
@@ -2534,6 +2687,13 @@ class ClientSession {
     );
   }
 
+  /** The thumbnail follows an edit made here (older hubs send none: see playlistCovers). */
+  private notePlaylistCover(id: string, first: Track | undefined) {
+    this.playlists = this.playlists.map((p) =>
+      p.id === id && p.cover !== undefined ? { ...p, cover: playlistCoverOf(first) } : p,
+    );
+  }
+
   async createPlaylist() {
     const name = this.newPlaylistName.trim();
     if (!name) return;
@@ -2591,8 +2751,13 @@ class ClientSession {
       toasts.error(t("core.playlists.addFailed", { playlist: name, error: describeError(e) }));
       return;
     }
+    if (this.playlists.find((p) => p.id === playlistId)?.track_count === 0) {
+      const cur = this.current;
+      const first = cur?.id === trackId ? cur : this.catalogTracks.find((tr) => tr.id === trackId);
+      if (first) this.notePlaylistCover(playlistId, first);
+    }
     this.bumpPlaylistCount(playlistId, 1);
-    if (this.activePlaylistId === playlistId) await this.openPlaylist(playlistId);
+    if (this.activePlaylistId === playlistId) await this.loadPlaylist(playlistId);
     toasts.ok(t("toast.playlistAdded", { playlist: name }));
   }
 
@@ -2607,10 +2772,12 @@ class ClientSession {
     const name = this.playlistName(playlistId);
     const shown = this.activePlaylistId === playlistId;
     const before = this.playlistTracks;
+    let after = before;
     if (shown) {
       // The same track can sit in a playlist twice; the hub removes one.
       const i = before.findIndex((tr) => tr.id === trackId);
-      if (i >= 0) this.playlistTracks = before.filter((_, j) => j !== i);
+      if (i >= 0) after = before.filter((_, j) => j !== i);
+      this.playlistTracks = after;
     }
     try {
       await api.removeFromPlaylist(playlistId, trackId);
@@ -2620,6 +2787,7 @@ class ClientSession {
       return;
     }
     this.bumpPlaylistCount(playlistId, -1);
+    if (shown) this.notePlaylistCover(playlistId, after[0]);
     toasts.ok(t("toast.playlistRemoved", { playlist: name }));
   }
 
@@ -2641,7 +2809,9 @@ class ClientSession {
       // Roll back so the shown order never lies about what the hub stored.
       if (this.activePlaylistId === playlistId) this.playlistTracks = before;
       toasts.fail(e);
+      return;
     }
+    this.notePlaylistCover(playlistId, next[0]);
   }
 
   /**
@@ -2740,6 +2910,7 @@ class ClientSession {
     this.view = "library";
     this.libraryLevel = "artists";
     this.libraryBrowse = "artists";
+    this.libraryFromSearch = false;
     this.selectedArtist = null;
     this.selectedAlbum = null;
     this.selectedGenre = null;
@@ -2766,6 +2937,7 @@ class ClientSession {
         this.studioHomeTick += 1;
         break;
       case "playlists":
+        this.closePlaylistPage();
         this.activePlaylistId = null;
         this.playlistTracks = [];
         void this.quiet(this.loadPlaylists());
@@ -2814,6 +2986,47 @@ class ClientSession {
       return;
     }
     player.playRadioFromSeed(seed, pool, true);
+  }
+
+  /** "Clear" on the queue page: no question first, an Undo after. */
+  clearQueue() {
+    const cleared = player.clearQueue();
+    if (!cleared) return;
+    // Another queue started (or this one is back): nothing left to undo.
+    this.offerUndo(
+      "queue-cleared",
+      t("toast.queueCleared"),
+      () => player.restoreQueue(cleared),
+      () => player.queue.length > 0,
+    );
+  }
+
+  clearRecent() {
+    const cleared = player.clearRecent();
+    if (cleared.length) {
+      this.offerUndo("recent-cleared", t("toast.recentCleared"), () => player.restoreRecent(cleared));
+    }
+  }
+
+  /** The toast goes when it is too late for its Undo, or the account is another one. */
+  private offerUndo(key: string, message: string, undo: () => void, tooLate = () => false) {
+    const account = player.accountId;
+    const stale = () => player.accountId !== account || tooLate();
+    toasts.info(message, {
+      key,
+      action: {
+        label: t("toast.undo"),
+        run: () => {
+          if (!stale()) undo();
+        },
+      },
+    });
+    const off = player.subscribe(() => {
+      const shown = toasts.isShown(key);
+      if (shown && !stale()) return;
+      off();
+      if (shown) toasts.dismissKey(key);
+    });
   }
 
   playQueueIndex(index: number) {

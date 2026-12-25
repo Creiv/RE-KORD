@@ -19,6 +19,7 @@ function installFakeHistory() {
   globalThis.window = {
     addEventListener: (type, fn) => bus.addEventListener(type, fn),
     removeEventListener: (type, fn) => bus.removeEventListener(type, fn),
+    dispatchEvent: (event) => bus.dispatchEvent(event),
   };
   globalThis.history = {
     get state() {
@@ -68,6 +69,7 @@ async function settle() {
 const { enableBackStack, onHistoryPop, pushBackLayer, backLayerCount } = await import(
   "../../../../packages/ui/src/lib/backStack.ts"
 );
+const { holdFullscreen } = await import("../../../../packages/ui/src/lib/fullscreenLayer.ts");
 
 let fake;
 let teardown;
@@ -124,4 +126,48 @@ test("un solo dialogo chiuso da codice: una sola voce tolta", async () => {
   release();
   await settle();
   assert.equal(fake.index, 0);
+});
+
+/** The page a fullscreen stage (visualizer, karaoke, Nebula) covers. */
+function fakeBody() {
+  globalThis.document = { body: { style: { overflow: "auto" } } };
+  return globalThis.document.body.style;
+}
+
+test("fullscreen stage: Back closes it and stays in the section", async () => {
+  const body = fakeBody();
+  const pops = [];
+  const off = onHistoryPop((s) => pops.push(s));
+  let open = true;
+  // What the component's effect does: cleanup runs once `open` turned false.
+  const release = holdFullscreen(() => (open = false));
+  assert.equal(body.overflow, "hidden");
+  history.back();
+  await settle();
+  assert.equal(open, false);
+  release();
+  await settle();
+  off();
+  assert.deepEqual(pops, [], "no section change");
+  assert.equal(fake.index, 0);
+  assert.equal(body.overflow, "auto");
+});
+
+test("fullscreen stage closed by a tap or Escape leaves no dead history entry", async () => {
+  fakeBody();
+  let open = true;
+  const release = holdFullscreen(() => (open = false));
+  const other = Object.assign(new Event("keydown"), { key: "a" });
+  window.dispatchEvent(other);
+  assert.equal(open, true);
+  window.dispatchEvent(Object.assign(new Event("keydown"), { key: "Escape" }));
+  assert.equal(open, false);
+  release();
+  await settle();
+  assert.equal(backLayerCount(), 0);
+  assert.equal(fake.index, 0);
+  // Released: Escape is nobody's business here any more.
+  open = true;
+  window.dispatchEvent(Object.assign(new Event("keydown"), { key: "Escape" }));
+  assert.equal(open, true);
 });

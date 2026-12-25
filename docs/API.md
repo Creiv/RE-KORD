@@ -60,7 +60,7 @@ they are removed in 6.0. The RE-KORD 5 clients use `/api/v1` only.
 | GET/PUT | `/api/v1/system/power` | Sleep prevention setting and live status; `PUT` is a machine operation — see [Sleep prevention](#sleep-prevention) |
 | GET/POST | `/api/v1/favorites` | List / add favorite (`{ "track_id" }`) — per account |
 | DELETE | `/api/v1/favorites/{id}` | Remove favorite — per account |
-| GET/POST | `/api/v1/playlists` | List / create (`{ "name" }`) — per account |
+| GET/POST | `/api/v1/playlists` | List / create (`{ "name" }`) — per account. Each entry: `id`, `name`, `created_at`, `track_count`, `cover` (hub ≥ 6.0: `{ album_id, cover_version }` of the first track's album, `null` when it has no artwork) |
 | GET/PUT/DELETE | `/api/v1/playlists/{id}` | Tracks / rename / delete — per account |
 | POST | `/api/v1/playlists/{id}/tracks` | Add track (`{ "track_id" }`), appended last |
 | PUT | `/api/v1/playlists/{id}/tracks` | Reorder (`{ "trackIds": [...] }`); 409 unless the ids are exactly the current ones |
