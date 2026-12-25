@@ -153,6 +153,7 @@ impl CatalogBatch<'_> {
     pub fn relink_track(
         &self,
         rel_path: &str,
+        file_path: &Path,
         album_id: i64,
         artist_id: i64,
         artist_name: &str,
@@ -161,6 +162,7 @@ impl CatalogBatch<'_> {
         relink_track(
             self.conn,
             rel_path,
+            Some(file_path),
             album_id,
             artist_id,
             artist_name,
@@ -590,12 +592,14 @@ pub(super) fn upsert_track(conn: &Connection, row: &TrackRow<'_>) -> Result<i64>
     Ok(id)
 }
 
-/// Re-point a track at its album/artist rows. `album_name` is the album's
-/// current display title; it is only written when it actually differs, so a
+/// Re-point a track at its album/artist rows and at its file (`rel_path` can
+/// stay the same while the music folder moves). `album_name` is the album's
+/// current display title. Only written when something actually differs, so a
 /// routine scan does not bump `updated_at` (the delta cursor).
 pub(super) fn relink_track(
     conn: &Connection,
     rel_path: &str,
+    file_path: Option<&Path>,
     album_id: i64,
     artist_id: i64,
     artist_name: &str,
@@ -607,12 +611,21 @@ pub(super) fn relink_track(
           album_id = ?2,
           artist_id = ?3,
           artist_name = ?4,
-          album_name = ?5
+          album_name = ?5,
+          file_path = COALESCE(?6, file_path)
         WHERE rel_path = ?1
           AND (album_id IS NOT ?2 OR artist_id IS NOT ?3
-               OR artist_name <> ?4 OR album_name <> ?5)
+               OR artist_name <> ?4 OR album_name <> ?5
+               OR file_path <> COALESCE(?6, file_path))
         "#,
-        params![rel_path, album_id, artist_id, artist_name, album_name],
+        params![
+            rel_path,
+            album_id,
+            artist_id,
+            artist_name,
+            album_name,
+            file_path.map(|p| p.to_string_lossy()),
+        ],
     )?;
     Ok(())
 }
@@ -1110,6 +1123,7 @@ impl Db {
         relink_track(
             &self.lock(),
             rel_path,
+            None,
             album_id,
             artist_id,
             artist_name,

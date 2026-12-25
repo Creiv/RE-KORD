@@ -36,7 +36,7 @@ they are removed in 6.0. The RE-KORD 5 clients use `/api/v1` only.
 | GET | `/api/v1/library/artists/{id}` | Artist by id |
 | GET | `/api/v1/library/artists/{id}/albums` | Albums of artist |
 | GET | `/api/v1/library/tracks/{id}` | Track by id |
-| GET/PUT | `/api/v1/library/path` | Music root path |
+| GET/PUT | `/api/v1/library/path` | Music root path. Saving a folder other than the indexed one starts an incremental scan in the background: the same library in another place is only re-pointed, a different one replaces the old catalog (favorites and playlist entries wait for their files). A folder without any audio file keeps the old catalog |
 | POST | `/api/v1/library/scan?mode=incremental\|full` | Scan library (default incremental: upsert by path, skip unchanged size+mtime, prune missing files/albums/artists; `full` re-reads every tag). Curated values (see below) are never replaced by tags. After the scan: the one-time legacy import when pending (see [Legacy import](#legacy-import)), else sidecar values for fields nobody curated yet. Personal data is never re-imported by scans. Report includes `indexEpoch` |
 | GET | `/api/v1/legacy-import` | Legacy import status: `kordFound`, `pending`, `optedOut`, `importedAt`, `lastReport` (machine operation) |
 | POST | `/api/v1/legacy-import` | Run the legacy import (`?dryRun=true` previews, `?force=true` re-merges accounts already imported from unchanged files); returns `LegacyImportReport` (totals and per-account counts, unmatched paths). `/api/v1/library/sync-legacy-meta` is an alias |

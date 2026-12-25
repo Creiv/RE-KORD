@@ -176,7 +176,21 @@ impl AppState {
         });
     }
 
-    /// Autoscan when music_root is set and the library was never indexed.
+    /// The catalog was indexed from another folder than the configured one
+    /// (new path in the admin panel, `REKORD_MUSIC_ROOT`, a moved disk).
+    fn music_root_changed(&self) -> bool {
+        let root = self.config.lock_or_recover().music_root.clone();
+        let Some(root) = root.and_then(|r| r.canonicalize().ok()) else {
+            return false;
+        };
+        matches!(
+            self.db.get_meta("music_root"),
+            Ok(Some(old)) if !old.is_empty() && std::path::Path::new(&old) != root
+        )
+    }
+
+    /// Autoscan when music_root is set and the library was never indexed, or
+    /// was indexed from another folder.
     pub fn needs_initial_scan(&self) -> bool {
         let root = {
             let cfg = self.config.lock_or_recover();
@@ -201,7 +215,7 @@ impl AppState {
                 )?)
             })
             .unwrap_or(false);
-        if stale {
+        if stale || self.music_root_changed() {
             return true;
         }
         match self.db.stats(None) {
@@ -365,16 +379,17 @@ impl AppState {
             self.spawn_pending_legacy_import();
             return;
         }
+        self.spawn_library_scan();
+    }
+
+    /// Index the configured folder in the background, after any scan already
+    /// running (it may still be reading the previous folder).
+    pub fn spawn_library_scan(&self) {
         let state = self.clone();
         tokio::spawn(async move {
-            info!("library never scanned — starting background index");
-            match state.run_scan_blocking().await {
-                Ok(report) => info!(
-                    tracks = report.indexed_tracks,
-                    files = report.scanned_files,
-                    "background library scan complete"
-                ),
-                Err(e) => error!(error = %e, "background library scan failed"),
+            info!("music folder never indexed — starting background scan");
+            if let Err(e) = state.rescan_after_change().await {
+                error!(error = %e, "background library scan failed");
             }
         });
     }

@@ -189,7 +189,15 @@ pub fn scan_library_opts(db: &Db, music_root: &Path, opts: ScanOptions) -> Resul
 
     let scanned_files = stats.scanned;
     let trigger = opts.trigger;
+    // Another music folder was chosen: tracks that are not in it are expected
+    // to go, whatever their share. An empty one still keeps everything.
+    let root_changed = db
+        .get_meta("music_root")?
+        .is_some_and(|old| !old.is_empty() && Path::new(&old) != root);
     let outcome = db.prune_tracks_outside_guarded(&seen, |indexed, missing| {
+        if root_changed && scanned_files > 0 {
+            return Ok(());
+        }
         prune_guard(mode, trigger, scanned_files, indexed, missing)
     })?;
     let removed_tracks = outcome.removed;
@@ -222,7 +230,9 @@ pub fn scan_library_opts(db: &Db, music_root: &Path, opts: ScanOptions) -> Resul
 
     let now = chrono::Utc::now().to_rfc3339();
     db.set_meta("last_scan_at", &now)?;
-    db.set_meta("music_root", &root.to_string_lossy())?;
+    if !(root_changed && outcome.skipped.is_some()) {
+        db.set_meta("music_root", &root.to_string_lossy())?;
+    }
     db.set_meta("schema_scan", "folder-first-v4")?;
     db.set_meta("last_scan_mode", mode.as_str())?;
     let index_epoch = db.bump_index_epoch()?;
@@ -1232,7 +1242,14 @@ fn index_group(
                 // Unchanged on disk: keep DB row (and any Studio edits) untouched,
                 // just make sure it points at the current album/artist rows.
                 FileWork::Relink => {
-                    batch.relink_track(rel, album_id, artist_id, &group.artist, &album_name)?;
+                    batch.relink_track(
+                        rel,
+                        path,
+                        album_id,
+                        artist_id,
+                        &group.artist,
+                        &album_name,
+                    )?;
                     unchanged += 1;
                 }
                 FileWork::Index { meta, size, mtime } => {

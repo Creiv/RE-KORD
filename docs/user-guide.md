@@ -813,7 +813,8 @@ Theme and preferences are saved on the hub, so they follow your account to every
 ### Library
 
 - **"Path (from server)"**, free space on the volume and the time of the last scan.
-  **"Reload index"** rescans. The music folder itself is set in the admin panel.
+  **"Reload index"** rescans. The music folder itself is set in the admin panel; saving
+  another folder there indexes it at once.
 - **"Integrations"**:
   - **"YouTube cookies"**: a `cookies.txt` (Netscape format) for yt-dlp, needed for
     age-restricted or members-only content and when YouTube asks to sign in. The row shows

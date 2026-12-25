@@ -659,13 +659,20 @@ pub(super) async fn set_music_path(
         );
     }
     // Drop the config guard before needs_initial_scan (it locks again).
-    if let Err(e) = state.config.lock_or_recover().save_music_root(path.clone()) {
-        return internal(e.to_string());
-    }
-    // First-time path (or never indexed): index in background so admin
-    // "save path" is enough — no separate scan click required.
-    if state.needs_initial_scan() {
-        state.spawn_initial_scan_if_needed();
+    let previous = {
+        let mut cfg = state.config.lock_or_recover();
+        let previous = cfg.music_root.clone();
+        if let Err(e) = cfg.save_music_root(path.clone()) {
+            return internal(e.to_string());
+        }
+        previous
+    };
+    // A folder that was not indexed yet: scan it in the background, so "save
+    // path" is enough. A running scan has read the previous one.
+    if state.needs_initial_scan()
+        || (state.is_scanning() && previous.as_deref() != Some(path.as_path()))
+    {
+        state.spawn_library_scan();
     }
     // Re-arm the watcher on the new root.
     crate::watcher::start(&state);

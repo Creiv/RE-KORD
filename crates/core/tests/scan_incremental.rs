@@ -306,3 +306,33 @@ fn missing_root_is_an_error() {
     let db = lib.db();
     assert!(scan_library(&db, missing).is_err());
 }
+
+/// Same files under another root: nothing is read again, but every track must
+/// point at the new place, also the loose ones whose rel_path is invented.
+#[test]
+fn a_moved_library_points_at_the_new_files() {
+    let lib = TempLibrary::new("moved");
+    lib.track("Artist/Album/01.mp3");
+    lib.track("Artist/loose.mp3");
+    lib.track("flat.mp3");
+    let data = TempLibrary::new("moved-db");
+    let db = data.db();
+    scan_library(&db, &lib.root).unwrap();
+    let cursor = db.library_revision().unwrap().unwrap();
+
+    let root = lib.root.with_extension("elsewhere");
+    fs::rename(&lib.root, &root).unwrap();
+    let report = scan_library(&db, &root).unwrap();
+    assert_eq!((report.unchanged, report.indexed_tracks), (3, 0));
+    let root = root.canonicalize().unwrap();
+    for rel in db.all_track_rel_paths().unwrap() {
+        let file = db.track_file_path_by_rel(&rel).unwrap().unwrap();
+        assert!(file.starts_with(&root) && file.is_file(), "{rel}: {file:?}");
+    }
+    // Once: the next scan of the same place writes nothing.
+    assert_eq!(db.tracks_changed_since(&cursor, 10).unwrap().0.len(), 3);
+    let cursor = db.library_revision().unwrap().unwrap();
+    scan_library(&db, &root).unwrap();
+    assert!(db.tracks_changed_since(&cursor, 10).unwrap().0.is_empty());
+    let _ = fs::remove_dir_all(&root);
+}
