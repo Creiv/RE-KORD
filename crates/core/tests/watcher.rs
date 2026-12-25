@@ -337,3 +337,23 @@ async fn a_download_is_indexed_once_when_it_is_complete() {
     wait_for("the album copied meanwhile", || rel_paths(&hub).len() == 4).await;
     assert_eq!(scans(&hub), before.0);
 }
+
+/// A scan of one folder in between is not the scan of the library somebody is
+/// waiting for (a deleted album, a download into the root).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_folder_scan_does_not_stand_in_for_the_library() {
+    let hub = hub("watch-turns", &["A/One/01.mp3", "A/Gone/01.mp3"]).await;
+    let running = hub.state.try_scan_lease().unwrap();
+    hub.file("B/New/01.mp3", b"new");
+    fs::remove_dir_all(hub.root.join("A/Gone")).unwrap();
+    let state = hub.state.clone();
+    let library = tokio::spawn(async move { state.rescan_after_change().await });
+    tokio::time::sleep(MS(100)).await;
+    drop(running);
+    hub.state
+        .rescan_folders(vec!["A/One".into()])
+        .await
+        .unwrap();
+    library.await.unwrap().unwrap();
+    assert_eq!(rel_paths(&hub), ["A/One/01.mp3", "B/New/01.mp3"]);
+}
