@@ -406,6 +406,8 @@ pub fn prepare_hub_state(
             Err(e) => warn!(error = %e, "ignoring the saved access key"),
         }
     }
+    // Stopped between a scan and this: no other scan may come to finish it.
+    moves::follow_in_accounts(&state.db, &opts.data_dir);
     Ok(state)
 }
 

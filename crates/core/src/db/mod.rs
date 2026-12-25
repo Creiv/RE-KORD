@@ -624,6 +624,12 @@ impl Db {
         Ok(())
     }
 
+    pub fn delete_meta(&self, key: &str) -> Result<()> {
+        self.lock()
+            .execute("DELETE FROM library_meta WHERE key = ?1", params![key])?;
+        Ok(())
+    }
+
     pub fn get_meta(&self, key: &str) -> Result<Option<String>> {
         let conn = self.read();
         let v = conn

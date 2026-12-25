@@ -362,7 +362,7 @@ async fn play_counts_queue_and_selection_follow_and_clients_hear_of_it() {
     );
     let sel = selection::read_library_selection(&data, &kid).unwrap();
     assert_eq!(sel.albums, ["ArtA/Album"]);
-    assert!(hub.state.db.pending_moves().unwrap().is_empty());
+    assert!(hub.state.db.pending_moves().unwrap().0.is_empty());
 
     let since = since.replace(':', "%3A").replace('+', "%2B");
     let res = changes(format!("?since={since}")).await;
@@ -376,4 +376,335 @@ async fn play_counts_queue_and_selection_follow_and_clients_hear_of_it() {
         .collect();
     assert_eq!(updated, [new]);
     assert_eq!(delta["data"]["removed"], json!([old]));
+}
+
+/// The hub was stopped after a scan had moved the rows and before the accounts
+/// followed; nothing changes on disk any more, so no scan would tell them.
+#[tokio::test]
+async fn accounts_left_behind_follow_when_the_hub_starts() {
+    let hub = Hub::new("moves-restart");
+    put(&hub.root, "ArtA/Albun/01.wav", 1000);
+    scan_library(&hub.state.db, &hub.root).unwrap();
+    update_user_state(&hub.data, "default", None, |s| {
+        s.play_counts.insert("ArtA/Albun/01.wav".into(), json!(3));
+    })
+    .unwrap();
+    fs::rename(hub.root.join("ArtA/Albun"), hub.root.join("ArtA/Album")).unwrap();
+    scan_library(&hub.state.db, &hub.root).unwrap();
+    for _ in 0..2 {
+        let opts = rekord_core::HubOptions {
+            bind: "127.0.0.1:0".parse().unwrap(),
+            data_dir: hub.data.clone(),
+            client_ui_dir: None,
+            admin_ui_dir: None,
+        };
+        rekord_core::prepare_hub_state(&opts, None, None).unwrap();
+        let counts = load_user_state(&hub.data, "default").play_counts;
+        assert_eq!(json!(counts), json!({ "ArtA/Album/01.wav": 3 }));
+    }
+}
+
+/// Tracks an account sees, by path.
+async fn visible(hub: &Hub, account: &str) -> Vec<String> {
+    let uri = format!("/api/v1/library/tracks-page?accountId={account}");
+    let res = hub.send(req(Method::GET, &uri).build()).await;
+    let mut rels: Vec<String> = res.json()["data"]["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["rel_path"].as_str().unwrap().to_string())
+        .collect();
+    rels.sort();
+    rels
+}
+
+fn kid(hub: &Hub, sel: LibrarySelection) -> String {
+    let kid = rekord_core::accounts::create_account(&hub.data, "Kid").unwrap();
+    let kid = kid.created_account_id.unwrap();
+    selection::write_library_selection(&hub.data, &kid, &sel).unwrap();
+    kid
+}
+
+#[tokio::test]
+async fn two_albums_merged_into_one_show_only_the_chosen_tracks() {
+    let hub = Hub::new("moves-merge");
+    put(&hub.root, "ArtA/Kids/01.wav", 1000);
+    put(&hub.root, "ArtA/Grown/02.wav", 1500);
+    hub.state.run_scan_blocking().await.unwrap();
+    let kid = kid(
+        &hub,
+        LibrarySelection {
+            albums: vec!["ArtA/Kids".into()],
+            ..Default::default()
+        },
+    );
+    assert_eq!(visible(&hub, &kid).await, ["ArtA/Kids/01.wav"]);
+    fs::create_dir_all(hub.root.join("ArtA/All")).unwrap();
+    for (from, to) in [
+        ("Kids/01.wav", "All/01.wav"),
+        ("Grown/02.wav", "All/02.wav"),
+    ] {
+        fs::rename(
+            hub.root.join("ArtA").join(from),
+            hub.root.join("ArtA").join(to),
+        )
+        .unwrap();
+    }
+    fs::remove_dir(hub.root.join("ArtA/Kids")).unwrap();
+    fs::remove_dir(hub.root.join("ArtA/Grown")).unwrap();
+    hub.state.run_scan_blocking().await.unwrap();
+    assert_eq!(visible(&hub, &kid).await, ["ArtA/All/01.wav"]);
+}
+
+#[tokio::test]
+async fn a_renamed_album_with_new_files_in_it_shows_only_the_old_ones() {
+    let hub = Hub::new("moves-extra");
+    put(&hub.root, "ArtA/Kids/01.wav", 1000);
+    hub.state.run_scan_blocking().await.unwrap();
+    let kid = kid(
+        &hub,
+        LibrarySelection {
+            albums: vec!["ArtA/Kids".into()],
+            ..Default::default()
+        },
+    );
+    fs::rename(hub.root.join("ArtA/Kids"), hub.root.join("ArtA/All")).unwrap();
+    put(&hub.root, "ArtA/All/02.wav", 1500);
+    hub.state.run_scan_blocking().await.unwrap();
+    assert_eq!(visible(&hub, &kid).await, ["ArtA/All/01.wav"]);
+}
+
+#[tokio::test]
+async fn an_album_that_takes_the_name_of_the_chosen_one_is_not_chosen() {
+    let hub = Hub::new("moves-take");
+    put(&hub.root, "ArtA/Best/01 - Kids.wav", 1000);
+    put(&hub.root, "ArtA/Other/01 - Grown.wav", 1500);
+    hub.state.run_scan_blocking().await.unwrap();
+    let kid = kid(
+        &hub,
+        LibrarySelection {
+            albums: vec!["ArtA/Best".into()],
+            ..Default::default()
+        },
+    );
+    fs::rename(hub.root.join("ArtA/Best"), hub.root.join("ArtA/Best 1")).unwrap();
+    fs::rename(hub.root.join("ArtA/Other"), hub.root.join("ArtA/Best")).unwrap();
+    hub.state.run_scan_blocking().await.unwrap();
+    assert_eq!(visible(&hub, &kid).await, ["ArtA/Best 1/01 - Kids.wav"]);
+}
+
+/// 01 becomes 02 while 02 becomes 03.
+#[test]
+fn names_that_shift_by_one_stay_with_their_file() {
+    let lib = Lib::new("shift");
+    put(&lib.root, "A/B/01.wav", 1000);
+    put(&lib.root, "A/B/02.wav", 2000);
+    scan_library(&lib.db, &lib.root).unwrap();
+    let (one, two) = (lib.id("A/B/01.wav"), lib.id("A/B/02.wav"));
+    lib.love("A/B/02.wav");
+    lib.rename("A/B/02.wav", "A/B/03.wav");
+    lib.rename("A/B/01.wav", "A/B/02.wav");
+    let report = scan_library(&lib.db, &lib.root).unwrap();
+    assert_eq!((lib.id("A/B/02.wav"), lib.id("A/B/03.wav")), (one, two));
+    assert_eq!(lib.favorites(), ["A/B/03.wav"]);
+    assert_eq!((report.moved_tracks, report.removed_tracks), (2, 0));
+}
+
+#[test]
+fn two_files_that_swap_names_keep_their_own() {
+    let lib = Lib::new("swap");
+    put(&lib.root, "A/B/01.wav", 1000);
+    put(&lib.root, "A/B/02.wav", 2000);
+    scan_library(&lib.db, &lib.root).unwrap();
+    let (one, two) = (lib.id("A/B/01.wav"), lib.id("A/B/02.wav"));
+    lib.love("A/B/02.wav");
+    lib.rename("A/B/02.wav", "A/B/x.wav");
+    lib.rename("A/B/01.wav", "A/B/02.wav");
+    lib.rename("A/B/x.wav", "A/B/01.wav");
+    scan_library(&lib.db, &lib.root).unwrap();
+    assert_eq!((lib.id("A/B/02.wav"), lib.id("A/B/01.wav")), (one, two));
+    assert_eq!(lib.favorites(), ["A/B/01.wav"]);
+}
+
+/// One track deleted together with the rename: still the same album.
+#[test]
+fn an_album_renamed_with_a_track_less_keeps_its_details() {
+    let lib = Lib::new("less");
+    put(&lib.root, "A/B/01.wav", 1000);
+    put(&lib.root, "A/B/02.wav", 2000);
+    scan_library(&lib.db, &lib.root).unwrap();
+    lib.sql("UPDATE albums SET label = 'Typed', added_at = '2020-01-01T00:00:00.000Z'");
+    let album = lib.sql("SELECT id FROM albums");
+    lib.rename("A/B", "A/C");
+    fs::remove_file(lib.root.join("A/C/02.wav")).unwrap();
+    scan_library(&lib.db, &lib.root).unwrap();
+    assert_eq!(lib.sql("SELECT id FROM albums"), album);
+    assert_eq!(lib.sql("SELECT label FROM albums"), ["Typed"]);
+}
+
+/// Untitled rips are all called alike: not the same song.
+#[test]
+fn track_01_of_another_album_is_another_track() {
+    let lib = Lib::new("untitled");
+    put(&lib.root, "Unknown/One/Track 01.wav", 1000);
+    put(&lib.root, "Unknown/Keep/Track 09.wav", 9000);
+    scan_library(&lib.db, &lib.root).unwrap();
+    lib.love("Unknown/One/Track 01.wav");
+    fs::remove_dir_all(lib.root.join("Unknown/One")).unwrap();
+    put(&lib.root, "Unknown/Two/Track 01.wav", 1700);
+    let report = scan_library(&lib.db, &lib.root).unwrap();
+    assert_eq!(report.moved_tracks, 0);
+    assert_eq!(lib.db.parked_user_link_counts().unwrap(), (1, 0));
+}
+
+/// A chunk of tags after the audio: same music, another size and date.
+fn retag(path: &Path) {
+    let mut bytes = fs::read(path).unwrap();
+    bytes.extend(b"LIST\x0c\0\0\0INFOICMT\0\0\0\0");
+    let len = (bytes.len() - 8) as u32;
+    bytes[4..8].copy_from_slice(&len.to_le_bytes());
+    fs::write(path, bytes).unwrap();
+}
+
+/// The hub is stopped after the new files were read and before the old rows
+/// were dropped: the next scan still knows which are which.
+#[test]
+fn an_interrupted_scan_is_finished_by_the_next() {
+    let lib = Lib::new("interrupted");
+    put(&lib.root, "A/B/01 - One.wav", 1000);
+    scan_library(&lib.db, &lib.root).unwrap();
+    let id = lib.id("A/B/01 - One.wav");
+    lib.love("A/B/01 - One.wav");
+    lib.sql("UPDATE tracks SET added_at = '2020-01-01T00:00:00.000Z'");
+    let away = lib.base.join("one.wav");
+    put(&lib.root, "A/C/01 - One.wav", 1000);
+    retag(&lib.root.join("A/C/01 - One.wav"));
+    scan_library(&lib.db, &lib.root).unwrap();
+    lib.db
+        .set_meta("unfinished_scan", "2021-01-01T00:00:00.000Z")
+        .unwrap();
+    fs::rename(lib.root.join("A/B/01 - One.wav"), away).unwrap();
+
+    let report = scan_library(&lib.db, &lib.root).unwrap();
+    assert_eq!((report.moved_tracks, report.removed_tracks), (1, 0));
+    assert_eq!(lib.id("A/C/01 - One.wav"), id);
+    assert_eq!(lib.favorites(), ["A/C/01 - One.wav"]);
+    assert_eq!(lib.db.get_meta("unfinished_scan").unwrap(), None);
+}
+
+/// Edited in place, with a copy of the original beside it.
+#[test]
+fn an_edited_file_does_not_move_to_its_backup() {
+    let lib = Lib::new("backup");
+    put(&lib.root, "A/B/01.wav", 1000);
+    scan_library(&lib.db, &lib.root).unwrap();
+    let id = lib.id("A/B/01.wav");
+    put(&lib.root, "A/B/01 copy.wav", 1000);
+    let date = fs::metadata(lib.root.join("A/B/01.wav"))
+        .unwrap()
+        .modified();
+    fs::File::options()
+        .write(true)
+        .open(lib.root.join("A/B/01 copy.wav"))
+        .unwrap()
+        .set_modified(date.unwrap())
+        .unwrap();
+    retag(&lib.root.join("A/B/01.wav"));
+    let report = scan_library(&lib.db, &lib.root).unwrap();
+    assert_eq!(report.moved_tracks, 0);
+    assert_eq!(lib.id("A/B/01.wav"), id);
+}
+
+/// Two albums that swap their names, with the same file names inside.
+#[test]
+fn albums_that_swap_names_keep_their_details() {
+    let lib = Lib::new("albums");
+    put(&lib.root, "A/One/01.wav", 1000);
+    put(&lib.root, "A/Two/01.wav", 2000);
+    scan_library(&lib.db, &lib.root).unwrap();
+    lib.sql("UPDATE albums SET label = folder_key, user_fields = 0");
+    lib.sql("UPDATE tracks SET genre = rel_path, edited_fields = 4, user_fields = 4");
+    lib.rename("A/One", "A/x");
+    lib.rename("A/Two", "A/One");
+    lib.rename("A/x", "A/Two");
+    let report = scan_library(&lib.db, &lib.root).unwrap();
+    assert_eq!((report.moved_tracks, report.removed_tracks), (2, 0));
+    assert_eq!(
+        lib.sql("SELECT folder_key || ' was ' || label FROM albums ORDER BY 1"),
+        ["A/One was A/Two", "A/Two was A/One"]
+    );
+    assert_eq!(
+        lib.sql("SELECT rel_path || ' was ' || genre FROM tracks ORDER BY 1"),
+        [
+            "A/One/01.wav was A/Two/01.wav",
+            "A/Two/01.wav was A/One/01.wav"
+        ]
+    );
+    assert_eq!(
+        lib.sql("SELECT COUNT(*) FROM track_tombstones"),
+        ["0"],
+        "both paths are still there"
+    );
+}
+
+/// A disk that is not mounted, behind a link: its tracks have not moved into
+/// the folder that was just downloaded.
+#[cfg(unix)]
+#[test]
+fn a_folder_scan_leaves_an_unmounted_disk_alone() {
+    let lib = Lib::new("unmounted");
+    let disk = lib.base.join("disk");
+    put(&lib.base, "disk/Album/01.wav", 1000);
+    std::os::unix::fs::symlink(&disk, lib.root.join("ArtA")).unwrap();
+    scan_library(&lib.db, &lib.root).unwrap();
+    let id = lib.id("ArtA/Album/01.wav");
+    assert!(id.is_some());
+    fs::rename(&disk, lib.base.join("unplugged")).unwrap();
+    put(&lib.root, "ArtB/Album/01.wav", 1000);
+    let report = scan_subtree(&lib.db, &lib.root, "ArtB/Album", &Default::default()).unwrap();
+    assert_eq!(report.moved_tracks, 0);
+    assert_eq!(lib.id("ArtA/Album/01.wav"), id);
+}
+
+/// Loose tracks have a path of their own ("Tracks") that is not on the disk.
+#[test]
+fn loose_tracks_move_in_and_out_of_albums() {
+    let lib = Lib::new("loose");
+    put(&lib.root, "A/one.wav", 1000);
+    put(&lib.root, "A/two.wav", 1500);
+    scan_library(&lib.db, &lib.root).unwrap();
+    let ids = (lib.id("A/Tracks/one.wav"), lib.id("A/Tracks/two.wav"));
+    lib.rename("A/one.wav", "A/Album/01 one.wav");
+    let report = scan_library(&lib.db, &lib.root).unwrap();
+    assert_eq!((report.moved_tracks, report.removed_tracks), (1, 0));
+    assert_eq!(lib.id("A/Album/01 one.wav"), ids.0);
+    assert_eq!(lib.id("A/Tracks/two.wav"), ids.1);
+    lib.rename("A/Album/01 one.wav", "A/one.wav");
+    scan_library(&lib.db, &lib.root).unwrap();
+    assert_eq!(lib.id("A/Tracks/one.wav"), ids.0);
+    assert!(lib
+        .sql("SELECT file_path FROM tracks")
+        .iter()
+        .all(|p| Path::new(p).is_file()));
+}
+
+/// With one album per folder, a renamed album takes its discs with it.
+#[test]
+fn discs_that_are_albums_follow_a_renamed_folder() {
+    let lib = Lib::new("deep");
+    let layout = lib.root.join(".kord/library-layout.json");
+    fs::create_dir_all(layout.parent().unwrap()).unwrap();
+    fs::write(layout, r#"{"deepScan": true}"#).unwrap();
+    put(&lib.root, "A/B/01.wav", 1000);
+    put(&lib.root, "A/B/CD2/01.wav", 1500);
+    scan_library(&lib.db, &lib.root).unwrap();
+    lib.sql("UPDATE albums SET label = folder_key");
+    assert_eq!(lib.sql("SELECT COUNT(*) FROM albums"), ["2"]);
+    lib.rename("A/B", "A/C");
+    let report = scan_library(&lib.db, &lib.root).unwrap();
+    assert_eq!((report.moved_tracks, report.removed_tracks), (2, 0));
+    assert_eq!(
+        lib.sql("SELECT folder_key || ' was ' || label FROM albums ORDER BY 1"),
+        ["A/C was A/B", "A/C/CD2 was A/B/CD2"]
+    );
 }
