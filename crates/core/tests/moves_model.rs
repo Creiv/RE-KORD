@@ -696,9 +696,35 @@ impl World {
             let mut files = self.disk.keys().filter(here);
             if path != was && !files.any(|rel| self.was_beside(rel, &was)) {
                 self.remove_sidecar(&path);
+            } else if path != was && name_of(&path) == TRACKS {
+                self.leave_rows_behind(folder, folder_of(&was));
             }
         }
         self.bring_home();
+    }
+
+    /// The same when all that came with it was tagged again, and may not be
+    /// recognised: no one could tell that it has rows of files that are elsewhere.
+    fn leave_rows_behind(&mut self, folder: &str, was: &str) {
+        let of_here = |rel: &&String| self.was_beside(rel, &format!("{was}/{TRACKS}"));
+        let files = self.files_in(folder);
+        let mut known = files.iter().filter(of_here).map(|rel| self.disk[rel]);
+        if known.any(|id| !self.retagged.contains(&id)) {
+            return;
+        }
+        let dir = self.hub.root.join(folder);
+        let mut rows = sidecar(&dir);
+        let before = rows.clone();
+        for (rel, id) in &self.disk {
+            let old = self.was.get(id).filter(|old| folder_of(old) == was);
+            if let Some(old) = old.filter(|_| folder_of(rel) != folder) {
+                rows.as_object_mut().unwrap().remove(name_of(old));
+            }
+        }
+        if rows != before {
+            fs::write(dir.join(TRACKS), rows.to_string()).unwrap();
+            self.log.push(format!("rows left out of {folder}"));
+        }
     }
 
     /// Files that went away and came back have not moved for the scan. That
@@ -889,6 +915,8 @@ impl World {
     /// album.
     fn check_albums(&mut self, files: &BTreeMap<u32, Mine>) {
         let now = self.told_of_albums(&self.hub.state.db);
+        // Of files that were not recognised, it can be a copy.
+        let is_new = |tracks: &BTreeSet<u32>| !tracks.iter().any(|id| self.known.contains_key(id));
         for (key, (tracks, label)) in &now {
             let before = self.albums.values().find(|(had, _)| had == tracks);
             if let Some((_, had)) = before {
@@ -896,9 +924,9 @@ impl World {
             }
             if let Some(Some(label)) = label {
                 let same = now.values().filter(|a| a.1 == Some(Some(label.clone())));
-                let is_new = tracks.iter().all(|id| !self.known.contains_key(id));
+                let same = same.filter(|a| !is_new(&a.0));
                 assert!(
-                    is_new || same.count() == 1,
+                    same.count() <= 1,
                     "{label} is on {key} and on another album\n{}",
                     self.story()
                 );
