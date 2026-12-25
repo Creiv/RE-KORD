@@ -511,9 +511,11 @@ pub async fn serve_with_shutdown(
     state.spawn_initial_scan_if_needed();
     // Probe yt-dlp / ffmpeg / cloudflared versions in the background.
     tools::spawn_warmup(&state.config.lock_or_recover().clone());
+    // Finds what changed on disk while the hub was off, too.
     watcher::start(&state);
     thumbs::spawn_backfill(&state);
     embedded::backfill::spawn_if_needed(&state);
+    transcode::spawn_cache_cleanup(&state);
 
     let app = build_router(state.clone(), ui);
     info!(%addr, "RE-KORD server listening");

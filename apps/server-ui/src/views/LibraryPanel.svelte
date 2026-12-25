@@ -158,7 +158,7 @@
             ? t("library.watch.listening")
             : !watcher.enabled
               ? t("library.watch.off")
-              : musicRoot.trim()
+              : musicRoot.trim() && !watcher.rootMissing
                 ? t("library.watch.starting")
                 : t("library.watch.waitingRoot")}
         </span>
@@ -176,7 +176,9 @@
         <span class="v">{humanTime(watcher.lastScanAt)}</span>
       </div>
     </div>
-    {#if watcher.error}
+    {#if watcher.rootMissing}
+      <Banner tone="error">{t("library.watch.rootMissing")}</Banner>
+    {:else if watcher.error}
       <Banner tone="error">{watcher.error}</Banner>
     {/if}
   {/if}

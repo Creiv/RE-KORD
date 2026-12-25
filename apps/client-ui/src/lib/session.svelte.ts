@@ -34,6 +34,7 @@ import { parseHubQueue } from "./queueSync";
 import { buildSearchIndex, searchTracks, trackMatchesQuery, type SearchIndex } from "./search";
 import { describeError, toasts } from "./toasts.svelte";
 import { watchOtherTabs } from "./tabSync";
+import { lyricsKind } from "./trackMoods";
 import {
   broadcastLibraryChange,
   watchLibraryChanges,
@@ -60,6 +61,7 @@ import { SyncBaseStore } from "./syncBase";
 import { movedUserFields, movedValue, movesAhead, trackMoves, type TrackMoves } from "./trackMoves";
 import {
   agreedBase,
+  changedCounts,
   changedUserFields,
   conflictState,
   pushRetryDelay,
@@ -408,6 +410,8 @@ class ClientSession {
   private pushRetryTimer: ReturnType<typeof setTimeout> | null = null;
   /** Last account state agreed with the hub (see `syncBase.ts`). */
   private syncBase = new SyncBaseStore();
+  /** The hub said it takes `playCountsChanged` (≥ 6.0), at the last push. */
+  private hubMergesCounts = false;
   private suppressUserStatePush = false;
   private prefsListenerBound = false;
   /**
@@ -709,6 +713,7 @@ class ClientSession {
     this.settingEditSeq.clear();
     this.pushAgain = false;
     this.announcedRevision = null;
+    this.hubMergesCounts = false;
     this.pushFailures = 0;
     if (this.pushTimer != null) {
       clearTimeout(this.pushTimer);
@@ -1191,6 +1196,12 @@ class ClientSession {
       for (const field of fields) target[field] = local[field];
       if (settingKeys.length) body.settings = this.settingsPayload(prefs, settingKeys);
       if (stored?.revision != null) body.expectedRevision = stored.revision;
+      const agreed = stored?.revision != null ? stored.fields : null;
+      const onlyChanged = this.hubMergesCounts && body.playCounts != null && agreed != null;
+      if (onlyChanged) {
+        body.playCountsChanged = changedCounts(agreed.playCounts, local.playCounts);
+        delete body.playCounts;
+      }
       const settingSeqs = settingKeys.map(
         (k) => [k, this.settingEditSeq.get(k) ?? 0] as const,
       );
@@ -1210,12 +1221,20 @@ class ClientSession {
           body,
           useKeepalive ? { keepalive: true } : undefined,
         );
-        this.syncBase.write(account, {
-          revision: typeof res?.revision === "number" ? res.revision : null,
-          fields: sent,
-        });
+        const revision = typeof res?.revision === "number" ? res.revision : null;
+        const mergesCounts = res?.accepts?.includes("playCountsChanged") === true;
+        if (onlyChanged && !mergesCounts) {
+          // An older hub answers at this address now: it needs them all.
+          const { playCounts } = agreed;
+          this.syncBase.write(account, { revision, fields: { ...sent, playCounts } });
+          if (account !== accountKey()) return;
+          this.hubMergesCounts = false;
+          continue;
+        }
+        this.syncBase.write(account, { revision, fields: sent });
         // Answered after a switch: what is unsent now is the new account's.
         if (account !== accountKey()) return;
+        this.hubMergesCounts = mergesCounts;
         for (const [key, keySeq] of settingSeqs) {
           if ((this.settingEditSeq.get(key) ?? 0) === keySeq) {
             this.dirtySettingKeys.delete(key);
@@ -1720,16 +1739,29 @@ class ClientSession {
       USER_STATE_POLL_MS,
     );
     let deltaTimer: ReturnType<typeof setTimeout> | null = null;
+    /** Among the pending events there is an edit of this account's selection. */
+    let selectionEdited = false;
     const offEvents = hubEvents.on((kind, data) => {
       if (kind === "userState") {
         this.onUserStateEvent(data);
       } else if (kind === "library") {
+        // An account edited what its library shows: only its own clients care.
+        if (data.accountId != null) {
+          if (data.accountId !== (getSelectedAccountId() || "default")) return;
+          selectionEdited = true;
+        }
         // A scan finished (or the stream lagged): apply the catalog delta once
         // things settle, not for every one of a burst.
         if (deltaTimer != null) clearTimeout(deltaTimer);
         deltaTimer = setTimeout(() => {
           deltaTimer = null;
-          if (!this.hubDown && document.visibilityState === "visible") void this.syncCatalogDelta();
+          if (this.hubDown || document.visibilityState !== "visible") return;
+          const lists = selectionEdited;
+          selectionEdited = false;
+          void this.syncCatalogDelta().then((changed) => {
+            // Nothing left to load when the edit was made in this window.
+            if (changed && lists) return this.loadSelectionLists();
+          }, () => {});
         }, 1500);
       }
     });
@@ -2000,6 +2032,9 @@ class ClientSession {
    */
   private async pageCatalogTracks(account: string) {
     const pageSize = 1000;
+    // Asked before the pages: what changes while they load comes with the next
+    // delta. It is an optimisation only, so a failure is no error.
+    const cursor = api.libraryChanges(null).catch(() => null);
     const before = this.catalogTracks;
     const first = await api.tracksPage(pageSize, 0);
     if (account !== accountKey()) return;
@@ -2017,13 +2052,29 @@ class ClientSession {
     // Moved while this device was away: the queue it kept has the old paths.
     this.followMoves(trackMoves([...before, ...player.queue], items, () => true), false, items);
     player.adoptCatalog(items);
-    try {
-      const cursor = await api.libraryChanges(null);
-      if (account !== accountKey()) return;
-      this.catalogRevision = cursor.revision ?? null;
-    } catch {
-      /* delta sync is an optimisation only */
-    }
+    const revision = (await cursor)?.revision ?? null;
+    if (account !== accountKey()) return;
+    this.catalogRevision = revision;
+  }
+
+  private async loadSelectionLists(): Promise<void> {
+    await Promise.allSettled([this.loadArtists(), this.loadAllAlbums(), this.loadStats()]);
+  }
+
+  /**
+   * The account's library selection was just edited here: the lists, then the
+   * catalog that search, shuffle, radio and genres read. Forced, because no
+   * track changed and the delta of an older hub would say nothing.
+   */
+  async librarySelectionChanged(): Promise<void> {
+    const running = this.catalogLoad;
+    this.catalogRevision = null;
+    void (async () => {
+      // A load already on its way may have read the old selection.
+      await running?.task.catch(() => {});
+      await this.loadCatalogTracks();
+    })().catch(() => {});
+    await this.loadSelectionLists();
   }
 
   /**
@@ -2067,7 +2118,9 @@ class ClientSession {
     // Edited tracks (here, in Studio or on another client) also reach the
     // lists on screen and the player queue / bar / OS media controls.
     if (changes.updated.length) {
-      this.applyLibraryChange({ tracks: changes.updated }, { broadcast: false });
+      // Without the words of before: they may be the ones that changed.
+      const tracks = changes.updated.map((track) => ({ lyrics: null, ...track }));
+      this.applyLibraryChange({ tracks }, { broadcast: false });
     }
     this.catalogTracks = [...byPath.values()].sort(
       (a, b) =>
@@ -2114,6 +2167,8 @@ class ClientSession {
     for (const item of change.tracks ?? []) {
       if (!item?.rel_path) continue;
       const { rel_path, ...rest } = item;
+      // Words typed here, or sent by a hub that does not say their kind.
+      if ("lyrics" in rest && !rest.lyrics_kind) rest.lyrics_kind = lyricsKind(rest.lyrics);
       byPath.set(rel_path, { ...byPath.get(rel_path), ...rest });
     }
     const byAlbum = new Map<number, Partial<Album>>();

@@ -5,7 +5,7 @@ mod support;
 
 use axum::http::{Method, StatusCode};
 use rekord_core::db::Db;
-use rekord_core::scan::{scan_library, scan_subtree};
+use rekord_core::scan::{scan_folders, scan_library, scan_subtree};
 use rekord_core::selection::{self, LibrarySelection};
 use rekord_core::user_state::{load_user_state, update_user_state};
 use serde_json::{json, Value};
@@ -311,6 +311,69 @@ fn a_folder_scan_finds_the_row_left_elsewhere() {
     assert_eq!(lib.id("ArtA/Album/01.wav"), Some(id));
     assert_eq!(lib.favorites(), ["ArtA/Album/01.wav"]);
     assert!(lib.id("ArtA/Other/01.wav").is_some());
+}
+
+/// Only the old place was looked at: the rows wait for a scan that sees the
+/// new one.
+#[test]
+fn a_folder_scan_does_not_drop_what_may_have_moved() {
+    let lib = Lib::new("subtree-gone");
+    put(&lib.root, "ArtA/Old/01.wav", 1000);
+    put(&lib.root, "ArtA/Old/02.wav", 1500);
+    scan_library(&lib.db, &lib.root).unwrap();
+    let id = lib.id("ArtA/Old/01.wav").unwrap();
+    lib.love("ArtA/Old/01.wav");
+    lib.rename("ArtA/Old/01.wav", "ArtB/New/01.wav");
+    let report = scan_subtree(&lib.db, &lib.root, "ArtA/Old", &Default::default()).unwrap();
+    assert_eq!((report.missing_tracks, report.removed_tracks), (1, 0));
+    let report = scan_library(&lib.db, &lib.root).unwrap();
+    assert_eq!((report.moved_tracks, report.removed_tracks), (1, 0));
+    assert_eq!(lib.id("ArtB/New/01.wav"), Some(id));
+    assert_eq!(lib.favorites(), ["ArtB/New/01.wav"]);
+}
+
+/// Both sides of a move between folders, whatever their order.
+#[test]
+fn a_scan_of_several_folders_sees_moves_between_them() {
+    let lib = Lib::new("folders");
+    put(&lib.root, "ArtA/One/01.wav", 1000);
+    put(&lib.root, "ArtA/One/02.wav", 1200);
+    put(&lib.root, "ArtB/Two/01.wav", 1500);
+    scan_library(&lib.db, &lib.root).unwrap();
+    let ids = ["ArtA/One/01.wav", "ArtB/Two/01.wav"].map(|r| lib.id(r));
+    lib.rename("ArtA/One/01.wav", "ArtB/Two/09.wav");
+    lib.rename("ArtB/Two/01.wav", "ArtA/One/09.wav");
+    let folders = ["ArtB/Two/", "ArtA/One", "ArtA/One/CD1", "ArtA/Nothing"].map(String::from);
+    let report = scan_folders(&lib.db, &lib.root, &folders, &Default::default()).unwrap();
+    assert_eq!((report.moved_tracks, report.missing_tracks), (2, 0));
+    assert_eq!(report.unchanged + report.indexed_tracks, 3);
+    assert_eq!(
+        ["ArtB/Two/09.wav", "ArtA/One/09.wav"].map(|r| lib.id(r)),
+        ids
+    );
+}
+
+/// Files in the root, and in the artist folder, have an invented path under
+/// the artist: a scan of that folder must not take them for lost.
+#[test]
+fn a_folder_scan_leaves_loose_tracks_alone() {
+    let lib = Lib::new("loose");
+    put(&lib.root, "flat.wav", 1000);
+    put(&lib.root, "Varie/loose.wav", 1200);
+    put(&lib.root, "Varie/Tracks/01.wav", 1500);
+    scan_library(&lib.db, &lib.root).unwrap();
+    let all = lib.sql("SELECT rel_path FROM tracks ORDER BY rel_path");
+    assert_eq!(all.len(), 3, "{all:?}");
+    put(&lib.root, "Varie/Album/01.wav", 1700);
+    for folder in ["Varie/Album", "Varie/Tracks", "Varie"] {
+        let report = scan_subtree(&lib.db, &lib.root, folder, &Default::default()).unwrap();
+        assert_eq!(report.missing_tracks, 0, "{folder}");
+        let now = lib.sql("SELECT rel_path FROM tracks ORDER BY rel_path");
+        assert_eq!(now.len(), 4, "{folder}: {now:?}");
+    }
+    let epoch = lib.db.index_epoch().unwrap();
+    let report = scan_subtree(&lib.db, &lib.root, "notes.txt", &Default::default()).unwrap();
+    assert_eq!(report.index_epoch, epoch, "nothing to do, nothing to say");
 }
 
 #[tokio::test]

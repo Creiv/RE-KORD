@@ -27,6 +27,12 @@ test("testo con marche di tempo: sincronizzato", () => {
   );
 });
 
+test("words not here yet: the kind the hub gave is enough", () => {
+  assert.equal(resolveTrackLyricsDotStatus({ lyricsText: "", kind: "lrc" }), "okLrc");
+  assert.equal(resolveTrackLyricsDotStatus({ lyricsText: "", kind: "plain" }), "okPlain");
+  assert.equal(resolveTrackLyricsDotStatus({ lyricsText: "parole", kind: "lrc" }), "okPlain");
+});
+
 test("testo senza marche: testo semplice", () => {
   assert.equal(resolveTrackLyricsDotStatus({ lyricsText: "prima riga" }), "okPlain");
 });

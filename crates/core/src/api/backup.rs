@@ -280,18 +280,22 @@ pub(super) async fn upload_restore(
     let restored = tokio::task::spawn_blocking(move || {
         let restored = handle.block_on(crate::backup::restore_backup(&st, file));
         match &restored {
-            Ok(report) => job.finish_coded(
-                "restore.done",
-                json!({
-                    "tracks": report.scanned_tracks,
-                    "favorites": report.favorites,
-                    "playlists": report.playlists,
-                }),
-                format!(
-                    "{} tracce, {} preferiti, {} playlist",
-                    report.scanned_tracks, report.favorites, report.playlists
-                ),
-            ),
+            Ok(report) => {
+                // The backup can have brought another music folder.
+                crate::watcher::start(&st);
+                job.finish_coded(
+                    "restore.done",
+                    json!({
+                        "tracks": report.scanned_tracks,
+                        "favorites": report.favorites,
+                        "playlists": report.playlists,
+                    }),
+                    format!(
+                        "{} tracce, {} preferiti, {} playlist",
+                        report.scanned_tracks, report.favorites, report.playlists
+                    ),
+                )
+            }
             Err(e) => job.fail(e.to_string()),
         }
         restored

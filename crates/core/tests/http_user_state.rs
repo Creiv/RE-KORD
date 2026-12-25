@@ -251,3 +251,39 @@ async fn default_body_limit_is_small_but_upload_routes_accept_more() {
         .await;
     assert_eq!(res.status, StatusCode::BAD_REQUEST);
 }
+
+/// A play sends one number and gets one back, however many tracks were played.
+#[tokio::test]
+async fn a_play_travels_alone() {
+    let hub = Hub::new("us-one-play");
+    let all: serde_json::Map<String, serde_json::Value> = (0..2_000)
+        .map(|n| (format!("Artist {n}/Album/01 - Song.mp3"), json!(1)))
+        .collect();
+    let brief = |body| async {
+        let uri = "/api/v1/user-state?return=revision";
+        hub.send(req(Method::PATCH, uri).json(body).build()).await
+    };
+    let first = brief(json!({ "playCounts": all })).await.json()["data"].clone();
+    let known = json!(["playCountsChanged"]);
+    assert_eq!(first, json!({ "revision": 1, "accepts": known }));
+
+    let changed =
+        json!({ "Artist 7/Album/01 - Song.mp3": 2, "Artist 8/Album/01 - Song.mp3": null });
+    let play = json!({ "expectedRevision": 1, "playCountsChanged": changed });
+    let res = brief(play.clone()).await;
+    assert!(res.body.len() < 200, "{} bytes", res.body.len());
+    // The answer got lost and the same play arrives again: refused, with the
+    // whole state to compare with.
+    let again = brief(play).await;
+    assert_eq!(again.status, StatusCode::CONFLICT);
+    let counts = again.json()["current"]["playCounts"].clone();
+    assert_eq!(counts.as_object().unwrap().len(), 1_999);
+    assert_eq!(counts["Artist 7/Album/01 - Song.mp3"], 2);
+
+    // Without the revision it is based on it could undo someone else's.
+    let blind = brief(json!({ "playCountsChanged": { "x": 1 } })).await;
+    assert_eq!(blind.status, StatusCode::BAD_REQUEST);
+    // Clients before 6.0 get the state, as always.
+    let old = patch(&hub, json!({ "settings": { "theme": "dark" } })).await;
+    assert_eq!(old.json()["data"]["settings"]["theme"], "dark");
+}

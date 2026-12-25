@@ -406,6 +406,8 @@ export type WatcherStatus = {
   enabled: boolean;
   running: boolean;
   root: string | null;
+  /** The music folder is not there (disk unplugged, renamed): the hub waits for it. */
+  rootMissing: boolean;
   events: number;
   lastEventAt: string | null;
   lastScanAt: string | null;

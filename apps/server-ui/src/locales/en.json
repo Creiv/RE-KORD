@@ -109,6 +109,7 @@
   "library.watch.off": "off",
   "library.watch.starting": "starting",
   "library.watch.waitingRoot": "waiting for the folder",
+  "library.watch.rootMissing": "The music folder cannot be found (disk unplugged or folder renamed). The library stays as it is; when the folder is back the hub checks it and carries on by itself.",
   "library.watch.events": "Changes seen",
   "library.watch.lastEvent": "Last change",
   "library.watch.lastScan": "Last update",

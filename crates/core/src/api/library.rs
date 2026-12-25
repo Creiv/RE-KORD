@@ -2,6 +2,9 @@
 //! folder, scans, layout, watcher, embedded tags, the legacy import, trivia.
 
 use super::*;
+use crate::db::{Db, LibraryTrack};
+use crate::selection::SelectionScope;
+use crate::studio::blocking;
 
 #[derive(Deserialize)]
 pub(super) struct ListQuery {
@@ -15,6 +18,7 @@ pub(super) async fn library_index(
     State(state): State<AppState>,
     headers: HeaderMap,
     Query(q): Query<ListQuery>,
+    Query(lyrics): Query<LyricsQuery>,
 ) -> impl IntoResponse {
     // Import legacy / full catalog may need large pages; keep a sane upper bound.
     let limit = q.limit.unwrap_or(500).clamp(1, 50_000);
@@ -33,30 +37,33 @@ pub(super) async fn library_index(
         Ok(s) => s,
         Err(e) => return err(StatusCode::INTERNAL_SERVER_ERROR, e),
     };
+    let db = lyrics.db(&state);
+    match blocking(move || visible_tracks(&db, sel, limit, offset)).await {
+        Ok((tracks, _)) => ok(tracks).into_response(),
+        Err(e) => internal(e.to_string()),
+    }
+}
+
+/// One page of the tracks an account sees, and how many they are.
+fn visible_tracks(
+    db: &Db,
+    sel: LibrarySelection,
+    limit: i64,
+    offset: i64,
+) -> anyhow::Result<(Vec<LibraryTrack>, i64)> {
     match selection::get_selection_filter_mode(&sel) {
-        SelectionFilterMode::Empty => ok(Vec::<crate::db::LibraryTrack>::new()).into_response(),
-        SelectionFilterMode::All => match state.db.list_library_tracks(limit, offset) {
-            Ok(tracks) => ok(tracks).into_response(),
-            Err(e) => internal(e.to_string()),
-        },
-        // Filter after a full fetch so limit/offset apply to the personal library, not the FS page.
+        SelectionFilterMode::Empty => Ok((Vec::new(), 0)),
+        SelectionFilterMode::All => {
+            Ok((db.list_library_tracks(limit, offset)?, db.count_tracks()?))
+        }
+        // The keys say what is in the library; only the page is loaded.
         SelectionFilterMode::Filter => {
-            match (
-                state.db.list_library_tracks(50_000, 0),
-                state.db.list_albums(),
-            ) {
-                (Ok(tracks), Ok(albums)) => {
-                    let albums = selection::filter_albums(albums, &sel);
-                    let tracks = selection::filter_tracks(tracks, &albums, &sel);
-                    let page: Vec<_> = tracks
-                        .into_iter()
-                        .skip(offset as usize)
-                        .take(limit as usize)
-                        .collect();
-                    ok(page).into_response()
-                }
-                (Err(e), _) | (_, Err(e)) => internal(e.to_string()),
-            }
+            let scope = SelectionScope::load(db, sel)?;
+            let mut keys = db.track_keys()?;
+            keys.retain(|t| scope.has_track(&t.rel_path, t.album_id));
+            let page = keys.iter().skip(offset as usize).take(limit as usize);
+            let ids: Vec<i64> = page.map(|t| t.id).collect();
+            Ok((db.library_tracks_by_ids(&ids)?, keys.len() as i64))
         }
     }
 }
@@ -67,6 +74,7 @@ pub(super) async fn tracks_page(
     State(state): State<AppState>,
     headers: HeaderMap,
     Query(q): Query<ListQuery>,
+    Query(lyrics): Query<LyricsQuery>,
 ) -> impl IntoResponse {
     let limit = q.limit.unwrap_or(500).clamp(1, 5_000);
     let offset = q.offset.unwrap_or(0).max(0);
@@ -84,54 +92,16 @@ pub(super) async fn tracks_page(
         Ok(s) => s,
         Err(e) => return err(StatusCode::INTERNAL_SERVER_ERROR, e),
     };
-    match selection::get_selection_filter_mode(&sel) {
-        SelectionFilterMode::Empty => ok(json!({
-            "items": Vec::<crate::db::LibraryTrack>::new(),
-            "total": 0,
+    let db = lyrics.db(&state);
+    match blocking(move || visible_tracks(&db, sel, limit, offset)).await {
+        Ok((items, total)) => ok(json!({
+            "items": items,
+            "total": total,
             "limit": limit,
             "offset": offset,
         }))
         .into_response(),
-        SelectionFilterMode::All => {
-            match (
-                state.db.list_library_tracks(limit, offset),
-                state.db.count_tracks(),
-            ) {
-                (Ok(items), Ok(total)) => ok(json!({
-                    "items": items,
-                    "total": total,
-                    "limit": limit,
-                    "offset": offset,
-                }))
-                .into_response(),
-                (Err(e), _) | (_, Err(e)) => internal(e.to_string()),
-            }
-        }
-        SelectionFilterMode::Filter => {
-            match (
-                state.db.list_library_tracks(i64::MAX, 0),
-                state.db.list_albums(),
-            ) {
-                (Ok(tracks), Ok(albums)) => {
-                    let albums = selection::filter_albums(albums, &sel);
-                    let tracks = selection::filter_tracks(tracks, &albums, &sel);
-                    let total = tracks.len() as i64;
-                    let items: Vec<_> = tracks
-                        .into_iter()
-                        .skip(offset as usize)
-                        .take(limit as usize)
-                        .collect();
-                    ok(json!({
-                        "items": items,
-                        "total": total,
-                        "limit": limit,
-                        "offset": offset,
-                    }))
-                    .into_response()
-                }
-                (Err(e), _) | (_, Err(e)) => internal(e.to_string()),
-            }
-        }
+        Err(e) => internal(e.to_string()),
     }
 }
 
@@ -189,33 +159,77 @@ pub(super) async fn artists_page(
 
 #[derive(Deserialize, Default)]
 pub(super) struct ChangesQuery {
-    /// RFC3339 cursor from a previous response (`revision`).
+    /// Cursor from a previous response (`revision`).
     since: Option<String>,
     limit: Option<i64>,
+    #[serde(rename = "accountId")]
+    account_id: Option<String>,
 }
 
-/// Delta since a revision cursor: updated tracks + removed rel paths.
+/// Delta since a revision cursor: updated tracks + removed rel paths, only
+/// those of the account's library selection. A cursor made for another
+/// selection gets `full`: what changed is what the account sees, not a track.
 pub(super) async fn library_changes(
     State(state): State<AppState>,
+    headers: HeaderMap,
     Query(q): Query<ChangesQuery>,
+    Query(lyrics): Query<LyricsQuery>,
 ) -> impl IntoResponse {
+    let account_id = account_or_err!(
+        &state,
+        &headers,
+        &AccountQuery {
+            account_id: q.account_id.clone(),
+        }
+    );
+    let sel = match load_selection(&state, &account_id) {
+        Ok(s) => s,
+        Err(e) => return err(StatusCode::INTERNAL_SERVER_ERROR, e),
+    };
     let revision = match state.db.library_revision() {
-        Ok(r) => r,
+        Ok(r) => selection::delta_cursor(r, &sel),
         Err(e) => return internal(e.to_string()),
     };
     let limit = q.limit.unwrap_or(2_000).clamp(1, 10_000);
-    let Some(since) = q.since.as_deref().map(str::trim).filter(|s| !s.is_empty()) else {
-        // No cursor: tell the client to do a full page-through.
+    let since = q
+        .since
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .and_then(|c| selection::cursor_revision(c, &sel))
+        .map(str::to_string);
+    let Some(since) = since else {
+        // No usable cursor: tell the client to do a full page-through.
         return ok(json!({
             "revision": revision,
             "full": true,
-            "updated": Vec::<crate::db::LibraryTrack>::new(),
+            "updated": Vec::<LibraryTrack>::new(),
             "removed": Vec::<String>::new(),
         }))
         .into_response();
     };
-    match state.db.tracks_changed_since(since, limit) {
-        Ok((updated, removed)) => {
+    let db = lyrics.db(&state);
+    let computed = tokio::task::spawn_blocking(move || {
+        if selection::get_selection_filter_mode(&sel) == SelectionFilterMode::All {
+            return db.tracks_changed_since(&since, limit);
+        }
+        // Filtered before the limit: other people's changes do not count.
+        let scope = SelectionScope::load(&db, sel)?;
+        let ids: Vec<i64> = db
+            .track_keys_changed_since(&since)?
+            .into_iter()
+            .filter(|t| scope.has_track(&t.rel_path, t.album_id))
+            .take(limit as usize)
+            .map(|t| t.id)
+            .collect();
+        let mut removed = db.paths_removed_since(&since)?;
+        removed.retain(|p| scope.had_path(p));
+        removed.truncate(limit as usize);
+        Ok((db.library_tracks_by_ids(&ids)?, removed))
+    })
+    .await;
+    match computed {
+        Ok(Ok((updated, removed))) => {
             let truncated = updated.len() as i64 >= limit || removed.len() as i64 >= limit;
             ok(json!({
                 "revision": revision,
@@ -226,6 +240,7 @@ pub(super) async fn library_changes(
             }))
             .into_response()
         }
+        Ok(Err(e)) => internal(e.to_string()),
         Err(e) => internal(e.to_string()),
     }
 }
@@ -247,7 +262,7 @@ pub(super) async fn library_stats(
     let music_root = music_root_path
         .as_ref()
         .map(|p| p.to_string_lossy().into_owned());
-    let db = state.db.clone();
+    let db = state.db.without_lyrics();
     let computed = tokio::task::spawn_blocking(move || -> anyhow::Result<_> {
         let mut stats = db.stats(music_root)?;
         if selection::get_selection_filter_mode(&sel) != SelectionFilterMode::All {
@@ -287,7 +302,7 @@ pub(super) async fn library_genres(
         Ok(s) => s,
         Err(e) => return err(StatusCode::INTERNAL_SERVER_ERROR, e),
     };
-    let db = state.db.clone();
+    let db = state.db.without_lyrics();
     let computed = tokio::task::spawn_blocking(move || -> anyhow::Result<_> {
         let tracks = db.list_library_tracks(i64::MAX, 0)?;
         let tracks = match selection::get_selection_filter_mode(&sel) {
@@ -328,6 +343,7 @@ pub(super) async fn library_search(
     State(state): State<AppState>,
     headers: HeaderMap,
     Query(q): Query<SearchQuery>,
+    Query(lyrics): Query<LyricsQuery>,
 ) -> impl IntoResponse {
     let limit = q.limit.unwrap_or(100).clamp(1, 500);
     let account_id = account_or_err!(
@@ -347,10 +363,10 @@ pub(super) async fn library_search(
         return if all_scope {
             ok(json!({ "tracks": [], "albums": [], "artists": [] })).into_response()
         } else {
-            ok(Vec::<crate::db::LibraryTrack>::new()).into_response()
+            ok(Vec::<LibraryTrack>::new()).into_response()
         };
     }
-    let db = state.db.clone();
+    let db = lyrics.db(&state);
     let query = q.q.clone();
     let computed = tokio::task::spawn_blocking(move || -> anyhow::Result<_> {
         // Over-fetch then clip so personal selection does not starve the result page.
@@ -416,6 +432,7 @@ pub(super) async fn album_tracks(
     headers: HeaderMap,
     Path(id): Path<i64>,
     Query(aq): Query<AccountQuery>,
+    Query(lyrics): Query<LyricsQuery>,
 ) -> impl IntoResponse {
     let account_id = account_or_err!(&state, &headers, &aq);
     let sel = match load_selection(&state, &account_id) {
@@ -436,7 +453,7 @@ pub(super) async fn album_tracks(
             Err(e) => return internal(e.to_string()),
         }
     }
-    match state.db.library_album_tracks(id) {
+    match lyrics.db(&state).library_album_tracks(id) {
         Ok(v) => ok(v).into_response(),
         Err(e) => internal(e.to_string()),
     }
@@ -452,17 +469,14 @@ pub(super) async fn list_artists(
         Ok(s) => s,
         Err(e) => return err(StatusCode::INTERNAL_SERVER_ERROR, e),
     };
-    match (
-        state.db.list_artists(),
-        state.db.list_albums(),
-        state.db.list_tracks(50_000, 0),
-    ) {
-        (Ok(artists), Ok(albums), Ok(tracks)) => {
-            let albums = selection::filter_albums(albums, &sel);
-            let tracks = selection::filter_tracks(tracks, &albums, &sel);
-            ok(selection::filter_artists(artists, &albums, &tracks, &sel)).into_response()
-        }
-        (Err(e), _, _) | (_, Err(e), _) | (_, _, Err(e)) => internal(e.to_string()),
+    let db = state.db.clone();
+    let artists = move || {
+        let artists = db.list_artists()?;
+        SelectionScope::load(&db, sel)?.visible_artists(&db, artists)
+    };
+    match blocking(artists).await {
+        Ok(v) => ok(v).into_response(),
+        Err(e) => internal(e.to_string()),
     }
 }
 
@@ -477,33 +491,20 @@ pub(super) async fn get_artist(
         Ok(s) => s,
         Err(e) => return err(StatusCode::INTERNAL_SERVER_ERROR, e),
     };
-    match state.db.get_artist(id) {
-        Ok(Some(a)) => {
-            if selection::get_selection_filter_mode(&sel) == SelectionFilterMode::All {
-                return ok(a).into_response();
-            }
-            match (state.db.list_albums(), state.db.list_tracks(50_000, 0)) {
-                (Ok(albums), Ok(tracks)) => {
-                    let albums = selection::filter_albums(albums, &sel);
-                    let tracks = selection::filter_tracks(tracks, &albums, &sel);
-                    let filtered = selection::filter_artists(vec![a], &albums, &tracks, &sel);
-                    match filtered.into_iter().next() {
-                        Some(a) => ok(a).into_response(),
-                        None => err_code(
-                            StatusCode::NOT_FOUND,
-                            "artist_not_found",
-                            "artist not found",
-                        ),
-                    }
-                }
-                (Err(e), _) | (_, Err(e)) => internal(e.to_string()),
-            }
-        }
-        Ok(None) => err_code(
-            StatusCode::NOT_FOUND,
-            "artist_not_found",
-            "artist not found",
-        ),
+    let db = state.db.clone();
+    let artist = move || {
+        let artist = db.get_artist(id)?.into_iter().collect();
+        SelectionScope::load(&db, sel)?.visible_artists(&db, artist)
+    };
+    match blocking(artist).await {
+        Ok(v) => match v.into_iter().next() {
+            Some(a) => ok(a).into_response(),
+            None => err_code(
+                StatusCode::NOT_FOUND,
+                "artist_not_found",
+                "artist not found",
+            ),
+        },
         Err(e) => internal(e.to_string()),
     }
 }
@@ -621,15 +622,22 @@ pub(super) async fn set_music_path(
         );
     }
     // Drop the config guard before needs_initial_scan (it locks again).
-    if let Err(e) = state.config.lock_or_recover().save_music_root(path.clone()) {
-        return internal(e.to_string());
+    let previous = {
+        let mut cfg = state.config.lock_or_recover();
+        let previous = cfg.music_root.clone();
+        if let Err(e) = cfg.save_music_root(path.clone()) {
+            return internal(e.to_string());
+        }
+        previous
+    };
+    // A folder that was not indexed yet: scan it in the background, so "save
+    // path" is enough. A running scan has read the previous one.
+    if state.needs_initial_scan()
+        || (state.is_scanning() && previous.as_deref() != Some(path.as_path()))
+    {
+        state.spawn_library_scan();
     }
-    // First-time path (or never indexed): index in background so admin
-    // "save path" is enough — no separate scan click required.
-    if state.needs_initial_scan() {
-        state.spawn_initial_scan_if_needed();
-    }
-    // Re-arm the watcher on the new root.
+    // Watch the new root instead.
     crate::watcher::start(&state);
     ok(json!({ "music_root": path })).into_response()
 }
@@ -760,7 +768,7 @@ pub(super) async fn set_watch(
         return internal(e.to_string());
     }
     if body.enabled {
-        crate::watcher::start(&state);
+        crate::watcher::start_and_wait(&state).await;
     } else {
         crate::watcher::stop(&state);
     }

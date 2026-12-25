@@ -818,7 +818,8 @@ Theme and preferences are saved on the hub, so they follow your account to every
 ### Library
 
 - **"Path (from server)"**, free space on the volume and the time of the last scan.
-  **"Reload index"** rescans. The music folder itself is set in the admin panel.
+  **"Reload index"** rescans. The music folder itself is set in the admin panel; saving
+  another folder there indexes it at once.
 - **"Integrations"**:
   - **"YouTube cookies"**: a `cookies.txt` (Netscape format) for yt-dlp, needed for
     age-restricted or members-only content and when YouTube asks to sign in. The row shows
@@ -928,7 +929,7 @@ panel"*). From another device the panel is read-only, unless remote administrati
 | Section | What it does |
 |---|---|
 | **Status** | Service state, track/album/artist counts, last scan, active jobs, free space, uptime, folder watching. **"Update library"** starts a scan. |
-| **Library** | **"Music folder"**: set the path (locked when `REKORD_MUSIC_ROOT` sets it, as with Docker), **"Update (changes only)"** or **"Rebuild everything"**. **"Library structure"**: **"Analyse folders"** and choose how folders are organised ("Artist / Album / Track", "Artist / Track", "Single folder", "File tags only"), and whether subfolders such as CD1 / CD2 are separate albums. **"Automatic updates"**: watch the folder and update on its own. **"Embedded metadata"**: read the tags and covers stored in the files, and their priority (see below). **"Maintenance"**: rebuild cover thumbnails, import data from the previous version, **"Re-read embedded metadata"**. A **scan report** lists what was read, indexed, skipped and removed. |
+| **Library** | **"Music folder"**: set the path (locked when `REKORD_MUSIC_ROOT` sets it, as with Docker), **"Update (changes only)"** or **"Rebuild everything"**. **"Library structure"**: **"Analyse folders"** and choose how folders are organised ("Artist / Album / Track", "Artist / Track", "Single folder", "File tags only"), and whether subfolders such as CD1 / CD2 are separate albums. **"Automatic updates"**: watch the folder and update on its own; what changed while the hub was off, or while the disk was unplugged, is found shortly after it is back. **"Embedded metadata"**: read the tags and covers stored in the files, and their priority (see below). **"Maintenance"**: rebuild cover thumbnails, import data from the previous version, **"Re-read embedded metadata"**. A **scan report** lists what was read, indexed, skipped and removed. |
 | **Jobs** | Scans, thumbnails, embedded metadata reads, legacy syncs and restores, with progress and **"Cancel"**. |
 | **Diagnostics** | Hub version, uptime, database, disk space, library structure, the external programs found (ffmpeg, yt-dlp, cloudflared) and recent errors. |
 | **Activity** | The activity log, by day, for the hub and the accounts. |
@@ -1018,7 +1019,7 @@ In Docker it is not available.
 | "Something answers at this address, but it is not a RE-KORD hub" | Another service uses that address or port, or a captive portal intercepts it. |
 | The hub stops answering until someone wakes the computer | The computer goes to sleep: turn on **Network › Power › "Prevent sleep"** in the admin panel ("Only when in use" or "Always"). |
 | The library is empty | Set the music folder in the admin panel (**Library › Music folder**), then **Update**. If other accounts see music, check your selection in Studio › Discover › Local. |
-| New files do not appear | Use **Sync** in the top bar, or check **Status › Folder watching** in the admin panel. |
+| New files do not appear | Files copied while the hub was off are found about 15 seconds after it starts. Otherwise use **Sync** in the top bar, or check **Status › Folder watching** in the admin panel ("waiting for the music folder": the disk is not there). |
 | A track will not play | WMA, AIFF and ALAC need ffmpeg on the hub; **Diagnostics** shows whether it was found. |
 | Downloads fail with error 403 | **Update yt-dlp**; if it continues, add YouTube cookies. |
 | "YouTube asks to sign in: cookies are missing or expired" | Export fresh cookies from a private window and close it, then upload them (see [YouTube cookies](#youtube-cookies)). |

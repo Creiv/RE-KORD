@@ -9,7 +9,7 @@ use crate::path_util::{
 use anyhow::{bail, Result};
 use serde::Serialize;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// Symlink loops are already excluded (directory symlinks are not followed);
 /// this only keeps a pathological tree from eating the stack.
@@ -216,6 +216,17 @@ pub struct DeletedAudio {
 /// resolves symlinks, so a link pointing outside the library cannot be used to
 /// erase files elsewhere on the host.
 pub fn delete_audio_files(music_root: &Path, rels: &[String]) -> DeletedAudio {
+    delete_tracks(music_root, rels, |_| None)
+}
+
+/// Same for tracks of the catalog: `file_of` tells where a track really is.
+/// The path of a loose one is made up (`Artist/Tracks/song.mp3` for
+/// `Artist/song.mp3`). Reported by the path they were asked with.
+pub fn delete_tracks(
+    music_root: &Path,
+    rels: &[String],
+    file_of: impl Fn(&str) -> Option<PathBuf>,
+) -> DeletedAudio {
     let mut out = DeletedAudio::default();
     for raw in rels {
         let Ok(rel) = safe_rel_path(raw) else {
@@ -226,6 +237,11 @@ pub fn delete_audio_files(music_root: &Path, rels: &[String]) -> DeletedAudio {
             out.skipped.push(rel);
             continue;
         };
+        // The file that plays is the one to delete. A path from before the
+        // library was moved is no use.
+        let abs = file_of(&rel)
+            .filter(|p| p.is_file() && under_root(p, music_root))
+            .unwrap_or(abs);
         let name = abs
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())

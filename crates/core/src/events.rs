@@ -8,7 +8,8 @@
 //! hold the stream falls back to its polling.
 //!
 //! Kinds: `jobs` (a job started, progressed, finished, was cancelled or
-//! cleared), `library` (a scan or folder rescan bumped the index epoch),
+//! cleared), `library` (a scan or folder rescan bumped the index epoch, or
+//! an account edited its library selection: `{ accountId }`),
 //! `userState` (an account's state was saved: `{ accountId, revision }`),
 //! `remoteAccess` (tunnel status changed), `downloads` (a Studio download
 //! started or ended).

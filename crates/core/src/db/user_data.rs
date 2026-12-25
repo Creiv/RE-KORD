@@ -468,7 +468,7 @@ impl Db {
     }
 
     fn playlist_belongs(&self, account_id: &str, playlist_id: &str) -> Result<bool> {
-        let conn = self.lock();
+        let conn = self.read();
         let n: i64 = conn.query_row(
             "SELECT COUNT(*) FROM playlists WHERE id = ?1 AND account_id = ?2",
             params![playlist_id, account_id],

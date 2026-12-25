@@ -6,6 +6,7 @@ use rekord_plugin_api::ModuleRegistry;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Instant;
 use tracing::{error, info, warn};
 
 /// Error text of a scan request that found another scan running.
@@ -48,9 +49,10 @@ pub struct AppState {
     pub closing: tokio_util::sync::CancellationToken,
 }
 
-/// `started` is bumped when a scan takes the lock, `completed` catches up when
-/// it releases it. A change made at time T is covered by any scan whose
-/// generation is greater than `started` at T.
+/// Scans of the whole library, counted when they start; `completed` is the last
+/// one that ended well. A change made at time T is covered by any scan whose
+/// generation is greater than `started` at T. Whoever else holds the scan lock
+/// (one folder, an import) does not count: it did not read the library.
 #[derive(Default)]
 struct ScanGenerations {
     started: AtomicU64,
@@ -113,7 +115,6 @@ impl AppState {
             .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
             .is_ok();
         if acquired {
-            self.scan_generations.started.fetch_add(1, Ordering::SeqCst);
             let activity = self.power.begin(crate::power::ActivityKind::Job);
             *self.scan_activity.lock_or_recover() = Some(activity);
         }
@@ -130,10 +131,6 @@ impl AppState {
 
     pub fn end_scan(&self) {
         drop(self.scan_activity.lock_or_recover().take());
-        let started = self.scan_generations.started.load(Ordering::SeqCst);
-        self.scan_generations
-            .completed
-            .store(started, Ordering::SeqCst);
         self.scanning.store(false, Ordering::SeqCst);
     }
 
@@ -184,7 +181,21 @@ impl AppState {
         });
     }
 
-    /// Autoscan when music_root is set and the library was never indexed.
+    /// The catalog was indexed from another folder than the configured one
+    /// (new path in the admin panel, `REKORD_MUSIC_ROOT`, a moved disk).
+    fn music_root_changed(&self) -> bool {
+        let root = self.config.lock_or_recover().music_root.clone();
+        let Some(root) = root.and_then(|r| r.canonicalize().ok()) else {
+            return false;
+        };
+        matches!(
+            self.db.get_meta("music_root"),
+            Ok(Some(old)) if !old.is_empty() && std::path::Path::new(&old) != root
+        )
+    }
+
+    /// Autoscan when music_root is set and the library was never indexed, or
+    /// was indexed from another folder.
     pub fn needs_initial_scan(&self) -> bool {
         let root = {
             let cfg = self.config.lock_or_recover();
@@ -209,7 +220,7 @@ impl AppState {
                 )?)
             })
             .unwrap_or(false);
-        if stale {
+        if stale || self.music_root_changed() {
             return true;
         }
         match self.db.stats(None) {
@@ -251,6 +262,9 @@ impl AppState {
         let Some(lease) = self.try_scan_lease() else {
             anyhow::bail!(SCAN_BUSY);
         };
+        let generations = self.scan_generations.clone();
+        let generation = generations.started.fetch_add(1, Ordering::SeqCst) + 1;
+        let since = Instant::now();
         {
             let data_dir = self.config.lock_or_recover().data_dir.clone();
             crate::diagnostics::log_activity(
@@ -311,7 +325,7 @@ impl AppState {
                 );
             }
             job.progress_coded(0.8, "scan.metadata", serde_json::Value::Null, "metadati");
-            post_scan_metadata(&db, &data_dir, &root);
+            post_scan_metadata(&db, &data_dir, &root, None);
             job.finish_coded(
                 "scan.done",
                 serde_json::json!({
@@ -323,13 +337,15 @@ impl AppState {
                     report.indexed_tracks, report.removed_tracks
                 ),
             );
+            generations
+                .completed
+                .fetch_max(generation, Ordering::SeqCst);
             Ok(report)
         })
         .await;
-        match result {
-            Ok(inner) => inner,
-            Err(e) => Err(anyhow::anyhow!(e)),
-        }
+        let report = result.map_err(anyhow::Error::from)??;
+        self.watcher.indexed(None, since);
+        Ok(report)
     }
 
     /// Re-index one folder (`artist` or `artist/album`) after a change made
@@ -337,33 +353,44 @@ impl AppState {
     /// then scans only that folder. Returns the new index epoch, which
     /// clients compare with `/library/stats` before reloading.
     pub async fn rescan_path(&self, rel_dir: &str) -> anyhow::Result<u64> {
-        let root = self
-            .config
-            .lock_or_recover()
-            .music_root
-            .clone()
-            .ok_or_else(|| anyhow::anyhow!("music_root not set"))?;
+        // The watcher is still hearing of the files just written: let it, or
+        // it would have this folder scanned once more for them.
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        let report = self.rescan_folders(vec![rel_dir.to_string()]).await?;
+        Ok(report.index_epoch)
+    }
+
+    /// Re-index some folders and nothing else (see [`scan::scan_folders`]),
+    /// after any scan already running. When files are gone from them, a scan
+    /// of the whole library follows: it knows whether they moved.
+    pub async fn rescan_folders(&self, folders: Vec<String>) -> anyhow::Result<scan::ScanReport> {
         let lease = loop {
             if let Some(lease) = self.try_scan_lease() {
                 break lease;
             }
             tokio::time::sleep(std::time::Duration::from_millis(300)).await;
         };
+        // Only now: it can have been changed during the wait.
+        let root = self.config.lock_or_recover().music_root.clone();
+        let root = root.ok_or_else(|| anyhow::anyhow!("music_root not set"))?;
+        let since = Instant::now();
         let db = self.db.clone();
         let data_dir = self.config.lock_or_recover().data_dir.clone();
-        let rel = rel_dir.to_string();
         let embedded = self.embedded_options();
-        let result = tokio::task::spawn_blocking(move || {
+        let (report, folders) = tokio::task::spawn_blocking(move || {
             let _lease = lease;
-            let report = scan::scan_subtree(&db, &root, &rel, &embedded)?;
-            post_scan_metadata(&db, &data_dir, &root);
-            Ok::<_, anyhow::Error>(report.index_epoch)
+            let report = scan::scan_folders(&db, &root, &folders, &embedded)?;
+            post_scan_metadata(&db, &data_dir, &root, Some(&folders));
+            Ok::<_, anyhow::Error>((report, folders))
         })
-        .await;
-        match result {
-            Ok(inner) => inner,
-            Err(e) => Err(anyhow::anyhow!(e)),
+        .await??;
+        self.watcher.indexed(Some(&folders), since);
+        // Also for the first music in a new music folder, empty until now: the
+        // library of the previous one goes.
+        if report.missing_tracks > 0 || self.music_root_changed() {
+            self.request_rescan();
         }
+        Ok(report)
     }
 
     /// Fire-and-forget initial scan so HTTP comes up immediately. On an
@@ -373,16 +400,17 @@ impl AppState {
             self.spawn_pending_legacy_import();
             return;
         }
+        self.spawn_library_scan();
+    }
+
+    /// Index the configured folder in the background, after any scan already
+    /// running (it may still be reading the previous folder).
+    pub fn spawn_library_scan(&self) {
         let state = self.clone();
         tokio::spawn(async move {
-            info!("library never scanned — starting background index");
-            match state.run_scan_blocking().await {
-                Ok(report) => info!(
-                    tracks = report.indexed_tracks,
-                    files = report.scanned_files,
-                    "background library scan complete"
-                ),
-                Err(e) => error!(error = %e, "background library scan failed"),
+            info!("music folder never indexed — starting background scan");
+            if let Err(e) = state.rescan_after_change().await {
+                error!(error = %e, "background library scan failed");
             }
         });
     }
@@ -423,15 +451,28 @@ impl AppState {
 
 /// After a scan: the one-time legacy import when a legacy library was never
 /// imported, otherwise sidecar values for rows nobody curated yet. Personal
-/// data (play counts, moods, …) is never re-imported here.
-fn post_scan_metadata(db: &crate::db::Db, data_dir: &std::path::Path, root: &std::path::Path) {
+/// data (play counts, moods, …) is never re-imported here. `folders`: the
+/// ones that were scanned, when it was not the whole library.
+fn post_scan_metadata(
+    db: &crate::db::Db,
+    data_dir: &std::path::Path,
+    root: &std::path::Path,
+    folders: Option<&[String]>,
+) {
     crate::moves::follow_in_accounts(db, data_dir);
     match crate::backup::auto_import_legacy_once(db, data_dir, root) {
         Ok(Some(_)) => return,
         Ok(None) => {}
         Err(e) => warn!(error = %e, "legacy import after scan failed"),
     }
-    match crate::backup::import_sidecar_metadata(db, root) {
+    let imported = match folders {
+        Some(folders) => {
+            let dirs: Vec<_> = folders.iter().map(|f| root.join(f)).collect();
+            crate::backup::import_sidecars_in(db, root, &dirs)
+        }
+        None => crate::backup::import_sidecar_metadata(db, root),
+    };
+    match imported {
         Ok((albums, tracks)) => {
             if albums > 0 || tracks > 0 {
                 let _ = db.clear_weak_studio_placeholders();

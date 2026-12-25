@@ -22,7 +22,8 @@
   import { formatTime, player } from "../lib/player";
   import { t, tp } from "../lib/i18n.svelte";
   import { session } from "../lib/session.svelte";
-  import { lyricsKind, trackHasFileMeta, type TrackMoodId } from "../lib/trackMoods";
+  import { trackLyricsKind as kindOfLyrics } from "../lib/trackLyrics";
+  import { trackHasFileMeta, type TrackMoodId } from "../lib/trackMoods";
   import { trackRowStats } from "../lib/trackRowStats.svelte";
   import GraphicEq from "./icons/GraphicEq.svelte";
   import UiIcon from "./icons/UiIcon.svelte";
@@ -127,7 +128,7 @@
   const live = $derived(isLiveTrack(track));
   /** Active row: its EQ moves while playing (`eqLive`), legacy paused pose otherwise. */
   const showStudio = $derived(active);
-  const trackLyricsKind = $derived(lyricsKind(track.lyrics));
+  const trackLyricsKind = $derived(kindOfLyrics(track));
   const missingMeta = $derived(!trackHasFileMeta(track));
   const coverUrl = $derived(
     coverSrc !== undefined

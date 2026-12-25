@@ -1,7 +1,7 @@
 //! Incremental scan behaviour: upsert, skip-unchanged, prune of deleted files.
 
 use rekord_core::db::Db;
-use rekord_core::scan::{scan_library, scan_library_with, ScanMode};
+use rekord_core::scan::{finds_changes, scan_library, scan_library_with, ScanMode};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -305,4 +305,86 @@ fn missing_root_is_an_error() {
     let lib = TempLibrary::new("missing");
     let db = lib.db();
     assert!(scan_library(&db, missing).is_err());
+}
+
+/// Same files under another root: nothing is read again, but every track must
+/// point at the new place, also the loose ones whose rel_path is invented.
+#[test]
+fn a_moved_library_points_at_the_new_files() {
+    let lib = TempLibrary::new("moved");
+    lib.track("Artist/Album/01.mp3");
+    lib.track("Artist/loose.mp3");
+    lib.track("flat.mp3");
+    let data = TempLibrary::new("moved-db");
+    let db = data.db();
+    scan_library(&db, &lib.root).unwrap();
+    let cursor = db.library_revision().unwrap().unwrap();
+
+    let root = lib.root.with_extension("elsewhere");
+    fs::rename(&lib.root, &root).unwrap();
+    let report = scan_library(&db, &root).unwrap();
+    assert_eq!((report.unchanged, report.indexed_tracks), (3, 0));
+    let root = root.canonicalize().unwrap();
+    for rel in db.all_track_rel_paths().unwrap() {
+        let file = db.track_file_path_by_rel(&rel).unwrap().unwrap();
+        assert!(file.starts_with(&root) && file.is_file(), "{rel}: {file:?}");
+    }
+    // Once: the next scan of the same place writes nothing.
+    assert_eq!(db.tracks_changed_since(&cursor, 10).unwrap().0.len(), 3);
+    let cursor = db.library_revision().unwrap().unwrap();
+    scan_library(&db, &root).unwrap();
+    assert!(db.tracks_changed_since(&cursor, 10).unwrap().0.is_empty());
+    let _ = fs::remove_dir_all(&root);
+}
+
+/// The start-up check says "changed" for what a scan would act on, and only
+/// for that: a scan rewrites the search index and reloads every client.
+#[test]
+fn the_start_up_check_sees_what_a_scan_would_do() {
+    let lib = TempLibrary::new("check");
+    for rel in [
+        "A/One/01.mp3",
+        "A/One/CD2/01.mp3",
+        "A/loose.mp3",
+        "flat.mp3",
+    ] {
+        lib.track(rel);
+    }
+    let data = TempLibrary::new("check-db");
+    let db = data.db();
+    let cover = lib.root.join("A/One/Cover.JPG");
+    let steps: [(&str, &dyn Fn()); 9] = [
+        ("new album", &|| drop(lib.track("B/Two/01.mp3"))),
+        ("new track in the root", &|| drop(lib.track("flat 2.mp3"))),
+        ("edited in place", &|| {
+            fs::write(lib.root.join("A/One/01.mp3"), b"other tags").unwrap()
+        }),
+        ("cover added", &|| fs::write(&cover, b"img").unwrap()),
+        ("cover replaced", &|| fs::write(&cover, b"image").unwrap()),
+        ("cover removed", &|| fs::remove_file(&cover).unwrap()),
+        ("a folder called like the loose tracks", &|| {
+            lib.track("A/Tracks/01.mp3");
+            fs::write(lib.root.join("A/Tracks/cover.jpg"), b"img").unwrap()
+        }),
+        ("nested track removed", &|| {
+            fs::remove_dir_all(lib.root.join("A/One/CD2")).unwrap()
+        }),
+        ("loose track removed", &|| {
+            fs::remove_file(lib.root.join("A/loose.mp3")).unwrap()
+        }),
+    ];
+    assert!(finds_changes(&db, &lib.root).unwrap(), "never scanned");
+    scan_library(&db, &lib.root).unwrap();
+    assert!(!finds_changes(&db, &lib.root).unwrap(), "just scanned");
+    for (what, change) in steps {
+        change();
+        assert!(finds_changes(&db, &lib.root).unwrap(), "{what}");
+        scan_library(&db, &lib.root).unwrap();
+        assert!(!finds_changes(&db, &lib.root).unwrap(), "after: {what}");
+    }
+    // Nothing a scan looks at.
+    fs::write(lib.root.join("A/One/notes.txt"), b"x").unwrap();
+    fs::create_dir_all(lib.root.join(".kord/artwork")).unwrap();
+    fs::create_dir_all(lib.root.join("Empty/Album")).unwrap();
+    assert!(!finds_changes(&db, &lib.root).unwrap());
 }
