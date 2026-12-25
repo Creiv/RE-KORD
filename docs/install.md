@@ -209,11 +209,19 @@ Then open `http://<host>:7420` (admin panel at `/admin`).
 The variables can go in a `.env` file next to `docker-compose.yml`.
 
 - The hub runs as uid **10001**, not as root. The two host folders are created on the first
-  start and handed over to it. A folder of yours that already has something in it is never
-  touched: if the hub may not write there, its log (`docker compose logs rekord`) says which
-  folder and why. Then either give it to the hub (`sudo chown -R 10001:10001 <folder>`) or,
-  better for a music library that is yours, run the hub with your own ids: `REKORD_UID` and
-  `REKORD_GID` in `.env` (`id -u`, `id -g`).
+  start and handed over to it. A folder that already has something in it is never touched:
+  - **Data folder:** if the hub may not write there it does not start, and its log
+    (`docker compose logs rekord`) says whose the folder is. Give it to the hub:
+    `sudo chown -R 10001:10001 docker-data/data`.
+  - **Music library:** it is enough that the hub can read it. Studio, downloads and cover
+    saves also write there. Rather than giving your music away, run the hub with your own
+    ids: `REKORD_UID` and `REKORD_GID` in `.env` (`id -u`, `id -g`). If the hub has already
+    run once, its data folder must follow: `sudo chown -R <uid>:<gid> docker-data/data`.
+- If you had set `user:` in an older `docker-compose.yml`, put the same ids in `REKORD_UID`
+  and `REKORD_GID` when you replace the file.
+- **Rootless Docker or Podman:** set `REKORD_UID=0` and `REKORD_GID=0`. Root inside the
+  container is your own user outside, so both folders stay yours; with other ids a new, empty
+  music folder would end up belonging to a user you cannot write as.
 - The image includes ffmpeg, yt-dlp (with QuickJS-ng as its JavaScript engine) and
   cloudflared, and has a health check on `/api/v1/health`.
 - **Machine operations** (choosing the library path, scans, restores, the tunnel) are only

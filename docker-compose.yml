@@ -20,6 +20,7 @@ services:
     # The hub does not run as root. To have its files belong to you instead of uid 10001,
     # put your own ids in .env (id -u / id -g): REKORD_UID=1000 and REKORD_GID=1000.
     # With an existing data folder also: sudo chown -R 1000:1000 docker-data/data
+    # Rootless Docker or Podman: use 0 for both, root in the container is you outside.
     user: "${REKORD_UID:-10001}:${REKORD_GID:-10001}"
     ports:
       - "${REKORD_PORT:-7420}:7420"
@@ -46,6 +47,8 @@ services:
       # ENABLE_YTDLP: "1"
       # REKORD_YTDLP_COOKIES: /data/youtube-cookies.txt
       TZ: ${TZ:-Europe/Rome}
+      # Ids of your own have no home folder in the image: yt-dlp keeps its cache here.
+      HOME: /data
     volumes: &rekord-volumes
       # Database, settings, accounts. In 5.0 this was /config.
       - ${REKORD_DATA_HOST:-./docker-data/data}:/data
