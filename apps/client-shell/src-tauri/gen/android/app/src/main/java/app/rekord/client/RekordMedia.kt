@@ -1,6 +1,8 @@
 package app.rekord.client
 
+import android.app.ActivityManager
 import android.content.Context
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.PowerManager
@@ -51,6 +53,26 @@ object RekordLog {
             }
         }
         i("--- process started ---")
+        logLastExits(context)
+    }
+
+    /**
+     * Why Android ended the app the last times (Android 11+): a phone that kills it
+     * in the background and one that leaves it alone need different answers when a
+     * play from the car does nothing.
+     */
+    private fun logLastExits(context: Context) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return
+        try {
+            val am = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager ?: return
+            val exits = am.getHistoricalProcessExitReasons(context.packageName, 0, 3)
+            for (e in exits.asReversed()) {
+                val at = synchronized(lines) { stamp.format(java.util.Date(e.timestamp)) }
+                i("earlier exit $at: reason ${e.reason}, importance ${e.importance}, ${e.description ?: "no description"}")
+            }
+        } catch (e: Exception) {
+            w("exit reasons unavailable: ${e.message}")
+        }
     }
 
     fun i(message: String) {
@@ -67,9 +89,10 @@ object RekordLog {
     fun recent(): String = synchronized(lines) { lines.joinToString("\n") }
 
     private fun keep(level: String, message: String) {
-        val line = "${stamp.format(java.util.Date())} $level $message"
         synchronized(lines) {
-            lines.addLast(line)
+            // Inside the lock: lines come from the page's thread too, and
+            // SimpleDateFormat is not thread safe.
+            lines.addLast("${stamp.format(java.util.Date())} $level $message")
             while (lines.size > MAX_LINES) lines.removeFirst()
         }
         if (file != null && flushPosted.compareAndSet(false, true)) {
@@ -77,6 +100,16 @@ object RekordLog {
                 flushPosted.set(false)
                 flush()
             }, 1_000L)
+        }
+    }
+
+    /** Before the process ends on purpose: the delayed write would be lost. */
+    fun flushNow() {
+        val f = file ?: return
+        try {
+            f.writeText(recent())
+        } catch (e: Exception) {
+            Log.w(TAG, "log not saved: ${e.message}")
         }
     }
 
@@ -177,34 +210,34 @@ object RekordMediaBridge {
     const val DEFAULT_WINDOW_MS = 15_000L
     private const val RETRY_MS = 250L
     /** `evaluateJavascript` normally answers within milliseconds; after this it did not. */
-    private const val ANSWER_MS = 1_500L
-    /** No answer at all for this long: the page is frozen or gone, reload it. */
-    private const val RELOAD_AFTER_MS = 4_000L
-    /** A reloaded page restores its queue first: the cold-start window again. */
-    private const val RELOAD_WINDOW_MS = 45_000L
+    private const val ANSWER_MS = 3_000L
+    /** A page that wakes up later than this no longer runs the command (see [PageCommand]). */
+    private const val EXPIRY_MS = 2 * 60_000L
 
     private val main = Handler(Looper.getMainLooper())
     private var wakeLock: PowerManager.WakeLock? = null
 
     /** Only one command in flight: a "play" followed by "pause" counts as "pause". */
-    private var pending: Pair<String, Double?>? = null
+    private var pending: PageCommand? = null
+    private var nextId = 0L
+
+    /**
+     * The page exists but let a command go without any answer: asleep, or frozen by
+     * the system. The notification then offers to open the app. Cleared by any sign
+     * of life.
+     */
+    @Volatile
+    var unresponsive = false
     private var attempts = 0
     private var startedAt = 0L
     private var deadline = 0L
     /** Last reason an attempt failed, logged once per reason. */
     private var lastMiss = ""
     private val retry = Runnable { deliver() }
-    /** One per `evaluateJavascript`: a late answer to an older attempt is ignored. */
-    private var attemptSeq = 0
-    /** The page was reloaded under this command already. */
-    private var reloaded = false
-    private val answerCheck = Runnable { onNoAnswer() }
+    private val answerCheck = Runnable { miss("no answer from the page (asleep or frozen)", unanswered = true) }
 
     /** Main thread: a command was dropped without reaching the page. */
     var onDropped: ((action: String) -> Unit)? = null
-
-    /** Main thread: the page is being reloaded under a pending command. */
-    var onPageReload: (() -> Unit)? = null
 
     fun attach(context: Context) {
         RekordLog.attach(context)
@@ -227,10 +260,9 @@ object RekordMediaBridge {
     ) {
         main.post {
             if (source.isNotEmpty()) RekordLog.i("command $action ($source)")
-            pending = action to value
+            pending = PageCommand(++nextId, action, value, System.currentTimeMillis() + EXPIRY_MS)
             attempts = 0
             lastMiss = ""
-            reloaded = false
             startedAt = SystemClock.elapsedRealtime()
             deadline = startedAt + windowMs
             main.removeCallbacks(retry)
@@ -250,27 +282,19 @@ object RekordMediaBridge {
             miss("no WebView yet (activity not created)")
             return
         }
-        val (action, value) = command
-        val detail = if (value == null) {
-            "{action:'$action'}"
-        } else {
-            "{action:'$action',value:$value}"
-        }
-        val script = "(function(){if(!window.__rekordNativeMediaReady)return false;" +
-            "window.dispatchEvent(new CustomEvent('rekord:media-action',{detail:$detail}));" +
-            "return true})()"
+        val action = command.action
         // With the app in the background and the music paused, the WebView is suspended:
         // a play from the notification would talk to a sleeping player. Wake it up
         // first, then tell it what to do.
         view.onResume()
         view.resumeTimers()
-        // A frozen renderer never answers: without this check the command would
-        // hang in silence until the app was opened by hand.
-        val seq = ++attemptSeq
+        // A frozen page never answers. Asking again is safe (the command is numbered:
+        // the page runs it once) and needed if the page was replaced in the meantime.
         main.removeCallbacks(answerCheck)
         main.postDelayed(answerCheck, ANSWER_MS)
-        view.evaluateJavascript(script) { result ->
-            if (pending !== command || seq != attemptSeq) return@evaluateJavascript
+        view.evaluateJavascript(command.script()) { result ->
+            unresponsive = false
+            if (pending !== command) return@evaluateJavascript
             main.removeCallbacks(answerCheck)
             if (result == "true") {
                 val ms = SystemClock.elapsedRealtime() - startedAt
@@ -318,49 +342,15 @@ object RekordMediaBridge {
         }
     }
 
-    /**
-     * `evaluateJavascript` did not answer in time. Once: retry. Past
-     * [RELOAD_AFTER_MS] with a page that had answered before: it is frozen (a
-     * renderer the system stopped) or gone (killed for memory, the WebView shows
-     * nothing), so reload it. The page restores its queue and the pending command
-     * is delivered to the new page; the request gets the cold-start window again.
-     */
-    private fun onNoAnswer() {
-        val command = pending ?: return
-        val view = webView ?: return
-        val silentMs = SystemClock.elapsedRealtime() - startedAt
-        if (pageSeen && !reloaded && silentMs >= RELOAD_AFTER_MS) {
-            reloaded = true
-            RekordLog.w(
-                "command ${command.first}: no answer from the page for ${silentMs / 1000}s " +
-                    "(frozen or gone): reloading it",
-            )
-            pageSeen = false
-            deadline = maxOf(deadline, SystemClock.elapsedRealtime() + RELOAD_WINDOW_MS)
-            try {
-                wakeLock?.acquire(RELOAD_WINDOW_MS + 1_000L)
-            } catch (e: Exception) {
-                RekordLog.w("command wake lock unavailable: ${e.message}")
-            }
-            view.onResume()
-            view.resumeTimers()
-            view.reload()
-            onPageReload?.invoke()
-            main.removeCallbacks(retry)
-            main.postDelayed(retry, 1_000L)
-            return
-        }
-        miss("no answer from the page")
-    }
-
-    private fun miss(reason: String) {
+    private fun miss(reason: String, unanswered: Boolean = false) {
         if (reason != lastMiss) {
             lastMiss = reason
-            RekordLog.i("command ${pending?.first}: $reason, retrying")
+            RekordLog.i("command ${pending?.action}: $reason, retrying")
         }
         attempts += 1
         if (SystemClock.elapsedRealtime() >= deadline) {
-            val action = pending?.first
+            val action = pending?.action
+            unresponsive = unanswered
             RekordLog.w("command $action not delivered after ${attempts} attempts: $reason")
             done()
             if (action != null) onDropped?.invoke(action)
@@ -384,6 +374,28 @@ object RekordMediaBridge {
 }
 
 /**
+ * A command for the page, as the script that delivers it. `evaluateJavascript` on a
+ * page the system froze does not fail: every attempt waits in line and they all run,
+ * one after the other, when the page wakes up. So the command carries a number and
+ * the page runs each number once; and it expires, so a play pressed in the car does
+ * not start the music when the app is opened at home hours later.
+ *
+ * The script answers `true` when the command is dealt with, `false` when the player
+ * is not mounted yet. Plain Kotlin, covered by `RemotePlayTest`.
+ */
+class PageCommand(val id: Long, val action: String, val value: Double?, private val expiresAtMs: Long) {
+    fun script(): String {
+        val detail = if (value == null) "{action:'$action'}" else "{action:'$action',value:$value}"
+        return "(function(){if(!window.__rekordNativeMediaReady)return false;" +
+            "if(window.__rekordCommandId===$id)return true;" +
+            "window.__rekordCommandId=$id;" +
+            "if(Date.now()>$expiresAtMs)return true;" +
+            "window.dispatchEvent(new CustomEvent('rekord:media-action',{detail:$detail}));" +
+            "return true})()"
+    }
+}
+
+/**
  * Surface exposed to the page as `window.RekordMediaNative`. The WebView
  * loads only our local bundle, so no third-party page can
  * call it.
@@ -394,6 +406,7 @@ class RekordMedia(private val activity: MainActivity) {
         val state = NowPlaying.fromJson(json) ?: return
         activity.runOnUiThread {
             RekordMediaBridge.pageSeen = true
+            RekordMediaBridge.unresponsive = false
             // The permission is requested on the first track, not at startup: first
             // there is something to show, then we ask to be allowed to show it.
             if (state.playing) activity.ensureNotificationPermission()

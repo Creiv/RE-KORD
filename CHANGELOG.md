@@ -9,19 +9,31 @@ one version number covers the hub, the clients and the packages.
 
 - **Android: the app keeps its own media log** (the last few hundred lines of what the
   shell saw: plays from the car, commands handed to the page, locks, the service's
-  state), on disk, across restarts. *Settings › System › Copy report* appends it, so a
-  play that did not start in the car can be explained from the phone, without a cable.
+  state, why Android last closed the app), on disk, across restarts. *Settings › System ›
+  Copy report* appends it, so a play that did not start in the car can be explained from
+  the phone, without a cable.
 
 ### Fixed
 
-- **Android: a play from the car or a Bluetooth control that the page never executed**
-  until the app was opened by hand. The command was handed to the page and the shell
-  waited for an answer that a frozen or killed page never gives, so nothing happened
-  until the page came back to the screen. The shell now notices an unanswered command
-  within a couple of seconds and, when the page had answered before, reloads it after
-  four: the page restores its queue and the play goes through, with the cold-start
-  window (45 s) to do so.
-
+- **Play sent twice paused the music.** *Play* from the car, a headset or the lock screen
+  went through the play/pause button's code: a second *play* while the first one was still
+  starting paused again, and one sent while the hub was away took back the first. Cars do
+  send it twice, and a page that slept receives everything queued meanwhile in one burst.
+  *Play* is now a command of its own that never pauses, on every platform. Refused by the
+  system in the background it is retried, and while the hub is away it looks for it at once.
+- **Android: the car lost the title and could not start the music.** Three causes found in
+  the code, not yet confirmed on a phone:
+  - Android may kill the page's process to get memory back. Nobody handled it, so Android
+    closed the whole app, media session included. Now the session stays, with the title,
+    and the app starts over (resuming, if a play was asked for) the next time it is opened.
+  - The session only existed from the first track played: after an update or a restart, an
+    app open with yesterday's queue showed nothing in the car. It now lasts as long as the
+    app is open.
+  - A *stop* from the car (some send it when they switch off) ended the session. It is now
+    a pause; swiping the notification away still ends it.
+  Commands to the page are numbered and expire after two minutes, so a page that wakes up
+  runs each once, and a play pressed in the car does not start at home hours later. When
+  the page does not answer, the notification offers to open the app.
 - **The visualizer froze on a track change** (also on a natural track end, or after a few
   skips) until the page was reloaded. The analyser listens to a copy of each deck's audio
   (`captureStream`, since 5.4); Chromium ties the media loaded later to one of the copies

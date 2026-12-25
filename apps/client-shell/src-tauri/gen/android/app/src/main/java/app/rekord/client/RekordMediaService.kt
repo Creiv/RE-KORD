@@ -95,6 +95,7 @@ class RekordMediaService : MediaBrowserServiceCompat() {
     private var sessionOpensToResume = false
     /** Started (not only bound by a media browser): may show the notification. */
     private var started = false
+    private var startRefused = false
 
     /** A play from outside that the page has not taken over yet. */
     private val remotePlay = RemotePlayRequest()
@@ -114,6 +115,8 @@ class RekordMediaService : MediaBrowserServiceCompat() {
 
     /** Last time (elapsedRealtime) the page played or meant to play. */
     private var lastActiveAt = 0L
+    /** Last play from outside (elapsedRealtime), 0 once the page took it over. */
+    private var lastRemotePlayAt = 0L
     /** Since when the page means to play without sound coming out (0 = not). */
     private var silentIntentSince = 0L
     private var lastPositionMs = -1L
@@ -145,6 +148,17 @@ class RekordMediaService : MediaBrowserServiceCompat() {
                 RekordMediaBridge.send("pause", source = "audio output disconnected")
             }
             latest?.let { render(it) }
+        }
+    }
+
+    /** The notification was swiped away (or its close button pressed): end the session. */
+    private val dismissReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            if (intent?.action != ACTION_DISMISS) return
+            policy.onUserPause()
+            cancelRemotePlay("notification dismissed")
+            RekordMediaBridge.send("pause", source = "notification dismissed")
+            stop(this@RekordMediaService)
         }
     }
 
@@ -231,11 +245,15 @@ class RekordMediaService : MediaBrowserServiceCompat() {
                 override fun onSeekTo(pos: Long) =
                     RekordMediaBridge.send("seekto", pos / 1000.0)
 
+                // Some cars send STOP when they switch off or disconnect. It used to
+                // end the session: the next time the car connected it found no title
+                // and nobody to send PLAY to. For music, stop is a pause; the session
+                // ends when the notification is swiped away ([dismissReceiver]) or
+                // the app is closed.
                 override fun onStop() {
-                    policy.onUserPause()
+                    policy.onUserPause()?.let { RekordLog.i("interruption: $it") }
                     cancelRemotePlay("stop")
                     RekordMediaBridge.send("pause", source = "media session stop")
-                    stop(this@RekordMediaService)
                 }
             })
             setSessionActivity(openAppIntent(resume = false))
@@ -247,14 +265,13 @@ class RekordMediaService : MediaBrowserServiceCompat() {
         running = this
         createLocks()
         watchSystem()
+        ContextCompat.registerReceiver(
+            this,
+            dismissReceiver,
+            IntentFilter(ACTION_DISMISS),
+            ContextCompat.RECEIVER_NOT_EXPORTED,
+        )
         RekordMediaBridge.onDropped = { action -> if (action == "play") checkRemotePlay(dropped = true) }
-        RekordMediaBridge.onPageReload = {
-            val window = remotePlay.extend(SystemClock.elapsedRealtime())
-            if (window > 0) {
-                main.removeCallbacks(remotePlayCheck)
-                main.postDelayed(remotePlayCheck, window + 500L)
-            }
-        }
         applyCastTarget(rerender = false)
         // Recreated with no page state (media button, media browser after the system
         // stopped the service or the process): rebuild the session with the last track,
@@ -448,6 +465,7 @@ class RekordMediaService : MediaBrowserServiceCompat() {
         }
         if (remotePlay.onPageState(state.playing, state.wantsPlay)) {
             main.removeCallbacks(remotePlayCheck)
+            lastRemotePlayAt = 0L
             RekordLog.i("play: the page took it over (${if (state.playing) "playing" else "loading"})")
         }
         save(state)
@@ -592,6 +610,7 @@ class RekordMediaService : MediaBrowserServiceCompat() {
         val pageAlive = RekordMediaBridge.webView != null && RekordMediaBridge.pageSeen
         val window = remotePlay.begin(now, pageAlive)
         lastActiveAt = now
+        lastRemotePlayAt = now
         RekordLog.i(
             "play ($source): foreground and locks first, page has ${window / 1000}s to start" +
                 when {
@@ -612,6 +631,7 @@ class RekordMediaService : MediaBrowserServiceCompat() {
     }
 
     private fun cancelRemotePlay(reason: String) {
+        lastRemotePlayAt = 0L
         if (!remotePlay.cancel()) return
         main.removeCallbacks(remotePlayCheck)
         RekordLog.i("play: cancelled by $reason")
@@ -666,8 +686,11 @@ class RekordMediaService : MediaBrowserServiceCompat() {
         try {
             ContextCompat.startForegroundService(this, Intent(this, RekordMediaService::class.java))
             started = true
+            startRefused = false
         } catch (e: Exception) {
-            RekordLog.w("service not started: ${e.javaClass.simpleName}: ${e.message}")
+            // Asked again at every state of the page: one line is enough.
+            if (!startRefused) RekordLog.w("service not started: ${e.javaClass.simpleName}: ${e.message}")
+            startRefused = true
         }
     }
 
@@ -756,6 +779,7 @@ class RekordMediaService : MediaBrowserServiceCompat() {
 
     /** Rewrites the session and notification with the state just received from the page. */
     private fun render(state: NowPlaying) {
+        if (!session.isActive) session.isActive = true
         requestArt(state.artworkUrl)
         session.setMetadata(
             MediaMetadataCompat.Builder()
@@ -970,7 +994,7 @@ class RekordMediaService : MediaBrowserServiceCompat() {
     )
 
     private fun buildNotification(state: NowPlaying): Notification {
-        val noPage = RekordMediaBridge.webView == null && latest != null
+        val noPage = latest != null && (RekordMediaBridge.webView == null || RekordMediaBridge.unresponsive)
         val open = openAppIntent(resume = noPage)
         // Android 13+ draws the media player from the session, not from the
         // notification text: tapping it opens the session activity, so that one
@@ -979,9 +1003,11 @@ class RekordMediaService : MediaBrowserServiceCompat() {
             sessionOpensToResume = noPage
             session.setSessionActivity(open)
         }
-        val stop = MediaButtonReceiver.buildMediaButtonPendingIntent(
+        val stop = PendingIntent.getBroadcast(
             this,
-            PlaybackStateCompat.ACTION_STOP,
+            2,
+            Intent(ACTION_DISMISS).setPackage(packageName),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
         val subtitle = listOf(state.artist, state.album)
             .filter { it.isNotEmpty() }
@@ -1108,7 +1134,6 @@ class RekordMediaService : MediaBrowserServiceCompat() {
         running = null
         RekordLog.i("service: stopped")
         RekordMediaBridge.onDropped = null
-        RekordMediaBridge.onPageReload = null
         releaseLocks()
         try {
             if (resumeWakeLock?.isHeld == true) resumeWakeLock?.release()
@@ -1116,6 +1141,11 @@ class RekordMediaService : MediaBrowserServiceCompat() {
             RekordLog.w("resume wake lock not released: ${e.message}")
         }
         unwatchSystem()
+        try {
+            unregisterReceiver(dismissReceiver)
+        } catch (e: IllegalArgumentException) {
+            RekordLog.w("receiver already removed: ${e.message}")
+        }
         // `latest` is not cleared here: if the service dies without going through stop()
         // (memory, system) the page is still playing, and the next state it sends
         // will restart it. Whoever stops the music takes care of clearing it.
@@ -1151,6 +1181,8 @@ class RekordMediaService : MediaBrowserServiceCompat() {
         /** Interruption armed, waiting on a call or other audio: poll as a backstop. */
         private const val ARMED_RECHECK_MS = 30_000L
         private const val RESUME_WAKE_MS = 15_000L
+        /** A play that found no page still counts when the app is opened this much later. */
+        private const val RESUME_ON_OPEN_MS = 2 * 60_000L
         private const val RESUME_RECHECK_MS = 10_500L
 
         private const val PREFS = "rekord.media"
@@ -1223,7 +1255,33 @@ class RekordMediaService : MediaBrowserServiceCompat() {
             }
         }
 
+        /**
+         * The page's process is gone and the music with it. The session stays, paused:
+         * the car keeps the title, and the notification offers to open the app.
+         */
+        fun onPageGone() {
+            val state = latest ?: return
+            if (state.playing || state.wantsPlay) lostWhilePlayingAt = SystemClock.elapsedRealtime()
+            latest = state.copy(playing = false, wantsPlay = false, pauseReason = "")
+            val service = running ?: return
+            service.silentIntentSince = 0L
+            latest?.let { service.render(it) }
+        }
+
+        @Volatile
+        private var lostWhilePlayingAt = 0L
+
+        /**
+         * Whether an app reopened after [onPageGone] should go on playing: the music
+         * was cut off, or a play from outside found no page, within the last minutes.
+         */
+        fun shouldResumeOnOpen(): Boolean {
+            val since = maxOf(lostWhilePlayingAt, running?.lastRemotePlayAt ?: 0L)
+            return since > 0L && SystemClock.elapsedRealtime() - since < RESUME_ON_OPEN_MS
+        }
+
         private const val ACTION_RESUME = "app.rekord.client.action.RESUME"
+        private const val ACTION_DISMISS = "app.rekord.client.action.DISMISS"
         private val resumeTicket = ResumeTicket()
 
         /**
@@ -1271,6 +1329,9 @@ class RekordMediaService : MediaBrowserServiceCompat() {
                 ServiceCompat.stopForeground(service, ServiceCompat.STOP_FOREGROUND_REMOVE)
                 service.inForeground = false
                 service.started = false
+                // Bound to the activity the service outlives this stop: without a fresh
+                // start the pause that follows would bring the notification back.
+                service.lastActiveAt = 0L
                 // A media browser may keep the service bound: leave its session
                 // paused, not "playing" a track that is gone.
                 service.session.setPlaybackState(
@@ -1279,6 +1340,11 @@ class RekordMediaService : MediaBrowserServiceCompat() {
                         .setActions(PlaybackStateCompat.ACTION_PLAY or PlaybackStateCompat.ACTION_PLAY_FROM_MEDIA_ID)
                         .build(),
                 )
+                if (forget) {
+                    // The queue was emptied: no track to show in the car either.
+                    service.session.setMetadata(null)
+                    service.session.isActive = false
+                }
                 service.stopSelf()
             } else {
                 if (forget) {

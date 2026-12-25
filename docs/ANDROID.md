@@ -184,7 +184,7 @@ The Kotlin side lives in `gen/android`, all of it in versioned files:
   `ForegroundPolicy` (when to hold the foreground and the locks) and `NowPlayingStore`
   (the last track in the app's preferences). Plain Kotlin, `RemotePlayTest`.
 
-Service lifecycle: it starts on the first track that plays or starts loading (Android 12+
+Service lifecycle: it is bound by the activity for the session, and started on the first track that plays or starts loading (Android 12+
 only allows a foreground service to start from the foreground, which is where that tap
 happens). It stays in the foreground while the page plays or means to play, and for
 **an hour after a pause** (5.3 used Media3's default of 10 minutes; a play from the car
@@ -406,14 +406,25 @@ What happens now (`RekordMediaService.requestPlay`):
   itself. Playing it is a remote play as above. No queue is listed: the queue lives in the
   page.
 
-**A page that stops answering.** `evaluateJavascript` normally answers within
-milliseconds. A renderer the system froze, or a page killed for memory with the WebView
-showing nothing, never answers: until 5.4 the command hung in silence and the music
-started only when the app was opened by hand. `RekordMediaBridge` now times every
-attempt (1.5 s); when a page that had answered before stays silent for 4 s, it is
-reloaded (`WebView.reload()`), the request gets the cold-start window again (45 s) and the
-command is delivered to the new page once it has restored its queue. Logged as `command
-play: no answer from the page for 4s (frozen or gone): reloading it`.
+**A page that does not answer.** The page runs in a process of its own. Frozen by the
+system it does not refuse a command: every `evaluateJavascript` waits in line, and they all
+run, one after the other, when the page wakes up. So each command has a number (`PageCommand`:
+the page runs a number once) and expires after two minutes. When the window ends without an
+answer the log says `not delivered … no answer from the page (asleep or frozen)` and the
+notification becomes *Open RE-KORD to resume*. (Reloading the page was tried and removed: a
+frozen page does not reload either, and when it woke up it lost its state.)
+
+**A page that dies.** Android may also kill that process while the app is in the background.
+By default this closes the app. `RekordRenderer.onGone` handles it: the service and the
+session stay, paused, and the app starts over with a new process the next time it is in
+front, resuming if a play was asked for in the last two minutes. The hook is added to the
+WebViewClient that wry generates through `WRY_RUSTWEBVIEWCLIENT_CLASS_EXTENSION`, in
+`.cargo/config.toml`.
+
+**How long the session lives.** As long as the activity: it binds the service
+(`holdMediaService`), so the car sees the last track even before anything is played. No
+notification and no locks until something plays. STOP from a car is a pause; the session
+ends when the notification is swiped away, the app is closed or the queue is emptied.
 
 **Limit: no page, no music.** The audio is an `<audio>` element in the WebView, and wry
 creates that WebView inside `MainActivity`; there is no WebView without the activity. When

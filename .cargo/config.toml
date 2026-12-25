@@ -1,0 +1,5 @@
+# Android: added to the WebViewClient that wry generates at every build
+# (gen/android/.../generated/RustWebViewClient.kt). Without it Android closes the whole
+# app when it kills the page's process in the background. See RekordRenderer.kt.
+[env]
+WRY_RUSTWEBVIEWCLIENT_CLASS_EXTENSION = "override fun onRenderProcessGone(view: WebView, detail: android.webkit.RenderProcessGoneDetail): Boolean = app.rekord.client.RekordRenderer.onGone(view, detail)"

@@ -1,12 +1,16 @@
 package app.rekord.client
 
 import android.Manifest
+import android.content.ComponentName
+import android.content.Context
 import android.content.Intent
+import android.content.ServiceConnection
 import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.os.Build
 import android.os.Bundle
+import android.os.IBinder
 import android.view.KeyEvent
 import android.webkit.WebView
 import androidx.activity.OnBackPressedCallback
@@ -41,11 +45,34 @@ class MainActivity : TauriActivity() {
     enableEdgeToEdge()
     super.onCreate(savedInstanceState)
     alive = true
+    current = this
     RekordMediaBridge.attach(applicationContext)
     // Google Cast: without Play Services it stays off and the page doesn't show the button.
     RekordCast.init(applicationContext)
     RekordCast.bindActivity(this)
+    holdMediaService()
     handleMediaIntent(intent)
+  }
+
+  private var mediaServiceHeld = false
+  private val mediaServiceConnection = object : ServiceConnection {
+    override fun onServiceConnected(name: ComponentName?, service: IBinder?) = Unit
+    override fun onServiceDisconnected(name: ComponentName?) = Unit
+  }
+
+  /**
+   * The media session exists as long as the app does, not only from the first track
+   * played: a car that connects while the app is open with yesterday's queue shows
+   * the title and can press play. Bound, not started: no notification and no locks
+   * until something plays (see `render` in [RekordMediaService]).
+   */
+  private fun holdMediaService() {
+    mediaServiceHeld = try {
+      bindService(Intent(this, RekordMediaService::class.java), mediaServiceConnection, Context.BIND_AUTO_CREATE)
+    } catch (e: Exception) {
+      RekordLog.w("media service not bound: ${e.message}")
+      false
+    }
   }
 
   override fun onNewIntent(intent: Intent) {
@@ -165,6 +192,7 @@ class MainActivity : TauriActivity() {
   override fun onResume() {
     super.onResume()
     inFront = true
+    if (RekordRenderer.lost) RekordRenderer.startOver(this)
   }
 
   override fun onPause() {
@@ -207,6 +235,10 @@ class MainActivity : TauriActivity() {
     var alive = false
       private set
 
+    /** The activity, while it exists (for [RekordRenderer]). */
+    var current: MainActivity? = null
+      private set
+
     /** Activity resumed (read by [RekordMediaBridge.sleepIfHidden]). */
     @Volatile
     var inFront = false
@@ -223,7 +255,12 @@ class MainActivity : TauriActivity() {
     webView = null
     alive = false
     RekordCast.bindActivity(null)
+    if (current === this) current = null
     if (!isChangingConfigurations) RekordMediaService.stop(this)
+    if (mediaServiceHeld) {
+      mediaServiceHeld = false
+      unbindService(mediaServiceConnection)
+    }
     super.onDestroy()
   }
 }

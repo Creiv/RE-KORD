@@ -178,18 +178,15 @@ class RemotePlayTest {
     }
 
     @Test
-    fun aReloadedPageGetsTheColdStartWindowAgain() {
-        val r = RemotePlayRequest(windowMs = 10_000L, coldStartWindowMs = 45_000L)
-        r.begin(now = 0L, pageAlive = true)
-        // The page stopped answering 4 s in and is being reloaded.
-        assertEquals(45_000L, r.extend(now = 4_000L))
-        assertTrue(r.pending)
-        assertTrue(r.coldStart)
-        assertEquals(45_000L, r.remaining(4_000L))
-        assertEquals(1_000L, r.remaining(48_000L))
-        // Nothing pending: nothing to extend.
-        r.cancel()
-        assertEquals(0L, r.extend(now = 5_000L))
-        assertFalse(r.pending)
+    fun aCommandIsNumberedAndExpires() {
+        val play = PageCommand(id = 7, action = "play", value = null, expiresAtMs = 1_000L)
+        // The same script at every attempt: the page tells a repetition by its number.
+        assertEquals(play.script(), play.script())
+        assertTrue(play.script().contains("window.__rekordCommandId===7)return true"))
+        assertTrue(play.script().contains("Date.now()>1000)return true"))
+        assertTrue(play.script().contains("detail:{action:'play'}"))
+        val seek = PageCommand(id = 8, action = "seekto", value = 12.5, expiresAtMs = 1_000L)
+        assertTrue(seek.script().contains("detail:{action:'seekto',value:12.5}"))
+        assertTrue(seek.script().contains("window.__rekordCommandId===8"))
     }
 }
