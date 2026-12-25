@@ -1146,6 +1146,18 @@ impl Db {
         Ok(rows.flatten().collect())
     }
 
+    /// Path and file of the indexed tracks under `prefix/`.
+    pub fn track_files_under(&self, prefix: &str) -> Result<Vec<(String, PathBuf)>> {
+        let conn = self.read();
+        let mut stmt = conn
+            .prepare("SELECT rel_path, file_path FROM tracks WHERE substr(rel_path, 1, ?2) = ?1")?;
+        let start = format!("{}/", prefix.trim_end_matches('/'));
+        let rows = stmt.query_map(params![start, start.chars().count() as i64], |r| {
+            Ok((r.get(0)?, PathBuf::from(r.get::<_, String>(1)?)))
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
     /// Re-point an unchanged track at the current album/artist rows without
     /// touching any metadata edited from Studio.
     pub fn relink_track(

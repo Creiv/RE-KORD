@@ -6,6 +6,7 @@ use rekord_plugin_api::ModuleRegistry;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Instant;
 use tracing::{error, info, warn};
 
 /// Error text of a scan request that found another scan running.
@@ -257,6 +258,7 @@ impl AppState {
         let Some(lease) = self.try_scan_lease() else {
             anyhow::bail!(SCAN_BUSY);
         };
+        let since = Instant::now();
         {
             let data_dir = self.config.lock_or_recover().data_dir.clone();
             crate::diagnostics::log_activity(
@@ -317,7 +319,7 @@ impl AppState {
                 );
             }
             job.progress_coded(0.8, "scan.metadata", serde_json::Value::Null, "metadati");
-            post_scan_metadata(&db, &data_dir, &root);
+            post_scan_metadata(&db, &data_dir, &root, None);
             job.finish_coded(
                 "scan.done",
                 serde_json::json!({
@@ -332,10 +334,9 @@ impl AppState {
             Ok(report)
         })
         .await;
-        match result {
-            Ok(inner) => inner,
-            Err(e) => Err(anyhow::anyhow!(e)),
-        }
+        let report = result.map_err(anyhow::Error::from)??;
+        self.watcher.indexed(None, since);
+        Ok(report)
     }
 
     /// Re-index one folder (`artist` or `artist/album`) after a change made
@@ -343,6 +344,17 @@ impl AppState {
     /// then scans only that folder. Returns the new index epoch, which
     /// clients compare with `/library/stats` before reloading.
     pub async fn rescan_path(&self, rel_dir: &str) -> anyhow::Result<u64> {
+        // The watcher is still hearing of the files just written: let it, or
+        // it would have this folder scanned once more for them.
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        let report = self.rescan_folders(vec![rel_dir.to_string()]).await?;
+        Ok(report.index_epoch)
+    }
+
+    /// Re-index some folders and nothing else (see [`scan::scan_folders`]),
+    /// after any scan already running. When files are gone from them, a scan
+    /// of the whole library follows: it knows whether they moved.
+    pub async fn rescan_folders(&self, folders: Vec<String>) -> anyhow::Result<scan::ScanReport> {
         let root = self
             .config
             .lock_or_recover()
@@ -355,21 +367,22 @@ impl AppState {
             }
             tokio::time::sleep(std::time::Duration::from_millis(300)).await;
         };
+        let since = Instant::now();
         let db = self.db.clone();
         let data_dir = self.config.lock_or_recover().data_dir.clone();
-        let rel = rel_dir.to_string();
         let embedded = self.embedded_options();
-        let result = tokio::task::spawn_blocking(move || {
+        let (report, folders) = tokio::task::spawn_blocking(move || {
             let _lease = lease;
-            let report = scan::scan_subtree(&db, &root, &rel, &embedded)?;
-            post_scan_metadata(&db, &data_dir, &root);
-            Ok::<_, anyhow::Error>(report.index_epoch)
+            let report = scan::scan_folders(&db, &root, &folders, &embedded)?;
+            post_scan_metadata(&db, &data_dir, &root, Some(&folders));
+            Ok::<_, anyhow::Error>((report, folders))
         })
-        .await;
-        match result {
-            Ok(inner) => inner,
-            Err(e) => Err(anyhow::anyhow!(e)),
+        .await??;
+        self.watcher.indexed(Some(&folders), since);
+        if report.missing_tracks > 0 {
+            self.request_rescan();
         }
+        Ok(report)
     }
 
     /// Fire-and-forget initial scan so HTTP comes up immediately. On an
@@ -430,15 +443,28 @@ impl AppState {
 
 /// After a scan: the one-time legacy import when a legacy library was never
 /// imported, otherwise sidecar values for rows nobody curated yet. Personal
-/// data (play counts, moods, …) is never re-imported here.
-fn post_scan_metadata(db: &crate::db::Db, data_dir: &std::path::Path, root: &std::path::Path) {
+/// data (play counts, moods, …) is never re-imported here. `folders`: the
+/// ones that were scanned, when it was not the whole library.
+fn post_scan_metadata(
+    db: &crate::db::Db,
+    data_dir: &std::path::Path,
+    root: &std::path::Path,
+    folders: Option<&[String]>,
+) {
     crate::moves::follow_in_accounts(db, data_dir);
     match crate::backup::auto_import_legacy_once(db, data_dir, root) {
         Ok(Some(_)) => return,
         Ok(None) => {}
         Err(e) => warn!(error = %e, "legacy import after scan failed"),
     }
-    match crate::backup::import_sidecar_metadata(db, root) {
+    let imported = match folders {
+        Some(folders) => {
+            let dirs: Vec<_> = folders.iter().map(|f| root.join(f)).collect();
+            crate::backup::import_sidecars_in(db, root, &dirs)
+        }
+        None => crate::backup::import_sidecar_metadata(db, root),
+    };
+    match imported {
         Ok((albums, tracks)) => {
             if albums > 0 || tracks > 0 {
                 let _ = db.clear_weak_studio_placeholders();

@@ -708,6 +708,11 @@ impl Db {
     }
 
     /// Bump and return the library index epoch (after a scan).
+    pub fn index_epoch(&self) -> Result<u64> {
+        let epoch = self.get_meta("index_epoch")?;
+        Ok(epoch.and_then(|v| v.parse().ok()).unwrap_or(0))
+    }
+
     pub fn bump_index_epoch(&self) -> Result<u64> {
         let conn = self.lock();
         let cur: u64 = conn

@@ -1,7 +1,8 @@
 //! Filesystem watcher on the music root (parity `server/scanner/watcher.mjs`).
 //!
-//! Events are coalesced: a burst of changes (a download finishing, a folder being
-//! deleted) results in a single incremental re-index once the tree goes quiet.
+//! Events are coalesced: a burst of changes (an album being copied, a folder being
+//! deleted) results in a single incremental re-index once the tree goes quiet: of
+//! the folders they were in when those are few, otherwise of the whole library.
 //!
 //! Events alone are not enough. An unmounted disk takes its watches with it
 //! without a word, and nothing tells about files changed while nobody was
@@ -11,18 +12,20 @@
 
 use crate::state::AppState;
 use crate::sync::LockRecover;
-use notify::event::ModifyKind;
+use notify::event::{CreateKind, ModifyKind, RemoveKind};
 use notify::{EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 use serde::Serialize;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::{Duration, Instant, SystemTime};
 use tracing::{info, warn};
 
 /// How long a running scan is waited for before looking again.
 const BUSY: Duration = Duration::from_secs(2);
+/// Changes in more folders than this are left to a scan of the whole library.
+const MAX_FOLDERS: usize = 20;
 
 /// The waits of the watcher.
 #[derive(Debug, Clone, Copy)]
@@ -78,6 +81,70 @@ impl Retry {
     }
 }
 
+/// What has to be indexed again for a change.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Place {
+    /// `artist` or `artist/album`, the unit of a folder scan.
+    Folder(String),
+    Library,
+}
+
+/// Where something changed since it was last indexed, and when last.
+#[derive(Default)]
+struct Changes {
+    library: Option<Instant>,
+    folders: HashMap<String, Instant>,
+}
+
+impl Changes {
+    fn add(&mut self, place: Place, now: Instant) {
+        match place {
+            Place::Folder(f)
+                if self.library.is_none()
+                    && (self.folders.len() < MAX_FOLDERS || self.folders.contains_key(&f)) =>
+            {
+                self.folders.insert(f, now);
+            }
+            _ => {
+                self.library = Some(now);
+                self.folders.clear();
+            }
+        }
+    }
+
+    fn last(&self) -> Option<Instant> {
+        self.folders.values().chain(&self.library).max().copied()
+    }
+
+    /// `folders` (`None`: everything) were read from disk after `since`.
+    /// `root` is where they are.
+    fn indexed(&mut self, folders: Option<&[String]>, since: Instant, root: &Path) {
+        let Some(done) = folders else {
+            self.library = self.library.filter(|at| *at > since);
+            self.folders.retain(|_, at| *at > since);
+            return;
+        };
+        self.folders.retain(|changed, at| {
+            let covered = done.iter().any(|f| {
+                Path::new(changed).starts_with(f)
+                    // The artist folder was made for this album.
+                    || Path::new(f).parent() == Some(Path::new(changed))
+                        && holds_only(&root.join(changed), &root.join(f))
+            });
+            *at > since || !covered
+        });
+    }
+}
+
+/// Nothing a scan looks at is in `dir` besides `child`.
+fn holds_only(dir: &Path, child: &Path) -> bool {
+    std::fs::read_dir(dir).is_ok_and(|mut entries| {
+        entries.all(|e| {
+            e.is_ok_and(|e| e.path() == child || is_ignored_name(&e.file_name().to_string_lossy()))
+        })
+    })
+}
+
 #[derive(Default)]
 struct Inner {
     /// Watching was asked for (setting on, hub not shutting down).
@@ -87,8 +154,7 @@ struct Inner {
     root_missing: bool,
     watcher: Option<RecommendedWatcher>,
     events: u64,
-    /// Last change not indexed yet.
-    changed: Option<Instant>,
+    changes: Changes,
     /// When to compare the folder with the catalog: what happened to it before
     /// it was watched sent no event.
     look: Option<Instant>,
@@ -110,6 +176,18 @@ pub struct WatcherRuntime {
     wake: tokio::sync::Notify,
     /// One at a time sets up the watch (it walks the whole tree).
     setup: tokio::sync::Mutex<()>,
+    /// Downloads writing in the music folder (see [`WatcherRuntime::hold`]).
+    holds: AtomicUsize,
+}
+
+/// See [`WatcherRuntime::hold`].
+pub struct Hold(SharedWatcher);
+
+impl Drop for Hold {
+    fn drop(&mut self) {
+        self.0.holds.fetch_sub(1, Ordering::SeqCst);
+        self.0.wake.notify_one();
+    }
 }
 
 /// Tells a folder from another that takes its place under the same path: a
@@ -136,8 +214,8 @@ fn root_id(path: &Path) -> Option<RootId> {
 enum Due {
     /// Compare the folder with the catalog.
     Look,
-    /// Index what changed.
-    Scan,
+    /// Index what changed: these folders, or the whole library.
+    Scan(Option<Vec<String>>),
     /// Nothing yet.
     Wait(Duration),
 }
@@ -174,17 +252,33 @@ impl WatcherRuntime {
             events: inner.events,
             last_event_at: inner.last_event_at.clone(),
             last_scan_at: inner.last_scan_at.clone(),
-            pending: inner.changed.is_some(),
+            pending: inner.changes.last().is_some(),
             error: inner.error.clone(),
         }
     }
 
-    fn note_event(&self) {
+    /// Index nothing on its own until the returned value is dropped: the hub is
+    /// writing music files and indexes them itself when they are complete. What
+    /// changes meanwhile is remembered.
+    pub fn hold(self: &Arc<Self>) -> Hold {
+        self.holds.fetch_add(1, Ordering::SeqCst);
+        Hold(self.clone())
+    }
+
+    fn note_changes(&self, places: Vec<Place>) {
+        if places.is_empty() {
+            return;
+        }
         let first = {
             let mut inner = self.lock_inner();
+            let now = Instant::now();
+            let first = inner.changes.last().is_none();
             inner.events += 1;
             inner.last_event_at = Some(chrono::Utc::now().to_rfc3339());
-            inner.changed.replace(Instant::now()).is_none()
+            for place in places {
+                inner.changes.add(place, now);
+            }
+            first
         };
         if first {
             self.wake.notify_one();
@@ -198,7 +292,7 @@ impl WatcherRuntime {
             let mut inner = self.lock_inner();
             inner.root = None;
             inner.root_missing = missing;
-            inner.changed = None;
+            inner.changes = Changes::default();
             inner.look = None;
             inner.error = None;
             inner.watcher.take()
@@ -238,28 +332,36 @@ impl WatcherRuntime {
 
     fn due(&self) -> Due {
         let timing = self.timing();
+        if self.holds.load(Ordering::SeqCst) > 0 {
+            return Due::Wait(timing.root_check);
+        }
         let inner = self.lock_inner();
         let now = Instant::now();
         let at = |t: Option<Instant>| t.map(|t| t.max(inner.scan_retry.at.unwrap_or(t)));
         let look = at(inner.look);
-        let scan = at(inner.changed.map(|t| t + timing.quiet));
+        let scan = at(inner.changes.last().map(|t| t + timing.quiet));
         if look.is_some_and(|t| t <= now) {
             return Due::Look;
         }
         if scan.is_some_and(|t| t <= now) {
-            return Due::Scan;
+            let folders = inner.changes.folders.keys().cloned().collect();
+            return Due::Scan(inner.changes.library.is_none().then_some(folders));
         }
         let next = [look, scan].into_iter().flatten().min();
         Due::Wait(next.map_or(timing.root_check, |t| (t - now).min(timing.root_check)))
     }
 
-    /// Everything that changed before `since` is in the catalog.
-    fn indexed(&self, since: Instant) {
+    /// A scan that started at `since` has read `folders` (`None`: the whole
+    /// library), whoever asked for it: no need to do it again.
+    pub(crate) fn indexed(&self, folders: Option<&[String]>, since: Instant) {
         let mut inner = self.lock_inner();
-        inner.last_scan_at = Some(chrono::Utc::now().to_rfc3339());
-        inner.changed = inner.changed.filter(|at| *at > since);
-        inner.look = None;
-        inner.scan_retry = Retry::default();
+        let Some((root, _)) = inner.root.clone() else {
+            return;
+        };
+        inner.changes.indexed(folders, since, &root);
+        if folders.is_none() {
+            inner.look = None;
+        }
     }
 }
 
@@ -369,36 +471,63 @@ fn is_own_change(path: &Path) -> bool {
     }
 }
 
-/// A path whose changes can never alter the index: junk/hidden folders and
-/// files (temp files of atomic writes start with '.'), RE-KORD's own
-/// sidecars (the scan never reads them), or a file as the hub just left it.
-fn is_ignored_path(path: &Path) -> bool {
-    let excluded = path.components().any(|c| {
-        c.as_os_str()
-            .to_str()
-            .is_some_and(crate::layout::is_excluded_dir)
-    });
-    excluded
-        || path
-            .file_name()
-            .and_then(|n| n.to_str())
-            .is_some_and(crate::metadata::sidecar::is_sidecar_name)
-        || is_own_change(path)
+/// Names no scan looks at: junk and hidden folders and files (temp files of
+/// atomic writes start with '.'), RE-KORD's own sidecars.
+fn is_ignored_name(name: &str) -> bool {
+    crate::layout::is_excluded_dir(name) || crate::metadata::sidecar::is_sidecar_name(name)
 }
 
-fn is_relevant(event: &notify::Event) -> bool {
+/// What to index again for a change at `path`; `None` when it cannot alter the
+/// index, or is just what the hub left there. A name alone does not tell a
+/// file from a folder that is gone: a folder scan finds nothing to do then.
+fn place_of(kind: &EventKind, path: &Path, root: &Path) -> Option<Place> {
+    let Ok(rel) = path.strip_prefix(root) else {
+        return Some(Place::Library);
+    };
+    let parts: Option<Vec<&str>> = rel.iter().map(|c| c.to_str()).collect();
+    let Some(parts) = parts else {
+        return Some(Place::Library);
+    };
+    if parts.iter().any(|name| is_ignored_name(name)) || is_own_change(path) {
+        return None;
+    }
+    let name = parts.last().copied().unwrap_or_default();
+    let is_media = crate::layout::is_audio_name(name) || crate::cover::is_cover_name(name);
+    let is_file = matches!(
+        kind,
+        EventKind::Create(CreateKind::File)
+            | EventKind::Remove(RemoveKind::File)
+            | EventKind::Modify(ModifyKind::Data(_))
+    );
+    match parts[..] {
+        _ if is_file && !is_media => None,
+        [] => Some(Place::Library),
+        // Files in the root are grouped by their tags, not by folder.
+        [_] if is_media => Some(Place::Library),
+        [artist] => Some(Place::Folder(artist.to_string())),
+        [artist, _] if is_media => Some(Place::Folder(artist.to_string())),
+        [artist, album, ..] => Some(Place::Folder(format!("{artist}/{album}"))),
+    }
+}
+
+/// Everything to index again after `event`.
+fn places_of(event: &notify::Event, root: &Path) -> Vec<Place> {
     // Events were lost: anything may have changed.
     if event.need_rescan() {
-        return true;
+        return vec![Place::Library];
     }
     if !matches!(
         event.kind,
         EventKind::Create(_) | EventKind::Remove(_) | EventKind::Modify(_)
     ) {
-        return false;
+        return Vec::new();
     }
     // No path at all: be safe and re-index.
-    event.paths.is_empty() || event.paths.iter().any(|p| !is_ignored_path(p))
+    if event.paths.is_empty() {
+        return vec![Place::Library];
+    }
+    let place = |p: &PathBuf| place_of(&event.kind, p, root);
+    event.paths.iter().filter_map(place).collect()
 }
 
 /// The music folder itself was renamed or deleted.
@@ -476,16 +605,12 @@ fn watch(runtime: &SharedWatcher, root: &Path) {
     let watcher =
         notify::recommended_watcher(move |res: notify::Result<notify::Event>| match res {
             Ok(event) if is_root_gone(&event, &watched) => handler.wake.notify_one(),
-            Ok(event) => {
-                if is_relevant(&event) {
-                    handler.note_event();
-                }
-            }
+            Ok(event) => handler.note_changes(places_of(&event, &watched)),
             Err(err) => {
                 handler.lock_inner().error = Some(err.to_string());
                 // A new folder is not watched: index it at least.
                 if matches!(err.kind, notify::ErrorKind::MaxFilesWatch) {
-                    handler.note_event();
+                    handler.note_changes(vec![Place::Library]);
                 }
             }
         })
@@ -539,40 +664,46 @@ async fn step(state: &AppState) -> Option<Duration> {
     let runtime = &state.watcher;
     let root = follow_root(state).await?;
     let due = runtime.due();
-    if let Due::Wait(wait) = due {
-        return Some(wait);
-    }
-    if state.is_scanning() {
+    if !matches!(due, Due::Wait(_)) && state.is_scanning() {
         return Some(BUSY);
     }
-    let since = Instant::now();
     let done = match due {
+        Due::Wait(wait) => return Some(wait),
         Due::Look => {
             let db = state.db.clone();
             match blocking(move || crate::scan::finds_changes(&db, &root)).await {
-                Some(Ok(false)) => Ok(None),
+                Some(Ok(false)) => {
+                    runtime.lock_inner().look = None;
+                    return Some(Duration::ZERO);
+                }
                 Some(Err(err)) => Err(err),
                 _ => {
                     info!("library changed while it was not watched — incremental re-index");
-                    state.run_scan_blocking().await.map(Some)
+                    state.run_scan_blocking().await
                 }
             }
         }
-        _ => {
+        Due::Scan(Some(folders)) => {
+            info!(?folders, "folders changed on disk — re-index");
+            state.rescan_folders(folders).await
+        }
+        Due::Scan(None) => {
             info!("library changed on disk — incremental re-index");
-            state.run_scan_blocking().await.map(Some)
+            state.run_scan_blocking().await
         }
     };
     match done {
-        Ok(Some(report)) => {
-            runtime.indexed(since);
+        Ok(report) => {
+            let mut inner = runtime.lock_inner();
+            inner.last_scan_at = Some(chrono::Utc::now().to_rfc3339());
+            inner.scan_retry = Retry::default();
             info!(
                 indexed = report.indexed_tracks,
                 removed = report.removed_tracks,
+                moved = report.moved_tracks,
                 "watcher re-index done"
             );
         }
-        Ok(None) => runtime.lock_inner().look = None,
         Err(err) if err.to_string() == crate::state::SCAN_BUSY => return Some(BUSY),
         Err(err) => {
             // Kept for later. A folder that is gone is noticed in the next round.
@@ -590,7 +721,7 @@ pub type SharedWatcher = Arc<WatcherRuntime>;
 mod tests {
     use super::*;
     use crate::metadata::sidecar;
-    use notify::event::{CreateKind, DataChange, RemoveKind, RenameMode};
+    use notify::event::{DataChange, RenameMode};
     use notify::Event;
     use std::fs;
     use std::sync::mpsc;
@@ -612,8 +743,13 @@ mod tests {
         e
     }
 
+    fn is_relevant(event: &Event, root: &Path) -> bool {
+        !places_of(event, root).is_empty()
+    }
+
     #[test]
     fn sidecars_and_hidden_temp_files_are_ignored() {
+        let root = Path::new("/music");
         let album = Path::new("/music/Artist/Album");
         let modify = EventKind::Modify(ModifyKind::Name(RenameMode::To));
         for name in [
@@ -623,26 +759,104 @@ mod tests {
             "kord-artistinfo.jpg",
             "wpp-trackinfo.json",
         ] {
-            assert!(!is_relevant(&ev(modify, &[&album.join(name)])), "{name}");
+            assert!(
+                !is_relevant(&ev(modify, &[&album.join(name)]), root),
+                "{name}"
+            );
         }
         let tmp = album.join(".kord-trackinfo.json.abc.tmp");
         let both = EventKind::Modify(ModifyKind::Name(RenameMode::Both));
-        assert!(!is_relevant(&ev(
-            both,
-            &[&tmp, &album.join("kord-trackinfo.json")]
-        )));
+        assert!(!is_relevant(
+            &ev(both, &[&tmp, &album.join("kord-trackinfo.json")]),
+            root
+        ));
         // Real library files still count.
-        assert!(is_relevant(&ev(modify, &[&album.join("01 Song.flac")])));
-        assert!(is_relevant(&ev(modify, &[&album.join("cover.jpg")])));
-        assert!(is_relevant(&ev(
-            EventKind::Remove(RemoveKind::Folder),
-            &[album]
-        )));
+        assert!(is_relevant(
+            &ev(modify, &[&album.join("01 Song.flac")]),
+            root
+        ));
+        assert!(is_relevant(&ev(modify, &[&album.join("cover.jpg")]), root));
+        assert!(is_relevant(
+            &ev(EventKind::Remove(RemoveKind::Folder), &[album]),
+            root
+        ));
         // A rename out of a hidden name into a real one is a real change.
-        assert!(is_relevant(&ev(
-            both,
-            &[&album.join(".x.mp3"), &album.join("x.mp3")]
-        )));
+        assert!(is_relevant(
+            &ev(both, &[&album.join(".x.mp3"), &album.join("x.mp3")]),
+            root
+        ));
+    }
+
+    /// The smallest folder a scan can take on, the whole library for what it
+    /// cannot. Hidden folders above the library do not count.
+    #[test]
+    fn a_change_is_looked_up_in_its_own_folder() {
+        let root = Path::new("/home/me/.music");
+        let any = EventKind::Modify(ModifyKind::Name(RenameMode::From));
+        let folder = |f: &str| Some(Place::Folder(f.into()));
+        let new_file = EventKind::Create(CreateKind::File);
+        for (kind, rel, want) in [
+            (new_file, "A/One/01.mp3", folder("A/One")),
+            (new_file, "A/One/CD1/01.mp3", folder("A/One")),
+            (new_file, "A/One/Folder.jpg", folder("A/One")),
+            (new_file, "A/loose.mp3", folder("A")),
+            (new_file, "flat.mp3", Some(Place::Library)),
+            (new_file, "A/One/01.mp3.part", None),
+            (new_file, "A/One/scan.log", None),
+            (new_file, "A/One/.hidden.mp3", None),
+            (new_file, ".Trash/A/01.mp3", None),
+            (any, "A/One", folder("A/One")),
+            (any, "A", folder("A")),
+            (any, "", Some(Place::Library)),
+        ] {
+            assert_eq!(place_of(&kind, &root.join(rel), root), want, "{rel}");
+        }
+        let elsewhere = place_of(&any, Path::new("/other/A"), root);
+        assert_eq!(elsewhere, Some(Place::Library));
+        let lost = Event::new(EventKind::Other).set_flag(notify::event::Flag::Rescan);
+        assert_eq!(places_of(&lost, root), [Place::Library]);
+    }
+
+    #[test]
+    fn many_changed_folders_are_one_changed_library() {
+        let mut changes = Changes::default();
+        let start = Instant::now();
+        for i in 0..MAX_FOLDERS {
+            changes.add(Place::Folder(format!("A/{i}")), start);
+        }
+        assert_eq!(changes.folders.len(), MAX_FOLDERS);
+        assert_eq!(changes.library, None);
+        let end = start + Duration::from_secs(1);
+        changes.add(Place::Folder("B/One".into()), end);
+        assert_eq!((changes.folders.len(), changes.library), (0, Some(end)));
+        // A scan that started before the last change does not cover it.
+        changes.indexed(None, start, Path::new("/"));
+        assert_eq!(changes.last(), Some(end));
+        changes.indexed(None, end, Path::new("/"));
+        assert_eq!(changes.last(), None);
+    }
+
+    #[test]
+    fn a_folder_scan_covers_the_changes_in_it() {
+        let root = tmp_root("covers");
+        fs::create_dir_all(root.join("Other/One")).unwrap();
+        fs::create_dir_all(root.join("Other/Two")).unwrap();
+        let at = Instant::now();
+        let mut changes = Changes::default();
+        for f in ["Artist", "Artist/Album", "Other", "Other/One", "Other/Two"] {
+            changes.add(Place::Folder(f.into()), at);
+        }
+        changes.indexed(
+            Some(&["Artist/Album".into(), "Other/One".into()]),
+            at,
+            &root,
+        );
+        let mut left: Vec<&String> = changes.folders.keys().collect();
+        left.sort();
+        assert_eq!(left, ["Other", "Other/Two"]);
+        changes.indexed(Some(&["Other".into()]), at, &root);
+        assert_eq!(changes.last(), None);
+        let _ = fs::remove_dir_all(&root);
     }
 
     #[test]
@@ -651,23 +865,23 @@ mod tests {
         let cover = root.join("Artist/Album/cover.jpg");
         let data = EventKind::Modify(ModifyKind::Data(DataChange::Content));
         own_write(&cover, || sidecar::write_atomic(&cover, &[1u8; 128])).unwrap();
-        assert!(!is_relevant(&ev(data, &[&cover])));
+        assert!(!is_relevant(&ev(data, &[&cover]), &root));
         // The user replaces it: different size → relevant.
         fs::write(&cover, [2u8; 64]).unwrap();
-        assert!(is_relevant(&ev(data, &[&cover])));
+        assert!(is_relevant(&ev(data, &[&cover]), &root));
 
         // Removal by the hub is ignored while the file stays gone…
         let folder = root.join("Artist/Album/folder.jpg");
         fs::write(&folder, [3u8; 64]).unwrap();
         own_remove(&folder).unwrap();
         let removed = EventKind::Remove(RemoveKind::File);
-        assert!(!is_relevant(&ev(removed, &[&folder])));
+        assert!(!is_relevant(&ev(removed, &[&folder]), &root));
         // …and a user putting one back is seen.
         fs::write(&folder, [4u8; 64]).unwrap();
-        assert!(is_relevant(&ev(
-            EventKind::Create(CreateKind::File),
-            &[&folder]
-        )));
+        assert!(is_relevant(
+            &ev(EventKind::Create(CreateKind::File), &[&folder]),
+            &root
+        ));
         let _ = fs::remove_dir_all(&root);
     }
 
@@ -678,9 +892,10 @@ mod tests {
         let root = tmp_root("real");
         let album = root.join("Artist/Album");
         let (tx, rx) = mpsc::channel::<bool>();
+        let watched = root.clone();
         let mut w = notify::recommended_watcher(move |res: notify::Result<Event>| {
             if let Ok(e) = res {
-                let _ = tx.send(is_relevant(&e));
+                let _ = tx.send(is_relevant(&e, &watched));
             }
         })
         .unwrap();
