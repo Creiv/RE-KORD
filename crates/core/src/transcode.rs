@@ -251,7 +251,9 @@ async fn transcode_cached_flac(
 /// Partial files left by a hub that was killed go when it starts again.
 pub(crate) fn spawn_cache_cleanup(state: &AppState) {
     let dir = flac_dir(state);
-    tokio::task::spawn_blocking(move || flac::prune(&dir));
+    // Taken now: a conversion of this hub can start before the task does.
+    let started = std::time::SystemTime::now();
+    tokio::task::spawn_blocking(move || flac::prune(&dir, started));
 }
 
 fn flac_dir(state: &AppState) -> PathBuf {

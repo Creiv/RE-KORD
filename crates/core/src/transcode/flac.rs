@@ -146,7 +146,8 @@ async fn run(
     }
     let _ = done.send(Some(converted));
     if let Some(dir) = target.parent().map(Path::to_path_buf) {
-        tokio::task::spawn_blocking(move || prune(&dir));
+        let abandoned = SystemTime::now() - CONVERT_TIMEOUT;
+        tokio::task::spawn_blocking(move || prune(&dir, abandoned));
     }
 }
 
@@ -204,13 +205,14 @@ async fn convert(ffmpeg: &Path, source: &Path, target: &Path) -> bool {
 }
 
 /// Leftovers of a hub that was killed or lost power, and a cache over its size.
-pub(super) fn prune(dir: &Path) {
-    prune_to(dir, CACHE_MAX_BYTES, SystemTime::now());
+/// Nobody writes any more in a partial file last touched before `abandoned`.
+pub(super) fn prune(dir: &Path, abandoned: SystemTime) {
+    prune_to(dir, CACHE_MAX_BYTES, abandoned);
 }
 
 /// Drops the least recently used copies until `max_bytes` are left, and the
-/// partial files no conversion can still be writing.
-fn prune_to(dir: &Path, max_bytes: u64, now: SystemTime) {
+/// partial files older than `abandoned`.
+fn prune_to(dir: &Path, max_bytes: u64, abandoned: SystemTime) {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;
     };
@@ -221,8 +223,7 @@ fn prune_to(dir: &Path, max_bytes: u64, now: SystemTime) {
         };
         let path = entry.path();
         if path.to_string_lossy().ends_with(PART_SUFFIX) {
-            let age = m.modified().ok().and_then(|t| now.duration_since(t).ok());
-            if age.is_some_and(|age| age > CONVERT_TIMEOUT) {
+            if m.modified().is_ok_and(|t| t < abandoned) {
                 let _ = std::fs::remove_file(&path);
             }
         } else if let Ok(used) = m.accessed().or_else(|_| m.modified()) {
@@ -268,13 +269,19 @@ mod tests {
                 .set_modified(then);
             file.set_times(times).unwrap();
         }
+        let left = || {
+            let mut left: Vec<_> = std::fs::read_dir(&dir)
+                .unwrap()
+                .map(|e| e.unwrap().file_name().into_string().unwrap())
+                .collect();
+            left.sort();
+            left
+        };
+        prune_to(&dir, 20, now - CONVERT_TIMEOUT);
+        assert_eq!(left(), ["b.flac", "c.flac", "new.part.flac"]);
+        // A hub that starts: whoever was writing is gone.
         prune_to(&dir, 20, now);
-        let mut left: Vec<_> = std::fs::read_dir(&dir)
-            .unwrap()
-            .map(|e| e.unwrap().file_name().into_string().unwrap())
-            .collect();
-        left.sort();
-        assert_eq!(left, ["b.flac", "c.flac", "new.part.flac"]);
+        assert_eq!(left(), ["b.flac", "c.flac"]);
         std::fs::remove_dir_all(dir).unwrap();
     }
 }
