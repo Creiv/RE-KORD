@@ -262,6 +262,8 @@ pub struct Db {
     /// values taken from the tags are not replaced by sidecar fills, and
     /// album values derived from the tracks replace curated ones nobody typed.
     prefer_embedded: Arc<std::sync::atomic::AtomicBool>,
+    /// See [`Db::without_lyrics`].
+    leave_lyrics_out: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -309,6 +311,9 @@ pub struct LibraryTrack {
     /// `genre` split into tokens with one canonical label per genre.
     #[serde(default)]
     pub genres: Vec<String>,
+    /// What `lyrics` holds, also when the answer leaves the words out.
+    #[serde(default)]
+    pub lyrics_kind: LyricsKind,
     /// The album has cover art (skip cover requests when false).
     #[serde(default)]
     pub has_cover: bool,
@@ -340,6 +345,33 @@ pub struct LibraryTrack {
     /// MusicBrainz ids from the tags.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub musicbrainz: Option<MusicBrainzIds>,
+}
+
+/// Same rule as `lyricsKind` of the client.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum LyricsKind {
+    #[default]
+    Off,
+    Plain,
+    /// With times (`[01:23`).
+    Lrc,
+}
+
+impl LyricsKind {
+    pub fn of(lyrics: &str) -> Self {
+        let timed = lyrics.split('[').skip(1).any(|tag| {
+            let minutes = tag.bytes().take_while(u8::is_ascii_digit).count();
+            let rest = &tag.as_bytes()[minutes..];
+            matches!(minutes, 1 | 2)
+                && matches!(rest, [b':', a, b, ..] if a.is_ascii_digit() && b.is_ascii_digit())
+        });
+        match (timed, lyrics.trim().is_empty()) {
+            (true, _) => Self::Lrc,
+            (_, true) => Self::Off,
+            _ => Self::Plain,
+        }
+    }
 }
 
 /// MusicBrainz identifiers found in a file's tags.
@@ -562,7 +594,17 @@ impl Db {
             conn: Arc::new(Mutex::new(conn)),
             readers: Arc::new(ReadPool::new(path.as_ref().to_path_buf())),
             prefer_embedded: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            leave_lyrics_out: false,
         })
+    }
+
+    /// The same library, whose [`LibraryTrack`]s come without the words, only
+    /// with their kind: for lists, where they would be most of the weight.
+    pub fn without_lyrics(&self) -> Self {
+        Self {
+            leave_lyrics_out: true,
+            ..self.clone()
+        }
     }
 
     /// A connection for a read-only query: one of the pooled readers, or the
@@ -725,12 +767,12 @@ impl Db {
         })
     }
 
-    /// Bump and return the library index epoch (after a scan).
     pub fn index_epoch(&self) -> Result<u64> {
         let epoch = self.get_meta("index_epoch")?;
         Ok(epoch.and_then(|v| v.parse().ok()).unwrap_or(0))
     }
 
+    /// Bump and return the library index epoch (after a scan).
     pub fn bump_index_epoch(&self) -> Result<u64> {
         let conn = self.lock();
         let cur: u64 = conn
@@ -758,6 +800,15 @@ impl Db {
 
     fn map_track(row: &rusqlite::Row<'_>) -> rusqlite::Result<Track> {
         Ok(Track {
+            lyrics: row
+                .get::<_, Option<String>>(11)?
+                .filter(|s| !s.trim().is_empty()),
+            ..Self::map_track_without_lyrics(row)?
+        })
+    }
+
+    fn map_track_without_lyrics(row: &rusqlite::Row<'_>) -> rusqlite::Result<Track> {
+        Ok(Track {
             id: row.get(0)?,
             rel_path: row.get(1)?,
             title: row.get(2)?,
@@ -773,9 +824,7 @@ impl Db {
             release_date: row
                 .get::<_, Option<String>>(10)?
                 .filter(|s| !s.trim().is_empty()),
-            lyrics: row
-                .get::<_, Option<String>>(11)?
-                .filter(|s| !s.trim().is_empty()),
+            lyrics: None,
             source: row
                 .get::<_, Option<String>>(12)?
                 .filter(|s| !s.trim().is_empty()),
@@ -800,8 +849,14 @@ impl Db {
 
     const RICH_FROM: &'static str = "FROM tracks t LEFT JOIN albums a ON a.id = t.album_id";
 
-    fn map_library_track(row: &rusqlite::Row<'_>) -> rusqlite::Result<LibraryTrack> {
-        let track = Self::map_track(row)?;
+    fn map_library_track(&self, row: &rusqlite::Row<'_>) -> rusqlite::Result<LibraryTrack> {
+        let track = if self.leave_lyrics_out {
+            Self::map_track_without_lyrics(row)?
+        } else {
+            Self::map_track(row)?
+        };
+        // Looked at in place: a page of lyrics is megabytes of text.
+        let lyrics = row.get_ref(11)?.as_str_or_null()?.unwrap_or_default();
         let has_cover = row.get::<_, i64>(21)? != 0;
         let mut genres = genres::parse_genres_json(row.get::<_, Option<String>>(16)?.as_deref());
         if genres.is_empty() {
@@ -816,6 +871,7 @@ impl Db {
                 .to_string(),
             disc_number: row.get(15)?,
             genres,
+            lyrics_kind: LyricsKind::of(lyrics),
             has_cover,
             cover_version: if has_cover { row.get(22)? } else { None },
             added_at: row.get(17)?,
@@ -855,7 +911,7 @@ impl Db {
         let conn = self.read();
         let sql = format!("SELECT {} {} {tail}", Self::rich_cols(), Self::RICH_FROM);
         let mut stmt = conn.prepare(&sql)?;
-        let rows = stmt.query_map(params, Self::map_library_track)?;
+        let rows = stmt.query_map(params, |r| self.map_library_track(r))?;
         Ok(rows.filter_map(|r| r.ok()).collect())
     }
 
@@ -1074,7 +1130,7 @@ impl Db {
             Self::rich_cols()
         );
         let mut stmt = conn.prepare(&sql)?;
-        let rows = match stmt.query_map(params![m, limit], Self::map_library_track) {
+        let rows = match stmt.query_map(params![m, limit], |r| self.map_library_track(r)) {
             Ok(rows) => rows,
             // A query FTS cannot parse matches nothing rather than failing.
             Err(_) => return Ok(Vec::new()),

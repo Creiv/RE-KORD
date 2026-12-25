@@ -56,6 +56,21 @@ function sameCounts(a: Record<string, number>, b: Record<string, number>): boole
   return true;
 }
 
+/**
+ * What turns `base` into `local`: new numbers, not differences, so that the same
+ * change arriving twice counts once; `null` for a path that is gone. Sent in place
+ * of the whole map, which holds every track ever played.
+ */
+export function changedCounts(
+  base: Record<string, number>,
+  local: Record<string, number>,
+): Record<string, number | null> {
+  const out: Record<string, number | null> = {};
+  for (const k of Object.keys(local)) if (local[k] !== base[k]) out[k] = local[k]!;
+  for (const k of Object.keys(base)) if (!(k in local)) out[k] = null;
+  return out;
+}
+
 /** Fields that differ from `base` (all of them when nothing was agreed yet). */
 export function changedUserFields(
   base: SyncedUserFields | null,

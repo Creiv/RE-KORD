@@ -8,6 +8,8 @@
 //! configured, bundled and PATH copies). ffmpeg is killed as soon as the client disconnects
 //! (the body owns the child, `kill_on_drop`).
 
+mod flac;
+
 use crate::state::AppState;
 use crate::sync::LockRecover;
 use crate::tools::{self, Tool, ToolContext};
@@ -204,20 +206,6 @@ async fn transcode(
     (StatusCode::OK, headers, Body::from_stream(stream)).into_response()
 }
 
-/// Largest size the FLAC cache may reach before the oldest files are dropped.
-const FLAC_CACHE_MAX_BYTES: u64 = 2 * 1024 * 1024 * 1024;
-/// A whole-file conversion must finish within this (multi-hour DJ sets included).
-const FLAC_CONVERT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15 * 60);
-
-/// One conversion per source at a time; concurrent requests wait for it.
-fn flac_locks(
-) -> &'static std::sync::Mutex<std::collections::HashMap<String, Arc<tokio::sync::Mutex<()>>>> {
-    static LOCKS: OnceLock<
-        std::sync::Mutex<std::collections::HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
-    > = OnceLock::new();
-    LOCKS.get_or_init(Default::default)
-}
-
 /// The player's fallback for formats the engine can't decode (WMA, AIFF, ALAC).
 /// Unlike the live MP3 stream used by Cast, the file is converted once to FLAC
 /// (lossless, fast: decode-bound) into `<data_dir>/cache/transcode` and served
@@ -253,88 +241,24 @@ async fn transcode_cached_flac(
             .map(|b| format!("{b:02x}"))
             .collect::<String>()
     };
-    let dir = state
-        .config
-        .lock_or_recover()
-        .data_dir
-        .join("cache")
-        .join("transcode");
-    let target = dir.join(format!("{key}.flac"));
-    if !target.is_file() {
-        let lock = flac_locks()
-            .lock_or_recover()
-            .entry(key.clone())
-            .or_default()
-            .clone();
-        let _held = lock.lock().await;
-        if !target.is_file() {
-            if let Err(e) = tokio::fs::create_dir_all(&dir).await {
-                tracing::warn!(error = %e, "transcode cache dir");
-                return json_err(StatusCode::INTERNAL_SERVER_ERROR, "transcode_failed");
-            }
-            let tmp = dir.join(format!("{key}.part.flac"));
-            let status = tokio::time::timeout(
-                FLAC_CONVERT_TIMEOUT,
-                crate::child_group::command(ffmpeg)
-                    .args(["-hide_banner", "-loglevel", "error", "-nostdin", "-y", "-i"])
-                    .arg(&source)
-                    .args([
-                        "-vn",
-                        "-map_metadata",
-                        "-1",
-                        "-c:a",
-                        "flac",
-                        "-compression_level",
-                        "0",
-                    ])
-                    .arg(&tmp)
-                    .stdin(Stdio::null())
-                    .stdout(Stdio::null())
-                    .stderr(Stdio::null())
-                    .kill_on_drop(true)
-                    .status(),
-            )
-            .await;
-            let ok = matches!(status, Ok(Ok(s)) if s.success());
-            if !ok || tokio::fs::rename(&tmp, &target).await.is_err() {
-                let _ = tokio::fs::remove_file(&tmp).await;
-                tracing::warn!(rel = %rel_path, "flac transcode failed");
-                return json_err(StatusCode::INTERNAL_SERVER_ERROR, "transcode_failed");
-            }
-            flac_locks().lock_or_recover().remove(&key);
-            let dir_for_prune = dir.clone();
-            tokio::task::spawn_blocking(move || prune_flac_cache(&dir_for_prune));
-        }
+    let target = flac_dir(state).join(format!("{key}.flac"));
+    if !flac::ensure(ffmpeg, &source, &target).await {
+        return json_err(StatusCode::INTERNAL_SERVER_ERROR, "transcode_failed");
     }
     crate::media::serve_file(&target, method, req_headers, Some("audio/flac")).await
 }
 
-/// Keep the cache under [`FLAC_CACHE_MAX_BYTES`], dropping least recently used files.
-fn prune_flac_cache(dir: &std::path::Path) {
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return;
-    };
-    let mut files: Vec<(std::time::SystemTime, u64, PathBuf)> = entries
-        .flatten()
-        .filter_map(|e| {
-            let m = e.metadata().ok()?;
-            if !m.is_file() || e.path().to_string_lossy().ends_with(".part.flac") {
-                return None;
-            }
-            let used = m.accessed().or_else(|_| m.modified()).ok()?;
-            Some((used, m.len(), e.path()))
-        })
-        .collect();
-    let mut total: u64 = files.iter().map(|f| f.1).sum();
-    files.sort_by_key(|f| f.0);
-    for (_, len, path) in files {
-        if total <= FLAC_CACHE_MAX_BYTES {
-            break;
-        }
-        if std::fs::remove_file(&path).is_ok() {
-            total = total.saturating_sub(len);
-        }
-    }
+/// Partial files left by a hub that was killed go when it starts again.
+pub(crate) fn spawn_cache_cleanup(state: &AppState) {
+    let dir = flac_dir(state);
+    // Taken now: a conversion of this hub can start before the task does.
+    let started = std::time::SystemTime::now();
+    tokio::task::spawn_blocking(move || flac::prune(&dir, started));
+}
+
+fn flac_dir(state: &AppState) -> PathBuf {
+    let cfg = state.config.lock_or_recover();
+    cfg.data_dir.join("cache").join("transcode")
 }
 
 #[cfg(test)]

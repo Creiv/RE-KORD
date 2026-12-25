@@ -7,6 +7,7 @@ use crate::cover::find_cover_in_dir;
 use crate::db::Db;
 use crate::layout::{self, PreferredLayout};
 use anyhow::{Context, Result};
+use std::collections::HashMap;
 use std::fs;
 use std::path::Path;
 use tracing::info;
@@ -30,7 +31,10 @@ pub fn finds_changes(db: &Db, music_root: &Path) -> Result<bool> {
         collect_groups(&root, &layout)?
     };
     let mut known = db.indexed_files()?;
-    let covers = db.album_folder_covers()?;
+    let stored = db.album_folder_covers()?;
+    // Loose tracks can share the key of a real "Tracks" folder: as in a scan,
+    // the last group gives the cover.
+    let mut covers = HashMap::new();
     let changed = |path: &Path| {
         info!(path = %path.display(), "differs from the catalog");
         Ok(true)
@@ -48,13 +52,13 @@ pub fn finds_changes(db: &Db, music_root: &Path) -> Result<bool> {
         let Some(dir) = group.cover_dir.as_deref() else {
             continue;
         };
+        let found = find_cover_in_dir(dir).and_then(|p| crate::db::cover_version_of(&p));
+        covers.insert(&group.folder_key, (dir, found));
+    }
+    for (folder_key, (dir, found)) in covers {
         // An album without a row has no known file either; only the group of
         // the root can miss here, under a name that comes from the tags.
-        let Some(stored) = covers.get(&group.folder_key) else {
-            continue;
-        };
-        let found = find_cover_in_dir(dir).and_then(|p| crate::db::cover_version_of(&p));
-        if found != *stored {
+        if stored.get(folder_key).is_some_and(|cover| found != *cover) {
             return changed(dir);
         }
     }
@@ -74,7 +78,7 @@ pub fn finds_changes(db: &Db, music_root: &Path) -> Result<bool> {
             .filter_map(|g| Some((&g.folder_key, g.cover_dir.as_deref()?)))
         {
             let found = find_cover_in_dir(dir).and_then(|p| crate::db::cover_version_of(&p));
-            if covers.get(key).is_some_and(|stored| found != *stored) {
+            if stored.get(key).is_some_and(|cover| found != *cover) {
                 return changed(dir);
             }
         }

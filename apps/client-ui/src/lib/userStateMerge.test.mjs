@@ -6,6 +6,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
   agreedBase,
+  changedCounts,
   changedUserFields,
   conflictState,
   pushRetryDelay,
@@ -24,6 +25,21 @@ const empty = () => ({
   trackMoods: {},
   excludedRelPaths: [],
   excludedAlbumIds: [],
+});
+
+test("only the counts that changed are sent, and give the same map", () => {
+  const base = { a: 2, b: 1, gone: 4 };
+  const local = { a: 3, b: 1, fresh: 1 };
+  const changed = changedCounts(base, local);
+  assert.deepEqual(changed, { a: 3, fresh: 1, gone: null });
+  assert.deepEqual(changedCounts(local, local), {});
+  // As the hub does; twice, when the first answer got lost.
+  const hub = { ...base };
+  for (const [path, count] of [...Object.entries(changed), ...Object.entries(changed)]) {
+    if (count === null) delete hub[path];
+    else hub[path] = count;
+  }
+  assert.deepEqual(hub, local);
 });
 
 test("ascolti additivi: i due dispositivi sommano", () => {

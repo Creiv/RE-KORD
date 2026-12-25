@@ -1,7 +1,7 @@
 <script lang="ts">
   import { isExternalTrack } from "../lib/externalItems";
   import { CoverArt } from "@rekord/ui";
-  import { onMount, untrack } from "svelte";
+  import { onDestroy, onMount, untrack } from "svelte";
   import ListenSleepTimer from "../components/ListenSleepTimer.svelte";
   import MetaBadgeCluster from "../components/MetaBadgeCluster.svelte";
   import PageToolbar from "../components/PageToolbar.svelte";
@@ -20,6 +20,7 @@
   import ListenVisualizer from "../components/visualizer/ListenVisualizer.svelte";
   import { features } from "../lib/features.svelte";
   import {
+    api,
     coverUrlFor,
     type CatalogWebItem,
     type Track,
@@ -37,6 +38,7 @@
     trackHasFileMeta,
     trackYear,
   } from "../lib/trackMoods";
+  import { LyricsFollower, trackLyricsKind } from "../lib/trackLyrics";
   import { loadUserPrefs } from "../lib/userPrefs";
   import { studioAccess } from "../lib/studio/access.svelte";
   import { studioDownloads } from "../lib/studio/downloadStore.svelte";
@@ -64,6 +66,22 @@
   let autoPanelTrack: number | null = null;
   let panelPickedByUser = false;
 
+  /** Words of the playing track, read from the hub while this tab is open. */
+  let lyrics = $state("");
+  const currentLyrics = new LyricsFollower(
+    (id) => api.track(id),
+    (words) => (lyrics = words),
+  );
+  $effect(() => {
+    // Asked again when the hub is back after an outage.
+    void session.hubOffline;
+    currentLyrics.follow(session.studioPane === "listen" ? session.current : null);
+  });
+  onDestroy(() => currentLyrics.follow(null));
+  const currentLyricsKind = $derived(
+    lyrics ? lyricsKind(lyrics) : trackLyricsKind(session.current),
+  );
+
   /** Podcast episode / live stream: no library actions on the stage. */
   const currentExternal = $derived(isExternalTrack(session.current));
   const favCurrent = $derived(
@@ -86,7 +104,7 @@
       ? listenMetaParts({
           artist: session.current.artist_name,
           album: session.current.album_name,
-          lyrics: lyricsKind(session.current.lyrics),
+          lyrics: currentLyricsKind,
           duration: durationLabel,
           plays: currentExternal ? null : playCount,
           external: currentExternal,
@@ -142,7 +160,7 @@
       panelPickedByUser = false;
     }
     if (panelPickedByUser) return;
-    listenRecentPanel = track?.lyrics?.trim() ? "lyrics" : "recent";
+    listenRecentPanel = currentLyricsKind !== "off" ? "lyrics" : "recent";
   });
 
   const listenQueueStart = $derived(Math.max(0, session.currentIndex - 1));
@@ -445,7 +463,7 @@
                   <ListenVisualizer
                     playing={session.playing}
                     mode={karaokeMode ? "karaoke" : undefined}
-                    lyrics={session.current?.lyrics ?? ""}
+                    {lyrics}
                     currentTime={session.currentTime}
                   />
                 </div>
@@ -543,7 +561,7 @@
                         type="button"
                         class="listen-recent-panel__karaoke-btn"
                         class:is-active={karaokeMode}
-                        disabled={lyricsKind(session.current?.lyrics) !== "lrc"}
+                        disabled={currentLyricsKind !== "lrc"}
                         title={karaokeMode
                           ? t("studio.listen.karaokeBack")
                           : t("studio.listen.karaokeOn")}
@@ -555,13 +573,13 @@
                       </button>
                       <span
                         class="listen-recent-panel__lrc-state"
-                        title={lyricsKind(session.current?.lyrics) === "lrc"
+                        title={currentLyricsKind === "lrc"
                           ? t("studio.listen.lrcAvailable")
                           : t("studio.listen.lrcMissing")}
                       >
                         <span
                           class="listen-recent-panel__lrc-dot"
-                          class:is-missing={lyricsKind(session.current?.lyrics) !== "lrc"}
+                          class:is-missing={currentLyricsKind !== "lrc"}
                           aria-hidden="true"
                         ></span>
                         LRC
@@ -590,11 +608,8 @@
                         {t("studio.listen.recentEmpty")}
                       </p>
                     {/if}
-                  {:else if session.current?.lyrics?.trim()}
-                    <SyncedLyrics
-                      lyrics={session.current.lyrics}
-                      currentTime={session.currentTime}
-                    />
+                  {:else if currentLyricsKind !== "off"}
+                    <SyncedLyrics {lyrics} currentTime={session.currentTime} />
                   {:else}
                     <div class="panel-empty panel-empty--actions listen-recent-lyrics__empty">
                       <p>{t("studio.listen.noLyrics")}</p>

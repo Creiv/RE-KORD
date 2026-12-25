@@ -353,7 +353,7 @@ fn the_start_up_check_sees_what_a_scan_would_do() {
     let data = TempLibrary::new("check-db");
     let db = data.db();
     let cover = lib.root.join("A/One/Cover.JPG");
-    let steps: [(&str, &dyn Fn()); 8] = [
+    let steps: [(&str, &dyn Fn()); 9] = [
         ("new album", &|| drop(lib.track("B/Two/01.mp3"))),
         ("new track in the root", &|| drop(lib.track("flat 2.mp3"))),
         ("edited in place", &|| {
@@ -362,6 +362,10 @@ fn the_start_up_check_sees_what_a_scan_would_do() {
         ("cover added", &|| fs::write(&cover, b"img").unwrap()),
         ("cover replaced", &|| fs::write(&cover, b"image").unwrap()),
         ("cover removed", &|| fs::remove_file(&cover).unwrap()),
+        ("a folder called like the loose tracks", &|| {
+            lib.track("A/Tracks/01.mp3");
+            fs::write(lib.root.join("A/Tracks/cover.jpg"), b"img").unwrap()
+        }),
         ("nested track removed", &|| {
             fs::remove_dir_all(lib.root.join("A/One/CD2")).unwrap()
         }),

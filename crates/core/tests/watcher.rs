@@ -224,7 +224,9 @@ async fn a_new_album_is_indexed_without_scanning_the_library() {
         updated.iter().any(|t| Some(t.id) == id)
     })
     .await;
-    // A file no scan cares about.
+    // A file no scan cares about. The epoch moves at the end of a scan, after
+    // its tracks can be read.
+    wait_for("the end of that scan", || !hub.state.is_scanning()).await;
     let quiet = epoch(&hub);
     hub.file("A/One/notes.txt", b"x");
     fs::create_dir_all(hub.root.join("Empty")).unwrap();
@@ -354,4 +356,100 @@ async fn asked_to_look_again_it_finds_what_nobody_announced() {
     assert_eq!(scans(&hub), before, "it had just looked");
     hub.state.watcher.look_again(Duration::ZERO);
     wait_for("the look", || rel_paths(&hub).len() == 1).await;
+}
+
+/// A scan of one folder in between is not the scan of the library somebody is
+/// waiting for (a deleted album, a download into the root).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_folder_scan_does_not_stand_in_for_the_library() {
+    let hub = hub("watch-turns", &["A/One/01.mp3", "A/Gone/01.mp3"]).await;
+    let running = hub.state.try_scan_lease().unwrap();
+    hub.file("B/New/01.mp3", b"new");
+    fs::remove_dir_all(hub.root.join("A/Gone")).unwrap();
+    let state = hub.state.clone();
+    let library = tokio::spawn(async move { state.rescan_after_change().await });
+    tokio::time::sleep(MS(100)).await;
+    drop(running);
+    hub.state
+        .rescan_folders(vec!["A/One".into()])
+        .await
+        .unwrap();
+    library.await.unwrap().unwrap();
+    assert_eq!(rel_paths(&hub), ["A/One/01.mp3", "B/New/01.mp3"]);
+}
+
+/// A new music folder that was empty when it was chosen: the old library goes
+/// when music shows up in it, not at the next start.
+#[tokio::test(flavor = "multi_thread")]
+async fn music_that_shows_up_in_a_new_folder_replaces_the_old_library() {
+    let hub = hub("watch-fill", &["Old/One/01.mp3", "Old/Two/01.mp3"]).await;
+    settled(&hub).await;
+    let new = hub.base.join("new");
+    fs::create_dir_all(&new).unwrap();
+    let path = req(Method::PUT, "/api/v1/library/path").json(json!({ "music_root": new }));
+    assert_eq!(hub.send(path.build()).await.status, StatusCode::OK);
+    tokio::time::sleep(MS(1500)).await;
+    assert_eq!(rel_paths(&hub).len(), 2, "an empty folder keeps all");
+    fs::create_dir_all(new.join("New/Album")).unwrap();
+    fs::write(new.join("New/Album/01.mp3"), b"new").unwrap();
+    wait_for("the new library alone", || {
+        rel_paths(&hub) == ["New/Album/01.mp3"]
+    })
+    .await;
+}
+
+/// Deleted and made again at once: a file system likes to give the new folder
+/// the number of the old one, but the watch went with the old one.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_folder_made_again_at_once_is_watched_again() {
+    let hub = hub("watch-again", &["A/One/01.mp3"]).await;
+    settled(&hub).await;
+    fs::remove_dir_all(&hub.root).unwrap();
+    fs::create_dir(&hub.root).unwrap();
+    tokio::time::sleep(MS(1000)).await;
+    hub.file("B/New/01.mp3", b"new");
+    wait_for("the new album", || track_id(&hub, "B/New/01.mp3").is_some()).await;
+}
+
+/// `\` is a letter in a file name here, not a separator.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_backslash_in_a_name_is_part_of_it() {
+    let hub = hub("watch-slash", &["A/One/01.mp3"]).await;
+    settled(&hub).await;
+    hub.file("AC\\DC/Album/01.mp3", b"new");
+    wait_for("the new album", || rel_paths(&hub).len() == 2).await;
+}
+
+/// `lost+found` at the root of a disk, or somebody's private folder: the rest
+/// of the library is watched all the same, folders made later too.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_folder_the_hub_may_not_read_does_not_stop_the_watch() {
+    use std::os::unix::fs::PermissionsExt;
+    let hub = hub("watch-denied", &["A/One/01.mp3", "Z/One/01.mp3"]).await;
+    let private = ["lost+found", "B/private"].map(|dir| hub.root.join(dir));
+    for dir in &private {
+        fs::create_dir_all(dir).unwrap();
+        fs::set_permissions(dir, fs::Permissions::from_mode(0o000)).unwrap();
+    }
+    if fs::read_dir(&private[0]).is_ok() {
+        return; // root reads everything
+    }
+    settled(&hub).await;
+    assert_eq!(hub.state.watcher.status(true).error, None);
+    let files = [
+        "A/One/02.mp3",
+        "B/One/01.mp3",
+        "Z/One/02.mp3",
+        "New/One/01.mp3",
+        "New/One/02.mp3",
+    ];
+    for (i, rel) in files.iter().enumerate() {
+        hub.file(rel, b"new");
+        wait_for(rel, || rel_paths(&hub).len() == 3 + i).await;
+    }
+    for dir in &private {
+        fs::set_permissions(dir, fs::Permissions::from_mode(0o755)).unwrap();
+    }
 }

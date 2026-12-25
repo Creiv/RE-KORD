@@ -301,6 +301,14 @@ impl WatcherRuntime {
         };
     }
 
+    /// The music folder was renamed or deleted, and its watch with it. Also when
+    /// there is one at that path again by the time the loop looks: file systems
+    /// like to give a new folder the number of the one just deleted.
+    fn root_gone(&self) {
+        self.lock_inner().root = None;
+        self.wake.notify_one();
+    }
+
     /// The folder at `root` is there: whether it still has to be watched.
     /// A new one starts from scratch.
     fn found_root(&self, root: &Path, id: RootId) -> bool {
@@ -516,6 +524,10 @@ fn place_of(kind: &EventKind, path: &Path, root: &Path) -> Option<Place> {
     if hidden || is_own_change(path) {
         return None;
     }
+    // A folder scan takes it for a separator, as everywhere in the catalog.
+    if parts.iter().any(|name| name.contains('\\')) {
+        return Some(Place::Library);
+    }
     let name = parts.last().copied().unwrap_or_default();
     let is_media = crate::layout::is_audio_name(name) || crate::cover::is_cover_name(name);
     let is_file = matches!(
@@ -624,13 +636,63 @@ async fn follow_root(state: &AppState) -> Option<PathBuf> {
     Some(root)
 }
 
+/// The folder a watch stopped at because the hub may not read it.
+fn denied(err: &notify::Error) -> Option<&Path> {
+    match &err.kind {
+        notify::ErrorKind::Io(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
+            err.paths.first().map(PathBuf::as_path)
+        }
+        _ => None,
+    }
+}
+
+/// Watch `dir` and what is in it. inotify gives up at the first folder it may
+/// not read (`lost+found` at the root of a disk): the others are then watched
+/// one by one. `dir` itself is watched by then, for new folders too.
+fn watch_tree(watcher: &mut RecommendedWatcher, dir: &Path) -> notify::Result<()> {
+    let Err(err) = watcher.watch(dir, RecursiveMode::Recursive) else {
+        return Ok(());
+    };
+    if denied(&err).is_none_or(|p| p == dir) {
+        return Err(err);
+    }
+    for entry in std::fs::read_dir(dir).map_err(notify::Error::io)?.flatten() {
+        let path = entry.path();
+        if crate::layout::is_excluded_dir(&entry.file_name().to_string_lossy()) || !path.is_dir() {
+            continue;
+        }
+        // Links are not walked into: they can lead back here.
+        let done = if path.is_symlink() {
+            watcher.watch(&path, RecursiveMode::Recursive)
+        } else {
+            watch_tree(watcher, &path)
+        };
+        match done {
+            Err(err) if denied(&err).is_some() => {
+                warn!(path = %path.display(), "not watched: the hub may not read it");
+            }
+            other => other?,
+        }
+    }
+    Ok(())
+}
+
 fn watch(runtime: &SharedWatcher, root: &Path) {
     let handler = runtime.clone();
     let watched = root.to_path_buf();
+    // macOS reports real paths, whatever name the folder was watched under.
+    let real = root.canonicalize().unwrap_or_else(|_| watched.clone());
     let watcher =
         notify::recommended_watcher(move |res: notify::Result<notify::Event>| match res {
-            Ok(event) if is_root_gone(&event, &watched) => handler.wake.notify_one(),
-            Ok(event) => handler.note_changes(places_of(&event, &watched)),
+            Ok(event) => {
+                let named = event.paths.iter().any(|p| p.starts_with(&watched));
+                let root = if named { &watched } else { &real };
+                if is_root_gone(&event, root) {
+                    handler.root_gone();
+                } else {
+                    handler.note_changes(places_of(&event, root));
+                }
+            }
             Err(err) => {
                 handler.lock_inner().error = Some(err.to_string());
                 // A new folder is not watched: index it at least.
@@ -639,7 +701,7 @@ fn watch(runtime: &SharedWatcher, root: &Path) {
                 }
             }
         })
-        .and_then(|mut w| w.watch(root, RecursiveMode::Recursive).map(|()| w));
+        .and_then(|mut w| watch_tree(&mut w, root).map(|()| w));
     match watcher {
         Ok(w) => {
             let mut inner = runtime.lock_inner();

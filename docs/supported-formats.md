@@ -32,7 +32,8 @@ duration and resume all work.
   (`canPlayType`), or when a direct play fails with "format not supported". An engine that
   can decode the original gets the original.
 - Copies are cached in `<data dir>/cache/transcode`. The cache is capped at 2 GiB and
-  evicts the least recently used files first.
+  evicts the least recently used files first. A conversion goes on when the player stops
+  waiting for it; what a hub that was killed left half done is removed when it starts again.
 - This needs **ffmpeg** on the hub. The Server packages bundle it; Docker installs it. With
   the headless or source build, install it from your distribution if `bin/ffmpeg` is
   missing. `GET /api/v1/health` reports `"transcode": true` when ffmpeg is usable.

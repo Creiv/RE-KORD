@@ -179,6 +179,22 @@ struct AccountQuery {
     account_id: Option<String>,
 }
 
+/// `lyrics=0`, for every answer with a list of tracks: `lyrics_kind` instead
+/// of the words. Clients before 6.0 do not send it and get them.
+#[derive(Deserialize)]
+struct LyricsQuery {
+    lyrics: Option<String>,
+}
+
+impl LyricsQuery {
+    fn db(&self, state: &AppState) -> crate::db::Db {
+        match self.lyrics.as_deref() {
+            Some("0") => state.db.without_lyrics(),
+            _ => state.db.clone(),
+        }
+    }
+}
+
 /// Request account (query / header), validated: malformed → 400, unknown → 404.
 #[allow(clippy::result_large_err)]
 fn resolve_account(

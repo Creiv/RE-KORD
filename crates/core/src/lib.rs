@@ -568,6 +568,7 @@ async fn serve_on(
     watcher::start(&state);
     thumbs::spawn_backfill(&state);
     embedded::backfill::spawn_if_needed(&state);
+    transcode::spawn_cache_cleanup(&state);
 
     let app = build_router(state.clone(), ui);
     info!(%addr, "RE-KORD server listening");

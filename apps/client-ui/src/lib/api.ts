@@ -126,6 +126,8 @@ export function coverUrlFor(
 }
 
 
+export type LyricsKind = "off" | "plain" | "lrc";
+
 export type Track = {
   id: number;
   rel_path: string;
@@ -140,7 +142,10 @@ export type Track = {
   /** Parsed genres, when the hub sends them (preferred over splitting `genre`). */
   genres?: string[] | null;
   release_date?: string | null;
+  /** The words; lists leave them out (hub ≥ 6.0): see `lib/trackLyrics`. */
   lyrics?: string | null;
+  /** What the hub has (≥ 6.0), also when `lyrics` is not there. */
+  lyrics_kind?: LyricsKind;
   source?: string | null;
   url?: string | null;
   /** Whether the track's album has artwork (hub ≥ 5.2); see `coverUrlFor`. */
@@ -594,6 +599,8 @@ export type UserStatePatch = Partial<
 > & {
   /** Optimistic lock: the hub answers 409 when its revision moved on. */
   expectedRevision?: number;
+  /** Instead of all `playCounts`, for hubs that accept it (see `changedCounts`). */
+  playCountsChanged?: Record<string, number | null>;
 };
 
 export type HubHealth = {
@@ -659,10 +666,10 @@ export const api = {
       body: JSON.stringify({ enabled }),
     }),
   tracks: (limit = 500, offset = 0) =>
-    request<Track[]>(`/api/v1/library?limit=${limit}&offset=${offset}`),
+    request<Track[]>(`/api/v1/library?limit=${limit}&offset=${offset}&lyrics=0`),
   /** Paginated personal library: `{ items, total }`. */
   tracksPage: (limit = 500, offset = 0, opts?: CallOptions) =>
-    request<TrackPage>(`/api/v1/library/tracks-page?limit=${limit}&offset=${offset}`, {
+    request<TrackPage>(`/api/v1/library/tracks-page?limit=${limit}&offset=${offset}&lyrics=0`, {
       timeoutMs: 30_000,
       ...opts,
     }),
@@ -671,13 +678,13 @@ export const api = {
   /** Delta since a revision cursor; `full` asks the client to page again. */
   libraryChanges: (since?: string | null, opts?: CallOptions) =>
     request<LibraryChanges>(
-      `/api/v1/library/changes${since ? `?since=${encodeURIComponent(since)}` : ""}`,
+      `/api/v1/library/changes?lyrics=0${since ? `&since=${encodeURIComponent(since)}` : ""}`,
       { timeoutMs: 30_000, ...opts },
     ),
   /** Hub caps the limit at 500; the list is windowed, so ask for the full page. */
   search: (q: string, limit = 500, opts?: CallOptions) =>
     request<Track[]>(
-      `/api/v1/library/search?q=${encodeURIComponent(q)}&limit=${limit}`,
+      `/api/v1/library/search?q=${encodeURIComponent(q)}&limit=${limit}&lyrics=0`,
       opts,
     ),
   /**
@@ -686,7 +693,7 @@ export const api = {
    */
   searchAll: (q: string, limit = 500, opts?: CallOptions) =>
     request<LibrarySearchAll>(
-      `/api/v1/library/search?q=${encodeURIComponent(q)}&limit=${limit}&scope=all`,
+      `/api/v1/library/search?q=${encodeURIComponent(q)}&limit=${limit}&scope=all&lyrics=0`,
       opts,
     ),
   /** Canonical genres of the account's library, most common first. */
@@ -698,9 +705,10 @@ export const api = {
   albums: (opts?: CallOptions) => request<Album[]>("/api/v1/library/albums", opts),
   album: (id: number) => request<Album>(`/api/v1/library/albums/${id}`),
   albumTracks: (id: number, opts?: CallOptions) =>
-    request<Track[]>(`/api/v1/library/albums/${id}/tracks`, opts),
+    request<Track[]>(`/api/v1/library/albums/${id}/tracks?lyrics=0`, opts),
+  /** One track, with its words. */
   track: (id: number) => request<Track>(`/api/v1/library/tracks/${id}`),
-  favorites: (opts?: CallOptions) => request<Track[]>("/api/v1/favorites", opts),
+  favorites: (opts?: CallOptions) => request<Track[]>("/api/v1/favorites?lyrics=0", opts),
   addFavorite: (track_id: number) =>
     request("/api/v1/favorites", {
       method: "POST",
@@ -722,7 +730,7 @@ export const api = {
       body: JSON.stringify({ name }),
     }),
   playlistTracks: (id: string, opts?: CallOptions) =>
-    request<{ id: string; tracks: Track[] }>(`/api/v1/playlists/${id}`, opts),
+    request<{ id: string; tracks: Track[] }>(`/api/v1/playlists/${id}?lyrics=0`, opts),
   addToPlaylist: (playlistId: string, track_id: number) =>
     request(`/api/v1/playlists/${playlistId}/tracks`, {
       method: "POST",
@@ -1261,21 +1269,22 @@ export const api = {
     requestAsAccount<UserStatePayload>(accountId, "/api/v1/user-state"),
 
   favoritesForAccount: (accountId: string) =>
-    requestAsAccount<Track[]>(accountId, "/api/v1/favorites"),
+    requestAsAccount<Track[]>(accountId, "/api/v1/favorites?lyrics=0"),
 
   playlistsForAccount: (accountId: string) =>
     requestAsAccount<Playlist[]>(accountId, "/api/v1/playlists"),
 
   /**
-   * Resolves with the hub's new state (hubs before 5.2 may only return
-   * `{ revision }`). With `expectedRevision` a stale write fails with an
+   * Resolves with the new `revision` (hubs before 6.0 send the whole state
+   * too). `accepts` names the newer fields the hub knows; without it they were
+   * ignored. With `expectedRevision` a stale write fails with an
    * `ApiError` of status 409; see `userStateConflict`.
    */
   patchUserState: (
     body: UserStatePatch | Record<string, unknown>,
     opts?: CallOptions & { keepalive?: boolean },
   ) =>
-    request<Partial<UserStatePayload> & { revision: number }>("/api/v1/user-state", {
+    request<{ revision: number; accepts?: string[] }>("/api/v1/user-state?return=revision", {
       method: "PATCH",
       body: JSON.stringify(body),
       ...opts,

@@ -33,6 +33,7 @@ import { parseHubQueue } from "./queueSync";
 import { buildSearchIndex, searchTracks, trackMatchesQuery, type SearchIndex } from "./search";
 import { describeError, toasts } from "./toasts.svelte";
 import { watchOtherTabs } from "./tabSync";
+import { lyricsKind } from "./trackMoods";
 import {
   broadcastLibraryChange,
   watchLibraryChanges,
@@ -59,6 +60,7 @@ import { SyncBaseStore } from "./syncBase";
 import { movedUserFields, movedValue, movesAhead, trackMoves, type TrackMoves } from "./trackMoves";
 import {
   agreedBase,
+  changedCounts,
   changedUserFields,
   conflictState,
   pushRetryDelay,
@@ -370,6 +372,8 @@ class ClientSession {
   private pushRetryTimer: ReturnType<typeof setTimeout> | null = null;
   /** Last account state agreed with the hub (see `syncBase.ts`). */
   private syncBase = new SyncBaseStore();
+  /** The hub said it takes `playCountsChanged` (≥ 6.0), at the last push. */
+  private hubMergesCounts = false;
   private suppressUserStatePush = false;
   private prefsListenerBound = false;
   /**
@@ -1153,6 +1157,12 @@ class ClientSession {
       for (const field of fields) target[field] = local[field];
       if (settingKeys.length) body.settings = this.settingsPayload(prefs, settingKeys);
       if (stored?.revision != null) body.expectedRevision = stored.revision;
+      const onlyChanged =
+        this.hubMergesCounts && body.playCounts != null && stored?.revision != null && stored.fields != null;
+      if (onlyChanged) {
+        body.playCountsChanged = changedCounts(stored!.fields!.playCounts, local.playCounts);
+        delete body.playCounts;
+      }
       const settingSeqs = settingKeys.map(
         (k) => [k, this.settingEditSeq.get(k) ?? 0] as const,
       );
@@ -1172,12 +1182,15 @@ class ClientSession {
           body,
           useKeepalive ? { keepalive: true } : undefined,
         );
-        this.syncBase.write(account, {
-          revision: typeof res?.revision === "number" ? res.revision : null,
-          fields: sent,
-        });
+        const revision = typeof res?.revision === "number" ? res.revision : null;
+        this.hubMergesCounts = res?.accepts?.includes("playCountsChanged") === true;
+        const older = onlyChanged && !this.hubMergesCounts;
+        // An older hub answers at this address now: it needs them all.
+        const agreed = older ? { ...sent, playCounts: stored!.fields!.playCounts } : sent;
+        this.syncBase.write(account, { revision, fields: agreed });
         // Answered after a switch: what is unsent now is the new account's.
         if (account !== accountKey()) return;
+        if (older) continue;
         for (const [key, keySeq] of settingSeqs) {
           if ((this.settingEditSeq.get(key) ?? 0) === keySeq) {
             this.dirtySettingKeys.delete(key);
@@ -2060,7 +2073,9 @@ class ClientSession {
     // Edited tracks (here, in Studio or on another client) also reach the
     // lists on screen and the player queue / bar / OS media controls.
     if (changes.updated.length) {
-      this.applyLibraryChange({ tracks: changes.updated }, { broadcast: false });
+      // Without the words of before: they may be the ones that changed.
+      const tracks = changes.updated.map((track) => ({ lyrics: null, ...track }));
+      this.applyLibraryChange({ tracks }, { broadcast: false });
     }
     this.catalogTracks = [...byPath.values()].sort(
       (a, b) =>
@@ -2107,6 +2122,8 @@ class ClientSession {
     for (const item of change.tracks ?? []) {
       if (!item?.rel_path) continue;
       const { rel_path, ...rest } = item;
+      // Words typed here, or sent by a hub that does not say their kind.
+      if ("lyrics" in rest && !rest.lyrics_kind) rest.lyrics_kind = lyricsKind(rest.lyrics);
       byPath.set(rel_path, { ...byPath.get(rel_path), ...rest });
     }
     const byAlbum = new Map<number, Partial<Album>>();

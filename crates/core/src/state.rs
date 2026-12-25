@@ -53,9 +53,10 @@ pub struct AppState {
     pub closing: tokio_util::sync::CancellationToken,
 }
 
-/// `started` is bumped when a scan takes the lock, `completed` catches up when
-/// it releases it. A change made at time T is covered by any scan whose
-/// generation is greater than `started` at T.
+/// Scans of the whole library, counted when they start; `completed` is the last
+/// one that ended well. A change made at time T is covered by any scan whose
+/// generation is greater than `started` at T. Whoever else holds the scan lock
+/// (one folder, an import) does not count: it did not read the library.
 #[derive(Default)]
 struct ScanGenerations {
     started: AtomicU64,
@@ -127,7 +128,6 @@ impl AppState {
             .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
             .is_ok();
         if acquired {
-            self.scan_generations.started.fetch_add(1, Ordering::SeqCst);
             let activity = self.power.begin(crate::power::ActivityKind::Job);
             *self.scan_activity.lock_or_recover() = Some(activity);
         }
@@ -144,10 +144,6 @@ impl AppState {
 
     pub fn end_scan(&self) {
         drop(self.scan_activity.lock_or_recover().take());
-        let started = self.scan_generations.started.load(Ordering::SeqCst);
-        self.scan_generations
-            .completed
-            .store(started, Ordering::SeqCst);
         self.scanning.store(false, Ordering::SeqCst);
     }
 
@@ -280,6 +276,8 @@ impl AppState {
         let Some(lease) = self.try_scan_lease() else {
             anyhow::bail!(SCAN_BUSY);
         };
+        let generations = self.scan_generations.clone();
+        let generation = generations.started.fetch_add(1, Ordering::SeqCst) + 1;
         let since = Instant::now();
         {
             let data_dir = self.config.lock_or_recover().data_dir.clone();
@@ -353,6 +351,9 @@ impl AppState {
                     report.indexed_tracks, report.removed_tracks
                 ),
             );
+            generations
+                .completed
+                .fetch_max(generation, Ordering::SeqCst);
             Ok(report)
         })
         .await;
@@ -388,18 +389,15 @@ impl AppState {
                 })
                 .await;
         }
-        let root = self
-            .config
-            .lock_or_recover()
-            .music_root
-            .clone()
-            .ok_or_else(|| anyhow::anyhow!("music_root not set"))?;
         let lease = loop {
             if let Some(lease) = self.try_scan_lease() {
                 break lease;
             }
             tokio::time::sleep(std::time::Duration::from_millis(300)).await;
         };
+        // Only now: it can have been changed during the wait.
+        let root = self.config.lock_or_recover().music_root.clone();
+        let root = root.ok_or_else(|| anyhow::anyhow!("music_root not set"))?;
         let since = Instant::now();
         let db = self.db.clone();
         let data_dir = self.config.lock_or_recover().data_dir.clone();
@@ -412,7 +410,9 @@ impl AppState {
         })
         .await??;
         self.watcher.indexed(Some(&folders), since);
-        if report.missing_tracks > 0 {
+        // Also for the first music in a new music folder, empty until now: the
+        // library of the previous one goes.
+        if report.missing_tracks > 0 || self.music_root_changed() {
             self.request_rescan();
         }
         Ok(report)

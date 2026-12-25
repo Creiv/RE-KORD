@@ -1,3 +1,4 @@
+import type { LyricsKind } from "./api";
 import { parseTrackGenres } from "./genres";
 
 export const TRACK_MOOD_IDS = [
@@ -238,7 +239,7 @@ export function fmtDate(d: string | null | undefined): string {
 
 export function lyricsKind(
   lyrics: string | null | undefined,
-): "off" | "plain" | "lrc" {
+): LyricsKind {
   const t = lyrics?.trim() ?? "";
   if (!t) return "off";
   if (/\[\d{1,2}:\d{2}/.test(t)) return "lrc";

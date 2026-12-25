@@ -6,9 +6,10 @@ pub(super) async fn list_favorites(
     State(state): State<AppState>,
     headers: HeaderMap,
     Query(aq): Query<AccountQuery>,
+    Query(lyrics): Query<LyricsQuery>,
 ) -> impl IntoResponse {
     let account_id = account_or_err!(&state, &headers, &aq);
-    match state.db.list_favorites(&account_id) {
+    match lyrics.db(&state).list_favorites(&account_id) {
         Ok(v) => ok(v).into_response(),
         Err(e) => internal(e.to_string()),
     }
@@ -115,9 +116,10 @@ pub(super) async fn get_playlist(
     headers: HeaderMap,
     Path(id): Path<String>,
     Query(aq): Query<AccountQuery>,
+    Query(lyrics): Query<LyricsQuery>,
 ) -> impl IntoResponse {
     let account_id = account_or_err!(&state, &headers, &aq);
-    match state.db.playlist_library_tracks(&account_id, &id) {
+    match lyrics.db(&state).playlist_library_tracks(&account_id, &id) {
         Ok(tracks) => {
             if tracks.is_empty() {
                 // Distinguish empty playlist vs missing: ownership check via list.
