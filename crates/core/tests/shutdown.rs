@@ -36,10 +36,13 @@ async fn an_open_page_does_not_hold_the_shutdown() {
     page.write_all(b"GET /api/v1/events HTTP/1.1\r\nHost: localhost\r\n\r\n")
         .await
         .unwrap();
+    // The version too: the page may be older than the hub it is back to.
+    let version = format!("\"version\":\"{}\"", env!("CARGO_PKG_VERSION"));
     let mut seen = Vec::new();
-    while !String::from_utf8_lossy(&seen).contains("event: hello") {
+    while !String::from_utf8_lossy(&seen).contains(&version) {
         assert!(page.read_buf(&mut seen).await.unwrap() > 0, "{seen:?}");
     }
+    assert!(String::from_utf8_lossy(&seen).contains("event: hello"));
 
     let asked = Instant::now();
     stop.send(()).unwrap();

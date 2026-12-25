@@ -244,6 +244,7 @@ export class FakeHub {
   constructor(origin, { hubId = null, accounts = { default: [] } } = {}) {
     this.origins = [origin];
     this.hubId = hubId;
+    this.version = "6.0.0";
     this.down = false;
     this.gateway = 0;
     this.delay = () => 0;
@@ -285,7 +286,7 @@ export class FakeHub {
     if (path === "/api/v1/health") {
       return {
         status: 200,
-        body: { ok: true, service: "RE-KORD", version: "6.0.0", modules: [], ...(this.hubId ? { hubId: this.hubId } : {}) },
+        body: { ok: true, service: "RE-KORD", version: this.version, modules: [], ...(this.hubId ? { hubId: this.hubId } : {}) },
       };
     }
     if (path === "/api/v1/accounts") {
@@ -369,7 +370,7 @@ globalThis.EventSource = class extends EventTarget {
     super();
     this.hub = hubs.get(new URL(url, location.href).origin);
     this.hub?.streams.add(this);
-    queueMicrotask(() => this.receive("hello", {}));
+    queueMicrotask(() => this.receive("hello", { version: this.hub?.version }));
   }
   receive(kind, data) {
     const event = new Event(kind);

@@ -56,7 +56,8 @@ pub fn subscribe() -> broadcast::Receiver<HubEvent> {
 }
 
 /// `GET /api/v1/events`: `event: <kind>` / `data: <json>` lines, a keep-alive
-/// comment every 25 s, `event: hello` first so the client knows it is live.
+/// comment every 25 s, `event: hello` first so the client knows it is live, and
+/// of which version: a page left open across an update learns it from here.
 /// The bus lives as long as the process: the stream ends when its hub stops,
 /// or every open page would hold the shutdown for the whole grace period.
 pub async fn sse(
@@ -64,10 +65,10 @@ pub async fn sse(
 ) -> Sse<impl Stream<Item = Result<Event, std::convert::Infallible>>> {
     let rx = subscribe();
     let hello = futures::stream::once(async {
-        Ok(Event::default().event("hello").data(
-            json!({ "kinds": ["jobs", "library", "userState", "remoteAccess", "downloads"] })
-                .to_string(),
-        ))
+        let kinds = ["jobs", "library", "userState", "remoteAccess", "downloads"];
+        Ok(Event::default()
+            .event("hello")
+            .data(json!({ "kinds": kinds, "version": env!("CARGO_PKG_VERSION") }).to_string()))
     });
     let events = futures::stream::unfold(Throttled::new(rx), |mut st| async move {
         let ev = st.next().await?;
