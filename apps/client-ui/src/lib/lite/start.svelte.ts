@@ -87,9 +87,19 @@ class LiteStart {
   /** Picked for a page that Android closed behind the picker. */
   private picked = "";
 
-  /** True when the app can open. */
+  /** True when the app can open. Until a `retry` is answered, what went wrong stays said. */
   async open(retry = false): Promise<boolean> {
-    this.step = "starting";
+    if (this.busy) return false;
+    this.busy = true;
+    try {
+      return await this.look(retry);
+    } finally {
+      this.busy = false;
+    }
+  }
+
+  private async look(retry: boolean): Promise<boolean> {
+    if (!retry) this.step = "starting";
     const picked = phoneStorage.init();
     if (picked && "path" in picked) this.picked = picked.path;
     this.error = await askShell(retry);

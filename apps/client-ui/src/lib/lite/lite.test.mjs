@@ -272,7 +272,11 @@ const scenarios = {
     assert.equal(first.step, "failed");
     assert.equal(first.error.code, "disk_full");
     android.hub = { base: ORIGIN, accessKey: KEY };
-    assert.equal(await first.open(true), true);
+    const again = first.open(true);
+    assert.deepEqual([first.step, first.error?.code, first.busy], ["failed", "disk_full", true], "still said, while it tries");
+    assert.equal(await first.open(true), false, "a second tap does not start another one");
+    assert.equal(await again, true);
+    assert.equal(first.busy, false);
     assert.deepEqual(android.asked, ["hub", "hub again"]);
   },
 
