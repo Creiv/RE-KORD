@@ -282,6 +282,7 @@
   "network.lan.addressesMany": "Adressen im lokalen Netz ({{count}}), die beste zuerst",
   "network.lan.best": "empfohlen",
   "network.lan.none": "Keine Adresse im lokalen Netz gefunden: Prüfe, ob der Rechner mit einem Netzwerk verbunden ist.",
+  "network.lan.onlyHere": "Der Hub antwortet nur diesem Computer. Um ihn vom Handy oder von anderen Computern zu nutzen, starte ihn mit REKORD_BIND=0.0.0.0:7420.",
   "network.lan.hint": "Öffne auf einem Handy oder einem anderen Rechner die Adresse im lokalen Netz: Web-Client und API antworten auf demselben Port.",
   "network.lan.hintMany": "Öffne auf einem Handy oder einem anderen Rechner die erste Adresse; antwortet sie nicht, probiere die anderen (der Rechner ist in mehreren Netzen, z. B. WLAN und Kabel oder ein VPN). Web-Client und API antworten auf demselben Port.",
   "network.lan.qrCaption": "Mit der RE-KORD-App scannen, um dein Handy zu verbinden",

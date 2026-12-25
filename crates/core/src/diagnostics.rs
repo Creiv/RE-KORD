@@ -132,6 +132,15 @@ fn write_activity(
     }
 }
 
+/// The database and what SQLite has not moved into it yet (`-wal`): on a new hub
+/// that is all of it.
+fn db_size(path: &std::path::Path) -> Option<u64> {
+    let size = std::fs::metadata(path).ok()?.len();
+    let mut wal = path.as_os_str().to_owned();
+    wal.push("-wal");
+    Some(size + std::fs::metadata(wal).map_or(0, |m| m.len()))
+}
+
 pub fn routes() -> Router<AppState> {
     Router::new()
         .route("/api/v1/diagnostics", get(diagnostics))
@@ -159,7 +168,7 @@ async fn diagnostics(State(state): State<AppState>) -> Response {
                 "availableBytes": space.available_bytes,
             })
         });
-    let db_bytes = std::fs::metadata(cfg.db_path()).map(|m| m.len()).ok();
+    let db_bytes = db_size(&cfg.db_path());
     let layout = cfg
         .music_root
         .as_ref()
@@ -507,6 +516,19 @@ mod tests {
         assert_eq!(parse_scope(Some("USER")), ActivityScope::User);
         assert_eq!(parse_scope(Some("all")), ActivityScope::All);
         assert_eq!(parse_scope(None), ActivityScope::All);
+    }
+
+    #[test]
+    fn the_size_of_the_database_counts_what_is_not_merged_yet() {
+        let dir = std::env::temp_dir().join(format!("rekord-db-size-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = dir.join("hub.db");
+        assert_eq!(db_size(&db), None);
+        std::fs::write(&db, [0; 10]).unwrap();
+        assert_eq!(db_size(&db), Some(10));
+        std::fs::write(dir.join("hub.db-wal"), [0; 7]).unwrap();
+        assert_eq!(db_size(&db), Some(17));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

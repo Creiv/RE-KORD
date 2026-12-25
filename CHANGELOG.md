@@ -238,7 +238,8 @@ one version number covers the hub, the clients and the packages.
   starting…*, and `api.trycloudflare.com` could be shown as your address.
 - **Admin panel**: the result of an action is no longer replaced by *Library ready* when
   something else changes on the hub, and the panel asks the hub for much less while a job
-  runs.
+  runs. A hub that answers its own computer only says so instead of giving out an address
+  that cannot work, and the size of the database counts all of it.
 - **The hub stops at once even with pages open**, instead of waiting 10 seconds, and leaving
   an artist's releases in Studio stops the track counts still to do.
 - **RE-KORD Server for Windows**: yt-dlp, ffmpeg and cloudflared no longer open console

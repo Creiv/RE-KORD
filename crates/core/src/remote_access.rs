@@ -256,6 +256,15 @@ fn lan_urls_uncached(port: u16) -> Vec<String> {
     urls
 }
 
+/// Where other devices can reach a hub that listens on `bind`: nowhere if it
+/// answers this computer only.
+pub fn lan_urls_for_bind(bind: std::net::SocketAddr) -> Vec<String> {
+    if bind.ip().is_loopback() {
+        return Vec::new();
+    }
+    lan_urls_for_port(bind.port())
+}
+
 pub fn lan_url_for_port(port: u16) -> Option<String> {
     lan_urls_for_port(port).into_iter().next()
 }
@@ -930,7 +939,7 @@ async fn remote_status(
     Query(q): Query<AccountQuery>,
 ) -> Response {
     let cfg = state.config.lock_or_recover().clone();
-    let lan = lan_urls_for_port(cfg.bind.port());
+    let lan = lan_urls_for_bind(cfg.bind);
     let bind = cfg.bind.to_string();
     let data_dir = cfg.data_dir.clone();
     let access = crate::perm::machine_op_status(&state, &headers, q.account_id.as_deref(), peer);
@@ -957,7 +966,7 @@ async fn remote_start(
     let cfg = state.config.lock_or_recover().clone();
     let port = cfg.bind.port();
     let data_dir = cfg.data_dir.clone();
-    let lan = lan_urls_for_port(port);
+    let lan = lan_urls_for_bind(cfg.bind);
     let bind = cfg.bind.to_string();
     {
         let mut inner = manager().lock();
@@ -1007,7 +1016,7 @@ async fn remote_stop(
     }
     let cfg = state.config.lock_or_recover().clone();
     let data_dir = cfg.data_dir.clone();
-    let lan = lan_urls_for_port(cfg.bind.port());
+    let lan = lan_urls_for_bind(cfg.bind);
     let bind = cfg.bind.to_string();
     stop_inner();
     crate::diagnostics::log_activity(
@@ -1053,7 +1062,7 @@ async fn remote_logout(
     }
     let cfg = state.config.lock_or_recover().clone();
     let data_dir = cfg.data_dir.clone();
-    let lan = lan_urls_for_port(cfg.bind.port());
+    let lan = lan_urls_for_bind(cfg.bind);
     let bind = cfg.bind.to_string();
     stop_inner();
     if let Err(e) = persist_logged_in(&data_dir, false) {
@@ -1072,6 +1081,16 @@ async fn remote_logout(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_hub_for_this_computer_only_has_no_address_for_others() {
+        for bind in ["127.0.0.1:7420", "[::1]:7420"] {
+            assert!(
+                lan_urls_for_bind(bind.parse().unwrap()).is_empty(),
+                "{bind}"
+            );
+        }
+    }
 
     #[test]
     fn extracts_url_from_cloudflared_line() {

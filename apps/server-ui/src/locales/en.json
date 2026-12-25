@@ -282,6 +282,7 @@
   "network.lan.addressesMany": "Local network addresses ({{count}}), best first",
   "network.lan.best": "recommended",
   "network.lan.none": "No local network address found: check that the computer is connected to a network.",
+  "network.lan.onlyHere": "The hub answers this computer only. To use it from a phone or another computer start it with REKORD_BIND=0.0.0.0:7420.",
   "network.lan.hint": "From a phone or another computer, open the local network address: the web client and the API answer on the same port.",
   "network.lan.hintMany": "From a phone or another computer, open the first address; if it doesn't answer, try the others (the computer is on several networks, for example Wi-Fi and cable or a VPN). The web client and the API answer on the same port.",
   "network.lan.qrCaption": "Scan with the RE-KORD app to connect your phone",

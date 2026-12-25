@@ -16,6 +16,8 @@
     return list;
   });
   const bestLan = $derived(lanUrls[0] ?? "");
+  /** The hub answers this computer only: no address to give to other devices. */
+  const onlyHere = $derived(/^(127\.|\[::1\])/.test(remote?.bind ?? ""));
   const publicUrl = $derived(
     remote?.status === "running" ? remote?.publicUrl?.trim() || "" : "",
   );
@@ -72,7 +74,7 @@
         : t("network.lan.addresses")}
     </p>
     {#if lanUrls.length === 0}
-      <p class="hint">{t("network.lan.none")}</p>
+      <p class="hint">{t(onlyHere ? "network.lan.onlyHere" : "network.lan.none")}</p>
     {:else}
       <!-- QR codes are for the Android app: on first launch it asks for the
            hub address, and scanning it here saves typing an IP on the phone. -->
@@ -87,9 +89,11 @@
         {/each}
       </div>
     {/if}
-    <p class="hint">
-      {lanUrls.length > 1 ? t("network.lan.hintMany") : t("network.lan.hint")}
-    </p>
+    {#if lanUrls.length > 0}
+      <p class="hint">
+        {lanUrls.length > 1 ? t("network.lan.hintMany") : t("network.lan.hint")}
+      </p>
+    {/if}
   {/if}
   {#if admin.hasAccessKey}
     <div class="keyrow">

@@ -282,6 +282,7 @@
   "network.lan.addressesMany": "Indirizzi in rete locale ({{count}}), il migliore per primo",
   "network.lan.best": "consigliato",
   "network.lan.none": "Nessun indirizzo di rete locale trovato: controlla che il computer sia collegato alla rete.",
+  "network.lan.onlyHere": "L'hub risponde solo a questo computer. Per usarlo da telefono o da altri computer avvialo con REKORD_BIND=0.0.0.0:7420.",
   "network.lan.hint": "Da telefono o da un altro computer apri l'indirizzo in rete locale: il client web e le API rispondono sulla stessa porta.",
   "network.lan.hintMany": "Da telefono o da un altro computer apri il primo indirizzo; se non risponde prova gli altri (il computer è collegato a più reti, ad esempio Wi-Fi e cavo o una VPN). Client web e API rispondono sulla stessa porta.",
   "network.lan.qrCaption": "Inquadra dall'app RE-KORD per collegare il telefono",
