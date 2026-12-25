@@ -33,6 +33,8 @@
   "hub.activity.download.failed": "Download failed ({{kind}}): {{folder}} — {{ok}} ok, {{skipped}} skipped, {{failed}} failed",
   "hub.activity.settings.updated": "Settings updated",
   "hub.activity.restore.remoteAdminIgnored": "The backup's remote machine-operations setting was ignored (stays off)",
+  "hub.activity.restore.accessKeyKept": "This hub's access key was kept: the backup had none, or another one",
+  "hub.activity.restore.accessKeyRestored": "The hub now asks for the backup's access key",
   "hub.param.mode.full": "full",
   "hub.param.mode.incremental": "incremental",
   "hub.param.kind.download_single": "single",

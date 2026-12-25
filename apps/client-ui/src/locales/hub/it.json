@@ -33,6 +33,8 @@
   "hub.activity.download.failed": "Download non riuscito ({{kind}}): {{folder}} — {{ok}} riusciti, {{skipped}} saltati, {{failed}} non riusciti",
   "hub.activity.settings.updated": "Impostazioni aggiornate",
   "hub.activity.restore.remoteAdminIgnored": "L'accesso remoto alle operazioni di macchina del backup è stato ignorato (resta disattivato)",
+  "hub.activity.restore.accessKeyKept": "Chiave di accesso di questo hub mantenuta: il backup non l'aveva o ne aveva un'altra",
+  "hub.activity.restore.accessKeyRestored": "L'hub ora chiede la chiave di accesso del backup",
   "hub.param.mode.full": "completa",
   "hub.param.mode.incremental": "incrementale",
   "hub.param.kind.download_single": "singolo",

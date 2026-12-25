@@ -725,12 +725,14 @@ class AdminSession {
       const r = await api.restore(file);
       await this.refresh();
       if (r.themeOnly) return t("msg.themeImported");
-      return t("msg.backupRestored", {
+      const done = t("msg.backupRestored", {
         version: r.version ?? "?",
         tracks: tp("count.tracks", r.scanned_tracks ?? 0),
         favorites: tp("count.favorites", r.favorites ?? 0),
         playlists: tp("count.playlists", r.playlists ?? 0),
       });
+      // The hub was open, the backup's was not: the panel is about to ask for that key.
+      return r.access_key === "restored" ? `${done} ${t("msg.backupRestoredKey")}` : done;
     });
   }
 

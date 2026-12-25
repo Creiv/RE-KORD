@@ -77,6 +77,10 @@ pub struct RestoreReport {
     pub scanned_tracks: u64,
     pub album_meta_merged: u32,
     pub track_meta_merged: u32,
+    /// `kept`: this hub's access key stayed, the backup had none or another one.
+    /// `restored`: the hub had none and now asks for the backup's. Absent: no change.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub access_key: Option<&'static str>,
 }
 
 #[derive(Debug, Clone, Serialize)]

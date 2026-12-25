@@ -6,7 +6,7 @@
 //! Hub values always win: a setting is only filled when the hub has none, so
 //! re-running never undoes something changed in next.
 
-use crate::config::AppConfig;
+use crate::config::{AppConfig, PersistedSettings};
 use crate::db::Db;
 use anyhow::Result;
 use serde::Serialize;
@@ -202,21 +202,49 @@ pub fn import_legacy_config_from(cfg: &mut AppConfig, path: &Path) -> Option<Leg
     Some(out)
 }
 
-/// A restored `settings.json` must not grant remote admin on this machine by
-/// itself: the flag is reset and the reset reported.
-pub fn sanitize_restored_settings(raw: &str) -> (String, bool) {
-    let Ok(mut v) = serde_json::from_str::<Value>(raw) else {
-        return (raw.to_string(), false);
-    };
-    let Some(obj) = v.as_object_mut() else {
-        return (raw.to_string(), false);
-    };
-    let was_enabled = obj.get("allow_remote_admin").and_then(|x| x.as_bool()) == Some(true);
-    if obj.contains_key("allow_remote_admin") {
-        obj.insert("allow_remote_admin".into(), Value::Bool(false));
+/// The `settings.json` of a backup, without what belongs to the machine it is
+/// restored on.
+#[derive(Debug)]
+pub struct BackupSettings {
+    values: serde_json::Map<String, Value>,
+    /// The backup allowed machine operations from remote clients; it no longer does.
+    pub had_remote_admin: bool,
+    /// Digest of the access key of the hub that made the backup, as found.
+    pub access_key_digest: Option<String>,
+}
+
+impl BackupSettings {
+    /// The file to write, asking for the access key with this digest (or none).
+    pub fn to_json(&self, access_key_digest: Option<&str>) -> Result<String> {
+        let mut values = self.values.clone();
+        if let Some(hex) = access_key_digest {
+            values.insert("access_key_sha256".into(), Value::from(hex));
+        }
+        Ok(serde_json::to_string_pretty(&values)?)
     }
-    let body = serde_json::to_string_pretty(&v).unwrap_or_else(|_| raw.to_string());
-    (body, was_enabled)
+}
+
+/// A restored `settings.json` must not grant remote admin on this machine by
+/// itself, nor decide its access key: both are taken out, for the caller to judge.
+/// `None` when the hub could not read the file back.
+pub fn sanitize_restored_settings(raw: &str) -> Option<BackupSettings> {
+    let value: Value = serde_json::from_str(raw).ok()?;
+    let read: PersistedSettings = serde_json::from_value(value.clone()).ok()?;
+    let Value::Object(mut values) = value else {
+        return None;
+    };
+    if values.contains_key("allow_remote_admin") {
+        values.insert("allow_remote_admin".into(), Value::Bool(false));
+    }
+    values.remove("access_key_sha256");
+    Some(BackupSettings {
+        values,
+        had_remote_admin: read.allow_remote_admin == Some(true),
+        access_key_digest: read
+            .access_key_sha256
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty()),
+    })
 }
 
 #[cfg(test)]
@@ -286,14 +314,32 @@ mod tests {
 
     #[test]
     fn restored_settings_never_enable_remote_admin() {
-        let (body, was) =
-            sanitize_restored_settings(r#"{"music_root":"/m","allow_remote_admin":true}"#);
-        assert!(was);
-        let v: Value = serde_json::from_str(&body).unwrap();
+        let s =
+            sanitize_restored_settings(r#"{"music_root":"/m","allow_remote_admin":true}"#).unwrap();
+        assert!(s.had_remote_admin);
+        let v: Value = serde_json::from_str(&s.to_json(None).unwrap()).unwrap();
         assert_eq!(v["allow_remote_admin"], Value::Bool(false));
         assert_eq!(v["music_root"], Value::from("/m"));
 
-        let (_, was) = sanitize_restored_settings(r#"{"music_root":"/m"}"#);
-        assert!(!was);
+        let s = sanitize_restored_settings(r#"{"music_root":"/m"}"#).unwrap();
+        assert!(!s.had_remote_admin);
+    }
+
+    #[test]
+    fn the_access_key_is_the_callers_choice() {
+        let raw = r#"{"access_key_sha256":" ab12 ","cloudflareLoggedIn":true}"#;
+        let s = sanitize_restored_settings(raw).unwrap();
+        assert_eq!(s.access_key_digest.as_deref(), Some("ab12"));
+        let v: Value = serde_json::from_str(&s.to_json(None).unwrap()).unwrap();
+        assert_eq!(v, serde_json::json!({ "cloudflareLoggedIn": true }));
+        let v: Value = serde_json::from_str(&s.to_json(Some("cd34")).unwrap()).unwrap();
+        assert_eq!(v["access_key_sha256"], "cd34");
+    }
+
+    #[test]
+    fn settings_that_cannot_be_read_back_are_refused() {
+        for raw in ["", "nope", "[]", "null", r#"{"watch_library":"yes"}"#] {
+            assert!(sanitize_restored_settings(raw).is_none(), "{raw}");
+        }
     }
 }

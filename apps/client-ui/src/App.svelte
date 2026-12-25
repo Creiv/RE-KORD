@@ -108,10 +108,11 @@
 {/snippet}
 
 {#snippet keyScreen()}
-  {#key connectGate.keyBase + connectGate.keyReason}
+  {#key connectGate.keyBase + connectGate.keyReason + connectGate.keyNotice}
     <AccessKeyScreen
       base={connectGate.keyBase}
       reason={connectGate.keyReason}
+      noticeKey={connectGate.keyNotice}
       onaccepted={onKeyAccepted}
       oncancel={connectGate.keyCancellable ? () => connectGate.cancelKey() : undefined}
       cancelLabel={connectGate.keyCancellable ? t("connect.cancel") : undefined}

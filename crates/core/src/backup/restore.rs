@@ -160,6 +160,140 @@ pub(super) fn collect_manifest_accounts(manifest_raw: &str) -> Vec<Account> {
     accounts::accounts_from_json_value(&v)
 }
 
+/// Which access key a restored hub is left with, when it is worth telling.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum KeyOutcome {
+    /// This hub has its own key: the backup had none, or another one.
+    Kept,
+    /// This hub was open and the backup was not: its key is asked for from now on.
+    Restored,
+}
+
+impl KeyOutcome {
+    fn as_str(self) -> &'static str {
+        match self {
+            KeyOutcome::Kept => "kept",
+            KeyOutcome::Restored => "restored",
+        }
+    }
+}
+
+/// What of this machine's own settings did not follow the backup.
+#[derive(Debug, Default)]
+struct RestoredSettings {
+    remote_admin_ignored: bool,
+    access_key: Option<KeyOutcome>,
+}
+
+impl RestoredSettings {
+    fn log(&self, data_dir: &Path) {
+        use crate::diagnostics::{log_activity, ActivityEvent};
+        if self.remote_admin_ignored {
+            log_activity(
+                data_dir,
+                ActivityEvent::new(
+                    "restore",
+                    "remoteAdminIgnored",
+                    "allow_remote_admin del backup ignorato (resta disattivato)",
+                ),
+            );
+        }
+        match self.access_key {
+            Some(KeyOutcome::Kept) => log_activity(
+                data_dir,
+                ActivityEvent::new(
+                    "restore",
+                    "accessKeyKept",
+                    "chiave di accesso di questo hub mantenuta (il backup non l'aveva o ne aveva un'altra)",
+                ),
+            ),
+            Some(KeyOutcome::Restored) => log_activity(
+                data_dir,
+                ActivityEvent::new(
+                    "restore",
+                    "accessKeyRestored",
+                    "l'hub ora chiede la chiave di accesso del backup",
+                ),
+            ),
+            None => {}
+        }
+    }
+}
+
+/// Put the backup's `settings.json` in place of this hub's, except for what
+/// belongs to this machine: remote admin stays off and the access key set here
+/// stays set. A hub without a key takes the backup's, at once: a backup of a
+/// protected hub must not come back as an open one.
+fn restore_settings(state: &AppState, raw: &str) -> Result<RestoredSettings> {
+    use crate::access_key::{AccessGate, KeySource};
+    let Some(mut settings) = legacy_config::sanitize_restored_settings(raw) else {
+        // Written as it is, it would be read back as an empty file: key, music
+        // folder and everything else gone.
+        warn!("restore: the settings in the backup cannot be read; keeping this hub's");
+        return Ok(RestoredSettings::default());
+    };
+    let digest_ok = |hex: &String| AccessGate::from_digest_hex(hex).is_ok();
+    let from_env = state.access_key.locked_by_env();
+    let mut cfg = state.config.lock_or_recover();
+    // The key in use first: the file could have been damaged since.
+    let mine = match state.access_key.current() {
+        Some(gate) if !from_env => Some(gate.digest_hex()),
+        _ => cfg.read_access_key_digest().filter(digest_ok),
+    };
+    let theirs = settings.access_key_digest.take().filter(digest_ok);
+    let outcome = match (&mine, &theirs) {
+        // `REKORD_ACCESS_KEY` decides here: nothing changes for anyone.
+        _ if from_env => None,
+        (Some(m), Some(t)) if m.eq_ignore_ascii_case(t) => None,
+        (Some(_), _) => Some(KeyOutcome::Kept),
+        (None, Some(_)) => Some(KeyOutcome::Restored),
+        (None, None) => None,
+    };
+    let digest = mine.or(theirs);
+    let body = settings.to_json(digest.as_deref())?;
+
+    let dest = cfg.settings_path();
+    if let Some(parent) = dest.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    if dest.is_file() {
+        let bak = dest.with_extension(format!(
+            "json.pre-restore.{}",
+            chrono::Utc::now().timestamp()
+        ));
+        let _ = fs::copy(&dest, &bak);
+    }
+    // Atomic replace: this file holds the access key.
+    let tmp = dest.with_extension("json.tmp");
+    fs::write(&tmp, body)?;
+    fs::rename(&tmp, &dest)?;
+    // Sleep prevention follows the restored settings at once.
+    cfg.reload_power_settings();
+    state.power.configure(cfg.power);
+    drop(cfg);
+
+    match outcome {
+        Some(KeyOutcome::Kept) => {
+            warn!("restore: this hub's access key is kept (the backup has none, or another one)")
+        }
+        Some(KeyOutcome::Restored) => {
+            warn!("restore: the hub had no access key; from now on it asks for the backup's");
+            if let Some(hex) = digest.as_deref() {
+                let gate = AccessGate::from_digest_hex(hex)?;
+                state.access_key.set(gate, KeySource::Settings);
+            }
+        }
+        None => {}
+    }
+    if settings.had_remote_admin {
+        warn!("restore: backup had allow_remote_admin=true; reset to false on this machine");
+    }
+    Ok(RestoredSettings {
+        remote_admin_ignored: settings.had_remote_admin,
+        access_key: outcome,
+    })
+}
+
 /// Restore from ZIP bytes (next v3 or legacy v2).
 pub async fn restore_backup_zip(
     state: &AppState,
@@ -208,53 +342,33 @@ pub async fn restore_backup_zip(
         );
     }
 
-    let mut music_root: Option<PathBuf> = None;
-    if let Some(settings) = read_zip_string(&mut archive, "config/settings.json")? {
-        if let Ok(v) = serde_json::from_str::<serde_json::Value>(&settings) {
-            if let Some(r) = v.get("music_root").and_then(|x| x.as_str()) {
-                music_root = Some(PathBuf::from(r));
-            }
-        }
-        let dest = state.config.lock_or_recover().settings_path();
-        if let Some(parent) = dest.parent() {
-            fs::create_dir_all(parent)?;
-        }
-        if dest.is_file() {
-            let bak = dest.with_extension(format!(
-                "json.pre-restore.{}",
-                chrono::Utc::now().timestamp()
-            ));
-            let _ = fs::copy(&dest, &bak);
-        }
-        // Remote admin is a property of this machine, not of the backup.
-        let (settings, had_remote_admin) = legacy_config::sanitize_restored_settings(&settings);
-        if had_remote_admin {
-            warn!("restore: backup had allow_remote_admin=true; reset to false on this machine");
-            let data_dir = state.config.lock_or_recover().data_dir.clone();
-            crate::diagnostics::log_activity(
-                &data_dir,
-                crate::diagnostics::ActivityEvent::new(
-                    "restore",
-                    "remoteAdminIgnored",
-                    "allow_remote_admin del backup ignorato (resta disattivato)",
-                ),
-            );
-        }
-        fs::write(&dest, settings.as_bytes())?;
-        // Sleep prevention follows the restored settings at once.
-        {
-            let mut cfg = state.config.lock_or_recover();
-            cfg.reload_power_settings();
-            state.power.configure(cfg.power);
-        }
-    }
+    // Whatever can refuse this backup is looked at first: a refused restore must
+    // leave the hub as it was, settings included.
+    let settings_raw = read_zip_string(&mut archive, "config/settings.json")?;
     // Legacy v2 machine config: library root fallback plus Discogs token,
     // Cloudflare login and cookies (only filled where this hub has none).
     let legacy_cfg = read_zip_string(&mut archive, "config/music-root.config.json")?
         .and_then(|raw| legacy_config::parse_legacy_config(&raw));
-    if music_root.is_none() {
-        music_root = legacy_cfg.as_ref().and_then(|c| c.music_root.clone());
+    let music_root = settings_raw
+        .as_deref()
+        .and_then(|raw| serde_json::from_str::<serde_json::Value>(raw).ok())
+        .and_then(|v| v.get("music_root")?.as_str().map(PathBuf::from))
+        .or_else(|| legacy_cfg.as_ref().and_then(|c| c.music_root.clone()))
+        .or_else(|| manifest.library_root.clone().map(PathBuf::from));
+    let Some(music_root) = music_root else {
+        bail!("backup has no music_root / libraryRoot");
+    };
+    if !music_root.is_dir() {
+        bail!(
+            "music root from backup is not a directory on this machine: {}",
+            music_root.display()
+        );
     }
+
+    let own_settings = match settings_raw.as_deref() {
+        Some(raw) => restore_settings(state, raw)?,
+        None => RestoredSettings::default(),
+    };
     {
         let zip_token = read_zip_string(&mut archive, "config/discogs-token")?;
         let zip_remote = read_zip_string(&mut archive, "config/remote-access.json")?
@@ -274,19 +388,6 @@ pub async fn restore_backup_zip(
             );
         }
     }
-    if music_root.is_none() {
-        music_root = manifest.library_root.map(PathBuf::from);
-    }
-    let Some(music_root) = music_root else {
-        bail!("backup has no music_root / libraryRoot");
-    };
-    if !music_root.is_dir() {
-        bail!(
-            "music root from backup is not a directory on this machine: {}",
-            music_root.display()
-        );
-    }
-
     {
         let mut cfg = state.config.lock_or_recover();
         cfg.save_music_root(music_root.clone())?;
@@ -331,6 +432,8 @@ pub async fn restore_backup_zip(
             }
         }
     }
+    // Only now: the backup's own log has just replaced this hub's.
+    own_settings.log(&data_dir);
 
     let mut library_files = 0u32;
     library_files += extract_prefix(&mut archive, "libraries/shared/", &music_root)?;
@@ -751,8 +854,10 @@ pub async fn restore_backup_zip(
         playlists: pl_n,
         playlist_tracks: tr_n,
         library_files,
-        scanned_tracks: report.indexed_tracks,
+        // The library's tracks: on a hub that already had it most are "unchanged".
+        scanned_tracks: report.indexed_tracks + report.unchanged,
         album_meta_merged,
         track_meta_merged,
+        access_key: own_settings.access_key.map(KeyOutcome::as_str),
     })
 }

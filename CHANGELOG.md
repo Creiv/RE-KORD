@@ -22,8 +22,32 @@ one version number covers the hub, the clients and the packages.
   Copy report* appends it, so a play that did not start in the car can be explained from
   the phone, without a cable.
 
+- **Docker: the hub can run as you.** `REKORD_UID` and `REKORD_GID` in `.env` say who the
+  hub runs as and whose its files are (uid 10001 as before when they are not set).
+- **Restoring a backup asks first** in *Settings › System* too, as the admin panel does:
+  it used to start as soon as the ZIP was picked, the wrong one included.
+
 ### Fixed
 
+- **Docker: the first start failed over and over on Linux.** Docker creates the missing
+  `docker-data` folders as root, and the hub, which is not root, could not write in them. The
+  compose file hands new, empty folders over before the hub starts; folders with something
+  in them are never touched. Whenever the hub cannot write in its data folder, on any
+  system, the error now says which folder, whose it is and who the hub is.
+- **Restoring a backup older than the access key opened the hub to everyone** at the next
+  restart, without a word. The key set on the hub now stays, whatever the backup has. The
+  other way round, a hub without a key takes the one of a protected backup at once instead
+  of at some later restart, and says so. Settings that cannot be read back are ignored
+  instead of emptying the hub's.
+- **A refused restore left the other computer's settings behind**: when the music folder of
+  the backup does not exist on this machine nothing is changed any more. And a restore on
+  a hub that already had the library no longer says "0 tracks".
+- **The track editor lost what was being typed** when the lyrics were saved or fetched from
+  within it: title, date, genres and moods went back to the old values, and *Save* stored
+  those. The same happened to the album editor when a change arrived from the hub.
+- **Studio › Listen scrolled down by itself at every track change**, taking title, cover and
+  visualizer off the screen; Home did the same with its favourites. Those short lists no
+  longer move the page.
 - **Play sent twice paused the music.** *Play* from the car, a headset or the lock screen
   went through the play/pause button's code: a second *play* while the first one was still
   starting paused again, and one sent while the hub was away took back the first. Cars do

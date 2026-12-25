@@ -207,6 +207,8 @@ class ConnectGate {
   /** Hub asking for an access key, and why (phase `access-key`). */
   keyBase = $state("");
   keyReason = $state<AccessKeyReason>("required");
+  /** Table key of what led here, when `keyReason` does not say it (a restore). */
+  keyNotice = $state("");
   /** Opened from settings: the person may go back without a new key. */
   keyCancellable = $state(false);
   /** Phase to go back to once the key is accepted. */
@@ -218,10 +220,13 @@ class ConnectGate {
   }
 
   /** Show the access-key screen for `base` (empty = the page's own hub). */
-  requireKey(base: string, reason: AccessKeyReason) {
+  requireKey(base: string, reason: AccessKeyReason, noticeKey = "") {
+    // Already asking (a refused call got here first): only say why.
+    if (this.phase === "access-key" && noticeKey) this.keyNotice = noticeKey;
     if (this.phase === "access-key" || this.phase === "connect") return;
     this.keyBase = base;
     this.keyReason = reason;
+    this.keyNotice = noticeKey;
     this.keyCancellable = false;
     this.afterKey = this.phase === "probing" ? "app" : this.phase;
     this.phase = "access-key";
@@ -232,6 +237,7 @@ class ConnectGate {
     if (this.phase !== "app") return;
     this.keyBase = base;
     this.keyReason = "required";
+    this.keyNotice = "";
     this.keyCancellable = true;
     this.afterKey = "app";
     this.phase = "access-key";
@@ -349,6 +355,7 @@ class ConnectGate {
   private askKeyAtStart(base: string, reason: AccessKeyReason) {
     this.keyBase = base;
     this.keyReason = reason;
+    this.keyNotice = "";
     this.keyCancellable = false;
     this.afterKey = "app";
     this.phase = "access-key";

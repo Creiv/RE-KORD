@@ -33,6 +33,8 @@
   "hub.activity.download.failed": "Download fehlgeschlagen ({{kind}}): {{folder}} — {{ok}} ok, {{skipped}} übersprungen, {{failed}} fehlgeschlagen",
   "hub.activity.settings.updated": "Einstellungen aktualisiert",
   "hub.activity.restore.remoteAdminIgnored": "Die Einstellung für Systemvorgänge aus der Ferne im Backup wurde ignoriert (bleibt aus)",
+  "hub.activity.restore.accessKeyKept": "Zugangsschlüssel dieses Hubs beibehalten: Das Backup hatte keinen oder einen anderen",
+  "hub.activity.restore.accessKeyRestored": "Der Hub verlangt jetzt den Zugangsschlüssel des Backups",
   "hub.param.mode.full": "vollständig",
   "hub.param.mode.incremental": "inkrementell",
   "hub.param.kind.download_single": "Einzeltitel",

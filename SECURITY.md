@@ -46,8 +46,9 @@ are needed to ask for the key.
   no per-device revocation. To rotate it, set a new one in the panel (or change the variable
   and restart the hub); every client then asks for the new one.
 - **Where it lives:** a key set in the panel is kept only as its SHA-256 digest in
-  `settings.json` (`access_key_sha256`), so a backup carries the digest and a restore keeps
-  the hub protected. `REKORD_ACCESS_KEY`, when set, wins over the saved key and locks the
+  `settings.json` (`access_key_sha256`), so a backup carries the digest. A restore never
+  opens a protected hub: the key set on it stays, whatever the backup has. A hub without a
+  key takes the backup's and asks for it at once. `REKORD_ACCESS_KEY`, when set, wins over the saved key and locks the
   panel. If you lose a panel key, remove `access_key_sha256` from `settings.json` and
   restart, or set `REKORD_ACCESS_KEY`.
 - **Format and fail-closed start:** 32 to 256 characters from `A-Z a-z 0-9 . _ ~ -`

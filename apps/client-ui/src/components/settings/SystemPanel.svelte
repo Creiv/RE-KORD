@@ -3,6 +3,8 @@
   import { ActionRow, Button, Panel, Select, TextInput } from "@rekord/ui";
   import { api, type Track } from "../../lib/api";
   import { copyText } from "../../lib/clipboard";
+  import { getServerBaseUrl } from "../../lib/config";
+  import { confirmDialog } from "../../lib/confirm.svelte";
   import { connectGate } from "../../lib/connect.svelte";
   import { hubActivityMsg, hubKind } from "../../lib/hubText";
   import { fmtDate, t, tp } from "../../lib/i18n.svelte";
@@ -306,8 +308,15 @@
       j.restoreErr = t("settings.restoreZipErr");
       return;
     }
-    j.restoreBusy = true;
     j.restoreErr = "";
+    const sure = await confirmDialog({
+      title: t("settings.restoreConfirmTitle"),
+      message: t("settings.restoreConfirm", { name: file.name }),
+      confirmLabel: t("settings.restoreConfirmYes"),
+      danger: true,
+    });
+    if (!sure || j.restoreBusy) return;
+    j.restoreBusy = true;
     j.restoreOk = "";
     try {
       const data = await api.restoreBackup(file);
@@ -323,6 +332,12 @@
         favorites: tp("stats.favoriteCount", data.favorites ?? 0),
         playlists: tp("core.count.playlists", data.playlists ?? 0),
       });
+      if (data.access_key === "restored") {
+        // The hub was open, the backup's was not: from now on it wants that key.
+        // Accepting it reads the hub again.
+        connectGate.requireKey(getServerBaseUrl(), "required", "accessKey.noticeRestored");
+        return;
+      }
       await session.refreshAll();
       window.setTimeout(() => (j.restoreOk = ""), 8000);
     } catch (e) {

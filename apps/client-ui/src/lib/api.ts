@@ -846,6 +846,8 @@ export const api = {
         scanned_tracks?: number;
         album_meta_merged?: number;
         track_meta_merged?: number;
+        /** The hub's access key after the restore; absent when nothing changed. */
+        access_key?: "kept" | "restored";
         themeImported?: boolean;
         theme?: string | null;
         glassSurfaces?: boolean;
