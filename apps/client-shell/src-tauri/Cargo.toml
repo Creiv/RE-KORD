@@ -6,12 +6,17 @@ edition.workspace = true
 license.workspace = true
 
 [features]
-default = []
+default = ["scanner"]
 # "Server flavor": the desktop shell also starts the hub (rekord-core) in its own
-# thread, like the Electron "Server" app did. Off by default and never on phones:
-# on Android/iOS the dependencies below don't exist and the code is excluded.
+# thread, like the Electron "Server" app did. Off by default.
 #   pnpm build:client:server-flavor
 hub = ["dep:rekord-core", "dep:tokio", "dep:tracing"]
+# RE-KORD LITE for Android: the hub inside the phone app (src/lite.rs). Built with
+# --no-default-features, there is no other hub whose QR code it could read.
+#   scripts/android-build.sh --app lite
+lite = ["hub"]
+# The QR code of the hub, on phones.
+scanner = ["dep:tauri-plugin-barcode-scanner"]
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
@@ -23,21 +28,21 @@ tauri = { version = "2", features = [] }
 tauri-plugin-opener = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+rekord-core = { workspace = true, optional = true }
+tokio = { workspace = true, optional = true }
+tracing = { workspace = true, optional = true }
 
 # Reading the hub's QR code on first launch. Phone only: the plugin opens the
 # system camera and doesn't exist on desktop, so it isn't even among the
 # dependencies of the Linux/Windows binary.
 [target.'cfg(any(target_os = "android", target_os = "ios"))'.dependencies]
-tauri-plugin-barcode-scanner = "2"
+tauri-plugin-barcode-scanner = { version = "2", optional = true }
 
 [target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
 # Single window: a second launch brings the first one to the front.
 tauri-plugin-single-instance = "2"
 # "Save as" dialog for files generated in the page (backup, profile, theme).
 tauri-plugin-dialog = "2"
-rekord-core = { workspace = true, optional = true }
-tokio = { workspace = true, optional = true }
-tracing = { workspace = true, optional = true }
 
 # Native media controls (MPRIS, src/mpris.rs). Already in the tree through
 # tauri-plugin-single-instance: no new crates.
