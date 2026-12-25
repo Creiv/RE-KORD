@@ -308,7 +308,7 @@ A foreign origin gets `403 cross_origin_forbidden` on mutating methods and no `A
 
 `GET /api/v1/health` declares:
 
-- `version` — the hub version (workspace version, e.g. `5.4.0`);
+- `version` — the hub version (workspace version, e.g. `6.0.0`);
 - `apiVersion` — the `/api/v1` contract revision (`api::API_VERSION`, currently `1`); it only grows on a breaking change;
 - `minClientVersion` — the oldest client the hub accepts (`api::MIN_CLIENT_VERSION`);
 - `hubId` (hub ≥ 6.0) — 32 hex characters made up once per catalog database: the same at every address of the hub (LAN, tunnel) and after a restart, different on every hub, not in backups. Account ids (`default` first of all), track ids and revisions repeat from hub to hub: clients key what they keep by this id plus the account;

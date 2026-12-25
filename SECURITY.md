@@ -16,7 +16,8 @@ is available. Credit is given in the release notes unless you prefer otherwise.
 
 | Version | Supported |
 |---|---|
-| 5.x (RE-KORD 5, Rust / Tauri) | Yes |
+| 6.x | Yes |
+| 5.x | No; please update to 6.x: it installs over 5.x and keeps your data |
 | Legacy (Electron / Node, up to the legacy 5.0) | No; please upgrade |
 
 ## Security model

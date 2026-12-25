@@ -1,6 +1,6 @@
 # Architecture
 
-RE-KORD 5 is a Rust hub, a Svelte client and a Tauri 2 shell. It replaces the legacy
+RE-KORD is a Rust hub, a Svelte client and a Tauri 2 shell. It replaces the legacy
 React / Node / Electron / Capacitor app with one hub binary, one client codebase, and
 native shells that package that client for desktop and Android.
 

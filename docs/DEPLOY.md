@@ -124,8 +124,8 @@ YouTube video on a laptop) but is a 2.5 MB static file; set `REKORD_YTDLP_JS_RUN
 ## Linux, systemd
 
 ```bash
-tar -xzf RE-KORD-Server-5.4.0-linux-x64-headless.tar.gz
-cd RE-KORD-Server-5.4.0-linux-x64-headless
+tar -xzf RE-KORD-Server-6.0.0-linux-x64-headless.tar.gz
+cd RE-KORD-Server-6.0.0-linux-x64-headless
 sudo ./systemd/install.sh            # /opt/rekord, data in /var/lib/rekord, user "rekord"
 sudoedit /etc/default/rekord-server  # REKORD_MUSIC_ROOT, REKORD_BIND, ...
 sudo systemctl restart rekord-server
@@ -164,7 +164,7 @@ docker compose logs -f
 
 Compose pulls `ghcr.io/creiv/re-kord:latest`, published for amd64 and arm64 by the
 *Build Docker Image* workflow (`.github/workflows/docker.yml`) at every full release. Tags:
-`latest`, the version (`5.4.0`) and the release tag (`v5.1`); pin one in the compose file to
+`latest`, the version (`6.0.0`) and the release tag (`v6.0`); pin one in the compose file to
 stay on a release. Only a release moves `latest`: a run by hand from the Actions tab publishes
 the older release named in its *tag* field (run it from `main`), or a branch under the
 branch's name. Update with

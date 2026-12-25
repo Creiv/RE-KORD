@@ -31,9 +31,10 @@ game generated from your own tracks. Everything stays on your machine, and every
 your network can join in: desktop apps for Linux and Windows, an Android app, and any web
 browser.
 
-**RE-KORD 5** is a complete rewrite: a Rust hub, a Svelte client and Tauri apps replace the
-legacy React / Node / Electron app. It is faster and lighter, and it keeps your data: the
-first scan of your existing library imports everything automatically.
+Since version 5 RE-KORD is a complete rewrite: a Rust hub, a Svelte client and Tauri apps
+replace the legacy React / Node / Electron app. It is faster and lighter, and it keeps your
+data: the first scan of your existing library imports everything automatically. **RE-KORD 6**
+adds [RE-KORD LITE](#re-kord-lite), the Android app for the music on the phone.
 
 ## Screenshots
 
@@ -281,7 +282,8 @@ upgrading, deployment, architecture, API, Android, development.
 
 ## Roadmap
 
-- **After 6.0**: an OpenSubsonic-compatible API so existing third-party players can connect.
+- **After 6.0**: an OpenSubsonic-compatible API so existing third-party players can connect,
+  and RE-KORD PRO, the complete app for Android, with the hub and its downloads.
 - **Later, no timeline**: macOS packages (Server and Client) and a native iOS app in Swift.
   On iPhone and iPad today, use the web app over the tunnel (Safari › Add to Home Screen).
   Also on the list: ReplayGain and an equalizer, smart playlists, several music folders.
