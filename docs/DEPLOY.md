@@ -162,9 +162,11 @@ docker compose logs -f
 ```
 
 Compose pulls `ghcr.io/creiv/re-kord:latest`, published for amd64 and arm64 by the
-*Build Docker Image* workflow (`.github/workflows/docker.yml`) on every release tag (`v*`),
-or by hand from the Actions tab. Tags: `latest`, the version (`5.4.0`) and the release tag
-(`v5.1`); pin one in the compose file to stay on a release. Update with
+*Build Docker Image* workflow (`.github/workflows/docker.yml`) at every full release. Tags:
+`latest`, the version (`5.4.0`) and the release tag (`v5.1`); pin one in the compose file to
+stay on a release. Only a release moves `latest`: a run by hand from the Actions tab publishes
+the older release named in its *tag* field (run it from `main`), or a branch under the
+branch's name. Update with
 `docker compose pull && docker compose up -d`. To build locally instead, uncomment `build:`
 in `docker-compose.yml` and add `--build`.
 
