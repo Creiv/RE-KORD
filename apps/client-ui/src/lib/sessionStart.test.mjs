@@ -74,6 +74,15 @@ const scenarios = {
     assert.equal(readJson(QUEUE).updatedAt, NOW - 60_000, "nor is it a newer queue");
   },
 
+  "on the page that asks for the hub nothing is asked of the page's own address": async () => {
+    const page = new FakeHub(location.origin);
+    const { session } = await app();
+    for (const e of ["pageshow", "online", "offline", "focus"]) dispatchEvent(new Event(e));
+    await tick(5000);
+    assert.deepEqual(page.calls, []);
+    assert.equal(session.hubDown, false);
+  },
+
   "the queue is there before the address of the hub is settled, without asking it anything": async () => {
     const hub = new FakeHub(location.origin, { accounts: { default: library(5) } });
     lastSession();

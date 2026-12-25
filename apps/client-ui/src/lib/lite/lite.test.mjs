@@ -168,6 +168,43 @@ const scenarios = {
     assert.equal(phoneStorage.listenOnly, true);
   },
 
+  "while the hub inside starts, and on the first page, nobody is asked anything": async () => {
+    const hub = ownHub();
+    const page = new FakeHub(location.origin);
+    const android = phone({ access: "all" });
+    let answer;
+    const invoke = globalThis.__TAURI_INTERNALS__.invoke;
+    globalThis.__TAURI_INTERNALS__.invoke = (...args) =>
+      new Promise((resolve) => { answer = () => resolve(invoke(...args)); });
+    const { session } = await import("../session.svelte.ts");
+    session.bindPlayer();
+    session.bindWindow();
+    const first = await start();
+    const open = first.open();
+    const seen = () => ["pageshow", "online", "focus"].forEach((e) => dispatchEvent(new Event(e)));
+    seen();
+    await tick(5000);
+    answer();
+    assert.equal(await open, false);
+    seen();
+    await tick(5000);
+    assert.deepEqual(page.calls, [], "the page's own address is not a hub");
+    assert.equal(hub.count("GET /api/v1/library/albums"), 0, "no library yet");
+    assert.equal(await first.begin("all"), true);
+    void session.bootstrap();
+    await tick(5000);
+    for (const list of ["albums", "artists", "tracks-page"]) {
+      assert.equal(hub.count(`GET /api/v1/library/${list}`), 1, list);
+    }
+    assert.deepEqual(android.asked, ["hub"]);
+    // From here on coming back to the app is a reason to look.
+    await tick(60_000);
+    const before = hub.calls.length;
+    seen();
+    await tick(2000);
+    assert.ok(hub.calls.length > before);
+  },
+
   "Android closed the page behind its settings: the next one goes on by itself": async () => {
     const hub = ownHub();
     phone({ access: "all" });

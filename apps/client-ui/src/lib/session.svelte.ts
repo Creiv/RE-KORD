@@ -226,6 +226,8 @@ class ClientSession {
   /** Hub and account the lists, the queue and the preferences in use belong to (`hubScope.ts`). */
   boundKey = $state<string | null>(null);
   private boundScope: string | null = null;
+  /** The hub is chosen and the app has started (`bootstrap`). */
+  private booted = false;
   /**
    * Connection-level failure shown as a persistent banner. One-off operation
    * errors go to toasts instead: a banner that never clears itself would keep
@@ -1681,7 +1683,7 @@ class ClientSession {
       if (document.visibilityState === "visible") schedule();
     };
     const onOffline = () => {
-      if (networkGone()) this.markHubUnreachable();
+      if (this.booted && networkGone()) this.markHubUnreachable();
     };
     const onOnline = () => {
       // Probe at once instead of waiting for the backoff.
@@ -1763,6 +1765,9 @@ class ClientSession {
   }
 
   private async recoverNow() {
+    // Still looking for the hub, or asking for it: there is nothing to go back to, and
+    // the address in use is the page's own.
+    if (!this.booted) return;
     if (typeof document !== "undefined" && document.hidden) return;
     if (this.refreshing) return;
     if (networkGone()) {
@@ -1812,6 +1817,7 @@ class ClientSession {
    * hub's data as soon as it is in (`runRefresh`).
    */
   async bootstrap(maxWaitMs = edition.musicFolder ? FIRST_SCAN_MAX_MS : 90_000) {
+    this.booted = true;
     this.ensurePrefsSync();
     if (!edition.remoteHub) hubEvents.rebind();
     this.restoreOnDevice(true);
