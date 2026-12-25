@@ -80,10 +80,12 @@ class StandbyFailuresTest {
     fun aFileWithNothingInItIsNotASongThatPlayed() {
         failures.opening()
         failures.opened()
-        assertTrue(failures.endedEmpty(0L))
-        assertFalse("taken up near its end", failures.endedEmpty(200_000L))
+        assertTrue(failures.endedEmpty(0L, 210_000L))
+        assertTrue("not known how long", failures.endedEmpty(0L, 0L))
+        assertFalse("half a second is all there is", failures.endedEmpty(480L, 500L))
+        assertFalse("taken up near its end", failures.endedEmpty(200_000L, 210_000L))
         failures.plays(path(0))
-        assertFalse("a player that says 0 once it is over", failures.endedEmpty(0L))
+        assertFalse("a player that says 0 once it is over", failures.endedEmpty(0L, 210_000L))
     }
 
     @Test
@@ -99,6 +101,7 @@ class StandbyFailuresTest {
         failures.firstTry()
         do {
             n += 1
+            check(n < 100) { "tried for ever" }
             failures.opening()
             if (opens) failures.opened()
         } while (failures.retryDelayMs(file = false) != null)

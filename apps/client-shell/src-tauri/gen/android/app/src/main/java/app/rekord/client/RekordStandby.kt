@@ -189,8 +189,12 @@ class StandbyFailures {
         undecodable.remove(path)
     }
 
-    /** Over at [positionMs], before anything was heard: an empty or broken file. */
-    fun endedEmpty(positionMs: Long): Boolean = !heard && positionMs < EMPTY_MS
+    /**
+     * Over at [positionMs], before anything was heard: an empty or broken file, unless
+     * it is a song that lasts no longer ([durationMs], 0 = not known).
+     */
+    fun endedEmpty(positionMs: Long, durationMs: Long): Boolean =
+        !heard && positionMs < EMPTY_MS && durationMs !in 1L until EMPTY_MS
 
     /** It failed: wait this long and try it again, or null = give it up. */
     fun retryDelayMs(file: Boolean): Long? {
@@ -525,7 +529,7 @@ class RekordStandby(private val context: Context, private val onState: (NowPlayi
             }
             p.setOnCompletionListener {
                 if (player !== p) return@setOnCompletionListener
-                if (failures.endedEmpty(positionMs())) {
+                if (failures.endedEmpty(positionMs(), track.durationMs)) {
                     failed("over as soon as it started")
                     return@setOnCompletionListener
                 }
