@@ -55,6 +55,7 @@ import {
   type UserPrefs,
 } from "./userPrefs";
 import { SyncBaseStore } from "./syncBase";
+import { movedUserFields, movedValue, movesAhead, trackMoves, type TrackMoves } from "./trackMoves";
 import {
   agreedBase,
   changedUserFields,
@@ -801,6 +802,7 @@ class ClientSession {
       this.clearPendingUserStatePush();
     }
     const account = accountKey();
+    const held = this.movedPaths;
     let remote: UserStatePayload;
     try {
       remote = await api.getUserState();
@@ -817,7 +819,57 @@ class ClientSession {
       rebase: !opts?.skipFlush,
       legacyQueue: true,
     });
+    if (held && held === this.movedPaths) this.settleMovedPrefs(held, syncedFieldsOf(remote));
     if (pending) this.pushUserStateDebounced();
+  }
+
+  /**
+   * Files renamed or moved on the hub (same track, new path): lists on screen,
+   * the queue and what sounds go on under the new paths. Counts, moods and the
+   * like were moved by the hub itself and come with its state: moving them here
+   * too, before that arrives, would count every play twice.
+   */
+  private followMoves(moves: TrackMoves, hubDone: boolean, catalog: Iterable<Track>) {
+    if (!moves.size) return;
+    const follow = (list: Track[]) =>
+      list.some((t) => moves.has(t.rel_path))
+        ? list.map((t) => ({ ...t, rel_path: moves.get(t.rel_path) ?? t.rel_path }))
+        : list;
+    this.favorites = follow(this.favorites);
+    this.tracks = follow(this.tracks);
+    this.playlistTracks = follow(this.playlistTracks);
+    player.moveTracks(moves);
+    // A queue still to be sent goes with the paths of now.
+    for (const key of ["queue", "queueCursor"]) {
+      const next = movedValue(this.syncedSettings[key], moves);
+      if (!this.dirtySettingKeys.has(key) || next === this.syncedSettings[key]) continue;
+      this.setSyncedSetting(key, next);
+    }
+    const left = new Map(moves);
+    for (const [from, to] of this.movedPaths?.moves ?? []) left.set(from, moves.get(to) ?? to);
+    // A path in use again belongs to another file: what is kept there is its own.
+    for (const track of catalog) left.delete(track.rel_path);
+    if (!left.size) return;
+    this.movedPaths = { moves: left, hubDone };
+    void this.pullUserState();
+  }
+
+  /** Moves the account's data may still have to follow; null: none. */
+  private movedPaths: { moves: TrackMoves; hubDone: boolean } | null = null;
+
+  /**
+   * The hub's state is in: what is still on an old path was counted or chosen
+   * here before this device knew of the move, and joins the rest now.
+   */
+  private settleMovedPrefs(held: { moves: TrackMoves; hubDone: boolean }, remote: SyncedUserFields) {
+    const ahead = held.hubDone ? null : movesAhead(remote, held.moves);
+    this.movedPaths = ahead?.size ? { moves: ahead, hubDone: false } : null;
+    const moves = new Map([...held.moves].filter(([from]) => !ahead?.has(from)));
+    const fields = fieldsFromPrefs(loadUserPrefs());
+    const next = movedUserFields(fields, moves);
+    if (next === fields) return;
+    patchUserPrefs(next);
+    player.reloadExclusionsFromPrefs();
   }
 
   /**
@@ -1361,6 +1413,7 @@ class ClientSession {
   private bindAccountState(accountId: string) {
     player.bindAccount(accountId);
     this.pendingLegacyQueue = null;
+    this.movedPaths = null;
     this.catalogLoad = null;
     this.catalogTracks = [];
     this.catalogRevision = null;
@@ -1772,6 +1825,7 @@ class ClientSession {
    */
   private async pageCatalogTracks(account: string) {
     const pageSize = 1000;
+    const before = this.catalogTracks;
     const first = await api.tracksPage(pageSize, 0);
     if (account !== accountKey()) return;
     let items = first.items.slice();
@@ -1785,6 +1839,8 @@ class ClientSession {
       this.catalogTracks = items;
     }
     this.catalogLoaded = true;
+    // Moved while this device was away: the queue it kept has the old paths.
+    this.followMoves(trackMoves([...before, ...player.queue], items, () => true), false, items);
     try {
       const cursor = await api.libraryChanges(null);
       if (account !== accountKey()) return;
@@ -1826,8 +1882,12 @@ class ClientSession {
     const byPath = new Map(
       this.catalogTracks.map((track) => [track.rel_path, track]),
     );
+    const removed = new Set(changes.removed);
+    const known = [...byPath.values(), ...player.queue, ...this.playlistTracks, ...this.favorites];
+    const moves = trackMoves(known, changes.updated, (rel) => removed.has(rel));
     for (const rel of changes.removed) byPath.delete(rel);
     for (const track of changes.updated) byPath.set(track.rel_path, track);
+    this.followMoves(moves, !changes.scanning, byPath.values());
     // Edited tracks (here, in Studio or on another client) also reach the
     // lists on screen and the player queue / bar / OS media controls.
     if (changes.updated.length) {

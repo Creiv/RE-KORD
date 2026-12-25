@@ -1,6 +1,7 @@
 import { isAccessKeyRefused } from "./accessKey";
 import { getSelectedAccountId } from "./account";
 import { getServerBaseUrl, markNeedsTranscode, mediaUrl } from "./config";
+import { trackMoves, type TrackMoves } from "./trackMoves";
 import { ApiError, api, coverUrlFor, type Track } from "./api";
 import {
   constantLevel,
@@ -823,6 +824,12 @@ class PlayerController {
       const src = audio.getAttribute("src");
       if (!src) return;
       const cur = this.current;
+      if (ix === this.active && this.holdsCurrent(audio) && this.movedSrc.has(src)) {
+        // Its file changed path meanwhile, the address it was loaded from is
+        // gone: go on from the new one.
+        void this.reloadCurrentAt(this.resumePoint(), this.wantsPlay());
+        return;
+      }
       if (ix !== this.active || !cur || src !== mediaUrl(cur.rel_path)) {
         // A warm-up of the next track failed: forget it, the real load retries.
         if (ix !== this.active && this.prefetchedRelPath && src === mediaUrl(this.prefetchedRelPath)) {
@@ -1253,7 +1260,7 @@ class PlayerController {
       this.restorePosition = time >= 1 ? { relPath: cur.rel_path, time } : null;
       this.currentTime = time;
       this.emitProgress();
-      a.src = mediaUrl(cur.rel_path);
+      this.setSrc(a, mediaUrl(cur.rel_path));
       a.load();
       if (!play) {
         this.emit();
@@ -1378,10 +1385,10 @@ class PlayerController {
     const gen = ++this.loadGen;
     const a = this.activeAudio();
     const url = mediaUrl(cur.rel_path);
-    if (a.getAttribute("src") !== url) {
+    if (!this.holdsCurrent(a)) {
       this.prefetchedRelPath = null;
       a.loop = this.loopsCurrent();
-      a.src = url;
+      this.setSrc(a, url);
       a.load();
       await this.waitForAudioReady(a, 8000, this.knownDuration(cur) > 0);
       if (gen !== this.loadGen || this.remote) return;
@@ -1647,7 +1654,10 @@ class PlayerController {
    */
   private takeOverFromShell(d: { path?: string; time?: number; playing?: boolean; played?: string[] }) {
     forgetNativeQueue();
-    for (const path of d.played ?? []) {
+    // The shell may still name files by the path they had before a move.
+    d = { ...d, path: d.path && (this.lastMoves.get(d.path) ?? d.path) };
+    for (const played of d.played ?? []) {
+      const path = this.lastMoves.get(played) ?? played;
       const track = this.queue.find((t) => t.rel_path === path);
       if (track) this.bumpPlayCount(track);
     }
@@ -1799,7 +1809,10 @@ class PlayerController {
     // Never tear down a live listening session (refresh races, duplicate restore).
     if (this.playing || this.queue.length > 0) return false;
     const byPath = new Map(catalog.map((t) => [t.rel_path, t]));
-    const tracks = snapshot.map((t) => byPath.get(t.rel_path) ?? t);
+    // Saved before their files were moved on the hub.
+    const moves = trackMoves(snapshot, catalog, () => true);
+    const to = (path: string) => moves.get(path) ?? path;
+    const tracks = snapshot.map((t) => byPath.get(to(t.rel_path)) ?? t);
     const index = Math.max(0, Math.min(currentIndex, tracks.length - 1));
 
     this.restoringSession = true;
@@ -1818,7 +1831,8 @@ class PlayerController {
       if (track) {
         const audio = this.activeAudio();
         audio.loop = this.loopsCurrent();
-        const pos = position ?? loadPersistedPosition(this.boundAccount);
+        const saved = position ?? loadPersistedPosition(this.boundAccount);
+        const pos = saved && { relPath: to(saved.relPath), time: saved.time };
         // The hub's duration is the seek bar's length at once (no wait on the file).
         if (track.duration_ms > 0) this.duration = track.duration_ms / 1000;
         const at =
@@ -1830,7 +1844,7 @@ class PlayerController {
           // Show it at once; the element seeks when metadata arrives.
           this.currentTime = at;
         }
-        audio.src = mediaUrl(track.rel_path);
+        this.setSrc(audio, mediaUrl(track.rel_path));
         this.updateMediaSession(track);
       }
       this.lastQueueListSig = this.queueListSig();
@@ -2537,7 +2551,7 @@ class PlayerController {
     const other = this.inactiveDeck();
     let match: HTMLAudioElement | null = null;
     for (const el of [active, other]) {
-      if (el.getAttribute("src") !== src) continue;
+      if (el.getAttribute("src") !== src && !this.holds(el, relPath)) continue;
       if (!match || (match.paused && !el.paused)) match = el;
     }
     return match;
@@ -3020,6 +3034,72 @@ class PlayerController {
     return true;
   }
 
+  /**
+   * Files renamed or moved on the hub: their tracks go on under the new paths.
+   * What sounds is not touched, and the queue is not a new one (same date, no
+   * hub sync: the hub moves the copy it keeps by itself).
+   */
+  moveTracks(moves: TrackMoves) {
+    this.lastMoves = moves;
+    if (![...this.queue, ...this.privateQueue].some((t) => moves.has(t.rel_path))) return;
+    const to = (path: string) => moves.get(path) ?? path;
+    const moveAll = (list: Track[]) =>
+      list.map((t) => (moves.has(t.rel_path) ? { ...t, rel_path: to(t.rel_path) } : t));
+    const saved = this.queueListSig() === this.lastQueueListSig;
+    const cur = this.current;
+    const loading = !!cur && moves.has(cur.rel_path) && !this.remote && !this.holdsCurrent(this.activeAudio());
+
+    const onDeck = [this.deck0, this.deck1].map((el) => this.trackOnDeck(el)?.rel_path);
+    const from = new Map<string, string>();
+    for (const [i, el] of [this.deck0, this.deck1].entries()) {
+      const path = onDeck[i];
+      const src = el.getAttribute("src");
+      if (!src || !path) continue;
+      if (el !== this.activeAudio() && !this.crossfadeBusy) {
+        // Warmed up from an address that is gone: not good for a whole track.
+        if (!moves.has(path)) continue;
+        el.removeAttribute("src");
+        void el.load();
+      } else if (moves.has(path) || this.movedSrc.has(src)) {
+        from.set(src, to(path));
+      }
+    }
+    this.movedSrc = from;
+
+    this.queue = moveAll(this.queue);
+    this.privateQueue = moveAll(this.privateQueue);
+    this.manualQueuedPaths = new Set([...this.manualQueuedPaths].map(to));
+    if (this.prefetchedRelPath) this.prefetchedRelPath = to(this.prefetchedRelPath);
+    if (this.halfListenPath) this.halfListenPath = to(this.halfListenPath);
+    for (const at of [this.restorePosition, this.startAtNext, this.outage, this.networkReloads]) {
+      if (at) at.relPath = to(at.relPath);
+    }
+    const refused = this.crossfadeRefused;
+    if (refused) this.crossfadeRefused = { from: to(refused.from), to: to(refused.to) };
+
+    if (saved) {
+      this.lastQueueListSig = this.queueListSig();
+      this.lastPersistFirst = this.queue[0]?.rel_path ?? "";
+      this.lastPersistCurrent = this.current?.rel_path ?? "";
+    }
+    if (!this.persistSuspended) {
+      savePersistedSessionQueue(this.boundAccount, this.queue, this.index, this.queueUpdatedAt);
+      const pos = loadPersistedPosition(this.boundAccount);
+      if (pos && moves.has(pos.relPath)) {
+        savePersistedPosition(this.boundAccount, { ...pos, relPath: to(pos.relPath) });
+      }
+    }
+    this.syncNativeQueue();
+    if (this.current !== cur) this.updateMediaSession(this.current);
+    this.emit();
+    if (loading) {
+      // Asked for a moment ago and still loading from the old address.
+      const at = this.resumePoint();
+      this.startAtNext = at > 0 ? { relPath: this.current!.rel_path, time: at } : null;
+      void this.loadCurrent(this.wantsPlay());
+    }
+  }
+
   /** For files gone from disk: the same path can sit in the queue more than once. */
   removeFromQueueByRelPath(relPath: string) {
     for (;;) {
@@ -3142,7 +3222,7 @@ class PlayerController {
       const resume = this.resumeGraphForPlay();
       if (resume) await resume;
       // Restored session with no source yet (e.g. the deck was reset).
-      if (!a.src && this.current) a.src = mediaUrl(this.current.rel_path);
+      if (!a.src && this.current) this.setSrc(a, mediaUrl(this.current.rel_path));
       await a.play();
     } catch (e) {
       this.playing = false;
@@ -3423,10 +3503,30 @@ class PlayerController {
     return track && track.duration_ms > 0 ? track.duration_ms / 1000 : 0;
   }
 
+  /**
+   * Addresses decks were loaded from, whose file has another path since (see
+   * `moveTracks`): what sounds goes on under the new one.
+   */
+  private movedSrc = new Map<string, string>();
+  private lastMoves: TrackMoves = new Map();
+
+  private setSrc(audio: HTMLAudioElement, url: string) {
+    this.movedSrc.delete(url);
+    audio.src = url;
+  }
+
+  /** `audio` is loaded with this track, also from the address it had before a move. */
+  private holds(audio: HTMLAudioElement, relPath: string): boolean {
+    const src = audio.getAttribute("src");
+    if (!src) return false;
+    const moved = this.movedSrc.get(src);
+    return moved ? moved === relPath : src === mediaUrl(relPath);
+  }
+
   /** `audio` is loaded with the current track (not the previous one, not empty). */
   private holdsCurrent(audio: HTMLAudioElement): boolean {
     const cur = this.current;
-    return !!cur && audio.getAttribute("src") === mediaUrl(cur.rel_path);
+    return !!cur && this.holds(audio, cur.rel_path);
   }
 
   /** The queued track `audio` is loaded with, if any. */
@@ -3434,8 +3534,8 @@ class PlayerController {
     const src = audio.getAttribute("src");
     if (!src) return null;
     const cur = this.current;
-    if (cur && mediaUrl(cur.rel_path) === src) return cur;
-    return this.queue.find((t) => mediaUrl(t.rel_path) === src) ?? null;
+    if (cur && this.holdsCurrent(audio)) return cur;
+    return this.queue.find((t) => this.holds(audio, t.rel_path)) ?? null;
   }
 
   /**
@@ -3461,7 +3561,7 @@ class PlayerController {
   private deckReadyWith(el: HTMLAudioElement, path: string): boolean {
     return (
       this.prefetchedRelPath === path &&
-      el.getAttribute("src") === mediaUrl(path) &&
+      this.holds(el, path) &&
       this.audioReadyEnough(el)
     );
   }
@@ -3489,9 +3589,9 @@ class PlayerController {
     const path = nextTr.rel_path;
     const inEl = this.inactiveDeck();
     if (this.deckReadyWith(inEl, path)) return;
-    if (this.prefetchedRelPath !== path || inEl.getAttribute("src") !== mediaUrl(path)) {
+    if (this.prefetchedRelPath !== path || !this.holds(inEl, path)) {
       this.prefetchedRelPath = path;
-      inEl.src = mediaUrl(path);
+      this.setSrc(inEl, mediaUrl(path));
       inEl.load();
     }
   }
@@ -3697,9 +3797,8 @@ class PlayerController {
     // Reuse warm inactive deck when possible; otherwise bind now.
     // Never await canplay here — that ate the fade window and broke seamless.
     const path = nextTr.rel_path;
-    const url = mediaUrl(path);
-    if (this.prefetchedRelPath !== path || inEl.getAttribute("src") !== url) {
-      inEl.src = url;
+    if (this.prefetchedRelPath !== path || !this.holds(inEl, path)) {
+      this.setSrc(inEl, mediaUrl(path));
       inEl.load();
       this.prefetchedRelPath = path;
     }
@@ -3846,7 +3945,7 @@ class PlayerController {
     const alreadyBuffered = this.deckReadyWith(inEl, path);
     if (!alreadyBuffered) {
       this.prefetchedRelPath = path;
-      inEl.src = url;
+      this.setSrc(inEl, url);
       inEl.load();
     }
 
@@ -3892,7 +3991,7 @@ class PlayerController {
         inEl.removeAttribute("src");
         void inEl.load();
         outEl.loop = this.loopsCurrent();
-        outEl.src = url;
+        this.setSrc(outEl, url);
         if (autoplayNow()) {
           try {
             const resume = this.resumeGraphForPlay();
