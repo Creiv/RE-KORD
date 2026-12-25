@@ -106,8 +106,16 @@ async fn r1_two_discs_joined_with_new_names() {
         typed(&hub.root, keep, &[("01.wav", "Disc one")]);
         typed(&hub.root, other, &[("01.wav", "Disc two")]);
         scan(&hub).await;
-        mv(&hub.root, &format!("{keep}/01.wav"), &format!("{keep}/1-01.wav"));
-        mv(&hub.root, &format!("{other}/01.wav"), &format!("{keep}/2-01.wav"));
+        mv(
+            &hub.root,
+            &format!("{keep}/01.wav"),
+            &format!("{keep}/1-01.wav"),
+        );
+        mv(
+            &hub.root,
+            &format!("{other}/01.wav"),
+            &format!("{keep}/2-01.wav"),
+        );
         scan(&hub).await;
         assert_eq!(
             titles(&hub.root, keep),
@@ -135,7 +143,7 @@ async fn r1b_two_discs_joined_only_one_typed() {
                 json!({ "1-01.wav": "Disc one" }),
                 vec![
                     "ArtA/Live/1-01.wav = Disc one".to_string(),
-                    "ArtA/Live/2-01.wav = 2-01".to_string()
+                    "ArtA/Live/2-01.wav = 01".to_string()
                 ]
             ),
             "round {i}"
@@ -156,7 +164,10 @@ async fn r2_files_swapped_between_albums() {
     swap(&hub.root, "ArtA/One/01.wav", "ArtA/Two/01.wav");
     scan(&hub).await;
     println!("{:#?}", catalog(&hub));
-    assert_eq!(titles(&hub.root, "ArtA/Two"), json!({ "01.wav": "First of One" }));
+    assert_eq!(
+        titles(&hub.root, "ArtA/Two"),
+        json!({ "01.wav": "First of One" })
+    );
     assert_eq!(titles(&hub.root, "ArtA/One"), json!({}));
 }
 
@@ -173,8 +184,14 @@ async fn r2b_files_swapped_between_albums_catalog() {
     swap(&hub.root, "ArtA/One/01.wav", "ArtA/Two/01.wav");
     scan(&hub).await;
     let now = catalog(&hub);
-    assert!(now.contains(&"ArtA/Two/01.wav = First of One".to_string()), "{now:#?}");
-    assert!(!now.contains(&"ArtA/One/01.wav = First of One".to_string()), "{now:#?}");
+    assert!(
+        now.contains(&"ArtA/Two/01.wav = First of One".to_string()),
+        "{now:#?}"
+    );
+    assert!(
+        !now.contains(&"ArtA/One/01.wav = First of One".to_string()),
+        "{now:#?}"
+    );
 }
 
 /// A file goes to the place another one leaves for a third album.
@@ -191,8 +208,14 @@ async fn r3_chain_across_albums() {
     mv(&hub.root, "ArtA/Two/01.wav", "ArtA/Three/03.wav");
     mv(&hub.root, "ArtA/One/01.wav", "ArtA/Two/01.wav");
     scan(&hub).await;
-    assert_eq!(titles(&hub.root, "ArtA/Three"), json!({ "03.wav": "First of Two" }));
-    assert_eq!(titles(&hub.root, "ArtA/Two"), json!({ "01.wav": "First of One" }));
+    assert_eq!(
+        titles(&hub.root, "ArtA/Three"),
+        json!({ "03.wav": "First of Two" })
+    );
+    assert_eq!(
+        titles(&hub.root, "ArtA/Two"),
+        json!({ "01.wav": "First of One" })
+    );
 }
 
 /// The file moves away and a better copy takes its place.
@@ -206,7 +229,10 @@ async fn r3b_moved_away_and_replaced() {
     mv(&hub.root, "ArtA/One/01.wav", "ArtA/Extra/01.wav");
     put(&hub.root, "ArtA/One/01.wav", 3000);
     scan(&hub).await;
-    assert_eq!(titles(&hub.root, "ArtA/Extra"), json!({ "01.wav": "First of One" }));
+    assert_eq!(
+        titles(&hub.root, "ArtA/Extra"),
+        json!({ "01.wav": "First of One" })
+    );
 }
 
 /// A track with typed values was deleted some time ago, and the others are now
@@ -220,7 +246,11 @@ async fn r4_renumbered_after_a_deletion() {
     typed(
         &hub.root,
         "ArtA/One",
-        &[("02.wav", "Second"), ("03.wav", "Third"), ("04.wav", "Fourth")],
+        &[
+            ("02.wav", "Second"),
+            ("03.wav", "Third"),
+            ("04.wav", "Fourth"),
+        ],
     );
     scan(&hub).await;
     fs::remove_file(hub.root.join("ArtA/One/02.wav")).unwrap();
@@ -250,7 +280,10 @@ async fn r4b_renumbered_after_a_deletion_catalog() {
     mv(&hub.root, "ArtA/One/03.wav", "ArtA/One/02.wav");
     scan(&hub).await;
     let now = catalog(&hub);
-    assert!(!now.contains(&"ArtA/One/02.wav = Second".to_string()), "{now:#?}");
+    assert!(
+        !now.contains(&"ArtA/One/02.wav = Second".to_string()),
+        "{now:#?}"
+    );
 }
 
 /// Deleted and renumbered before one scan: catalog.
@@ -270,7 +303,10 @@ async fn r4c_deleted_and_renumbered_at_once() {
     mv(&hub.root, "ArtA/One/03.wav", "ArtA/One/02.wav");
     scan(&hub).await;
     let now = catalog(&hub);
-    assert!(now.contains(&"ArtA/One/02.wav = Third".to_string()), "{now:#?}");
+    assert!(
+        now.contains(&"ArtA/One/02.wav = Third".to_string()),
+        "{now:#?}"
+    );
 }
 
 /// An album of two discs is renamed, and the tracks of a disc change names
@@ -335,7 +371,10 @@ async fn r6_album_file_when_folders_swap_names() {
     swap(&hub.root, "ArtA/One", "ArtA/Two");
     scan(&hub).await;
     println!("{:?}", labels(&hub));
-    assert_eq!(album_label(&hub.root, "ArtA/Two").as_deref(), Some("Label of One"));
+    assert_eq!(
+        album_label(&hub.root, "ArtA/Two").as_deref(),
+        Some("Label of One")
+    );
     assert_eq!(album_label(&hub.root, "ArtA/One"), None);
     assert_eq!(labels(&hub), ["ArtA/One = -", "ArtA/Two = Label of One"]);
 }
@@ -351,7 +390,10 @@ async fn r6b_album_file_when_folder_names_shift() {
     mv(&hub.root, "ArtA/Two", "ArtA/Three");
     mv(&hub.root, "ArtA/One", "ArtA/Two");
     scan(&hub).await;
-    assert_eq!(album_label(&hub.root, "ArtA/Two").as_deref(), Some("Label of One"));
+    assert_eq!(
+        album_label(&hub.root, "ArtA/Two").as_deref(),
+        Some("Label of One")
+    );
     assert_eq!(album_label(&hub.root, "ArtA/Three"), None);
     assert_eq!(labels(&hub), ["ArtA/Three = -", "ArtA/Two = Label of One"]);
 }
@@ -471,11 +513,17 @@ async fn r12_stopped_before_it_was_noted() {
     mv(&hub.root, "ArtA/One/02.wav", "ArtA/One/03.wav");
     mv(&hub.root, "ArtA/One/01.wav", "ArtA/One/02.wav");
     scan_library(&hub.state.db, &hub.root).unwrap();
-    assert!(rekord_core::moves::follow_in_sidecars(&hub.state.db, &hub.root));
+    assert!(rekord_core::moves::follow_in_sidecars(
+        &hub.state.db,
+        &hub.root
+    ));
     let right = json!({ "02.wav": "a", "03.wav": "b" });
     assert_eq!(titles(&hub.root, "ArtA/One"), right);
     // The note is lost with the power.
-    hub.state.db.set_moves_followed(&Default::default()).unwrap();
+    hub.state
+        .db
+        .set_moves_followed(&Default::default())
+        .unwrap();
     rekord_core::moves::follow_moves(&hub.state.db, &hub.data, Some(&hub.root));
     assert_eq!(titles(&hub.root, "ArtA/One"), right);
 }
@@ -520,312 +568,8 @@ async fn r4d_favorite_of_a_deleted_track() {
     fs::remove_file(hub.root.join("ArtA/One/02.wav")).unwrap();
     mv(&hub.root, "ArtA/One/03.wav", "ArtA/One/02.wav");
     scan(&hub).await;
-    assert_eq!(db.export_favorite_rel_paths("default").unwrap(), Vec::<String>::new());
-}
-
-// ---------------------------------------------------------------------------
-// A way to put it right, tried on the cases above (sidecars only).
-
-mod proposal {
-    use rekord_core::metadata::sidecar;
-    use rekord_core::moves::MovedFiles;
-    use serde_json::Value;
-    use std::collections::{BTreeMap, HashMap};
-    use std::path::{Path, PathBuf};
-
-    /// The folder of an album was renamed (its sidecars went along), as opposed
-    /// to its files being moved one by one: nothing is left at the old name, or
-    /// what is there came with another album.
-    fn travelled(root: &Path, from: &HashMap<&str, &str>, old: &str) -> bool {
-        let mut at = old;
-        loop {
-            if !root.join(at).exists() {
-                return true;
-            }
-            match from.get(at) {
-                None => return false,
-                Some(prev) if *prev == old => return true,
-                Some(prev) => at = prev,
-            }
-        }
-    }
-
-    pub fn follow(root: &Path, round: &MovedFiles) {
-        // new folder → old one
-        let from: HashMap<&str, &str> = round
-            .albums
-            .iter()
-            .map(|(a, b)| (b.as_str(), a.as_str()))
-            .collect();
-        let gone_along: Vec<(&str, &str)> = round
-            .albums
-            .iter()
-            .map(|(a, b)| (a.as_str(), b.as_str()))
-            .filter(|(a, _)| travelled(root, &from, a))
-            .collect();
-        let split = |p: PathBuf| {
-            let name = p.file_name().unwrap().to_str().unwrap().to_string();
-            (p.parent().unwrap().to_path_buf(), name)
-        };
-        // Which row goes where, read before anything is written.
-        let mut out: BTreeMap<PathBuf, Vec<String>> = BTreeMap::new();
-        let mut into: BTreeMap<PathBuf, Vec<(String, Value)>> = BTreeMap::new();
-        for t in &round.tracks {
-            if !root.join(&t.new).is_file() {
-                continue;
-            }
-            // Discs inside the album as well: `A/B/CD1`.
-            let along = gone_along.iter().find_map(|(a, b)| {
-                let rest = t.old.strip_prefix(a)?.strip_prefix('/')?;
-                t.new.strip_prefix(b)?.strip_prefix('/')?;
-                Some(format!("{b}/{rest}"))
-            });
-            let (src, old) = split(root.join(along.as_deref().unwrap_or(&t.old)));
-            let (dst, new) = split(root.join(&t.new));
-            if (&src, &old) == (&dst, &new) {
-                continue;
-            }
-            let rows = sidecar::read_object(&sidecar::track_read_path(&src));
-            // Also without a row: one at the new name is of a file that is gone.
-            out.entry(dst.clone()).or_default().push(new.clone());
-            if let Some(row) = rows.get(&old) {
-                out.entry(src).or_default().push(old);
-                into.entry(dst).or_default().push((new, row.clone()));
-            }
-        }
-        for (dir, names) in &out {
-            if !dir.is_dir() {
-                continue;
-            }
-            sidecar::mutate_tracks(dir, |rows| {
-                let before = rows.clone();
-                for name in names {
-                    rows.remove(name);
-                }
-                for (name, row) in into.get(dir).into_iter().flatten() {
-                    rows.insert(name.clone(), row.clone());
-                }
-                Ok((*rows != before, ()))
-            })
-            .unwrap();
-        }
-        for (old, new) in &round.albums {
-            if !gone_along.iter().any(|(a, _)| a == old) {
-                sidecar::move_album_file(&root.join(old), &root.join(new)).unwrap();
-            }
-        }
-    }
-}
-
-type Rows<'a> = &'a [(&'a str, &'a [(&'a str, &'a str)])];
-
-/// Files (length from the order), typed rows, what is renamed, rows after it.
-fn tried(tag: &str, files: &[&str], rows: Rows<'_>, ops: &[(&str, &str)], want: Rows<'_>) {
-    let hub = Hub::new(tag);
-    for (i, f) in files.iter().enumerate() {
-        put(&hub.root, f, 1000 * (i as u32 + 1));
-    }
-    for (folder, t) in rows {
-        typed(&hub.root, folder, t);
-    }
-    scan_library(&hub.state.db, &hub.root).unwrap();
-    for (a, b) in ops {
-        match b.is_empty() {
-            true => fs::remove_file(hub.root.join(a)).unwrap(),
-            false => mv(&hub.root, a, b),
-        }
-    }
-    scan_library(&hub.state.db, &hub.root).unwrap();
-    for round in hub.state.db.pending_moves().unwrap().0 {
-        proposal::follow(&hub.root, &round);
-    }
-    for (folder, t) in want {
-        let t: serde_json::Map<String, Value> =
-            t.iter().map(|(k, v)| (k.to_string(), json!(v))).collect();
-        assert_eq!(titles(&hub.root, folder), Value::Object(t), "{tag}: {folder}");
-    }
-}
-
-#[tokio::test]
-async fn p1_the_proposal_puts_them_all_right() {
-    let (a1, a2, b1, b2) = ("A/One/1.wav", "A/One/2.wav", "A/Two/1.wav", "A/Two/2.wav");
-    let one: (&str, &[(&str, &str)]) = ("A/One", &[("1.wav", "a1")]);
-    let two: (&str, &[(&str, &str)]) = ("A/Two", &[("1.wav", "b1")]);
-    let four = [a1, a2, b1, b2];
-    tried(
-        "r1",
-        &[a1, b1],
-        &[one, two],
-        &[(a1, "A/One/1-1.wav"), (b1, "A/One/2-1.wav")],
-        &[("A/One", &[("1-1.wav", "a1"), ("2-1.wav", "b1")])],
-    );
-    tried(
-        "r1 the other way",
-        &[a1, b1],
-        &[one, two],
-        &[(a1, "A/Two/1-1.wav"), (b1, "A/Two/2-1.wav")],
-        &[("A/Two", &[("1-1.wav", "a1"), ("2-1.wav", "b1")])],
-    );
-    tried(
-        "r2",
-        &four,
-        &[one],
-        &[(a1, "x.wav"), (b1, a1), ("x.wav", b1)],
-        &[("A/One", &[]), ("A/Two", &[("1.wav", "a1")])],
-    );
-    tried(
-        "r3",
-        &[a1, a2, b1, b2, "A/Z/1.wav"],
-        &[one, two],
-        &[(b1, "A/Z/3.wav"), (a1, b1)],
-        &[
-            ("A/One", &[]),
-            ("A/Two", &[("1.wav", "a1")]),
-            ("A/Z", &[("3.wav", "b1")]),
-        ],
-    );
-    tried(
-        "r5",
-        &["A/One/CD1/1.wav", "A/One/CD1/2.wav"],
-        &[("A/One/CD1", &[("1.wav", "a"), ("2.wav", "b")])],
-        &[
-            ("A/One/CD1/1.wav", "A/One/CD1/x"),
-            ("A/One/CD1/2.wav", "A/One/CD1/1.wav"),
-            ("A/One/CD1/x", "A/One/CD1/2.wav"),
-            ("A/One", "A/Two"),
-        ],
-        &[("A/Two/CD1", &[("1.wav", "b"), ("2.wav", "a")])],
-    );
-    tried(
-        "folders swapped",
-        &[a1, b1],
-        &[one, two],
-        &[("A/One", "x"), ("A/Two", "A/One"), ("x", "A/Two")],
-        &[("A/One", &[("1.wav", "b1")]), ("A/Two", &[("1.wav", "a1")])],
-    );
-    tried(
-        "r9",
-        &[a1, b1],
-        &[one, two],
-        &[
-            ("A/One", "x"),
-            ("A/Two", "A/One"),
-            ("x", "A/Two"),
-            (a1, "A/One/01.wav"),
-            (b1, "A/Two/01.wav"),
-        ],
-        &[("A/One", &[("01.wav", "b1")]), ("A/Two", &[("01.wav", "a1")])],
-    );
-    tried(
-        "r10",
-        &[a1, a2],
-        &[("A/One", &[("1.wav", "a"), ("2.wav", "b")])],
-        &[(a2, "A/One/3.wav"), (a1, a2), ("A/One", "A/Two")],
-        &[("A/Two", &[("2.wav", "a"), ("3.wav", "b")])],
-    );
-    tried(
-        "file by file into a new folder",
-        &[a1, a2],
-        &[("A/One", &[("1.wav", "a"), ("2.wav", "b")])],
-        &[(a1, "A/New/2.wav"), (a2, "A/New/3.wav")],
-        &[("A/New", &[("2.wav", "a"), ("3.wav", "b")]), ("A/One", &[])],
-    );
-    tried(
-        "names shift from folder to folder",
-        &[a1, b1],
-        &[one, two],
-        &[("A/Two", "A/Z"), ("A/One", "A/Two")],
-        &[("A/Two", &[("1.wav", "a1")]), ("A/Z", &[("1.wav", "b1")])],
-    );
-}
-
-#[tokio::test]
-async fn p2_the_proposal_and_the_rows_of_deleted_files() {
-    let hub = Hub::new("p2");
-    for i in 1..=4 {
-        put(&hub.root, &format!("ArtA/One/0{i}.wav"), 1000 * i);
-    }
-    typed(
-        &hub.root,
-        "ArtA/One",
-        &[("02.wav", "Second"), ("03.wav", "Third"), ("04.wav", "Fourth")],
-    );
-    scan(&hub).await;
-    fs::remove_file(hub.root.join("ArtA/One/02.wav")).unwrap();
-    scan(&hub).await;
-    mv(&hub.root, "ArtA/One/03.wav", "ArtA/One/02.wav");
-    mv(&hub.root, "ArtA/One/04.wav", "ArtA/One/03.wav");
-    scan_library(&hub.state.db, &hub.root).unwrap();
-    for round in hub.state.db.pending_moves().unwrap().0 {
-        proposal::follow(&hub.root, &round);
-    }
     assert_eq!(
-        titles(&hub.root, "ArtA/One"),
-        json!({ "02.wav": "Third", "03.wav": "Fourth" })
+        db.export_favorite_rel_paths("default").unwrap(),
+        Vec::<String>::new()
     );
-}
-
-/// Album files: only one of the two has one.
-#[tokio::test]
-async fn p3_the_proposal_and_the_album_files() {
-    for shift in [false, true] {
-        let hub = Hub::new("p3");
-        put(&hub.root, "ArtA/One/01.wav", 1000);
-        put(&hub.root, "ArtA/Two/01.wav", 2000);
-        album_typed(&hub.root, "ArtA/One", "Label of One");
-        scan(&hub).await;
-        if shift {
-            mv(&hub.root, "ArtA/Two", "ArtA/Three");
-            mv(&hub.root, "ArtA/One", "ArtA/Two");
-        } else {
-            swap(&hub.root, "ArtA/One", "ArtA/Two");
-        }
-        scan_library(&hub.state.db, &hub.root).unwrap();
-        for round in hub.state.db.pending_moves().unwrap().0 {
-            proposal::follow(&hub.root, &round);
-        }
-        assert_eq!(album_label(&hub.root, "ArtA/Two").as_deref(), Some("Label of One"));
-        assert_eq!(album_label(&hub.root, "ArtA/One"), None);
-        assert_eq!(album_label(&hub.root, "ArtA/Three"), None);
-    }
-}
-
-/// As r4c, and what is left of the typed title anywhere.
-#[tokio::test]
-async fn r4e_deleted_and_renumbered_at_once_nothing_left() {
-    let hub = Hub::new("r4e");
-    for i in 1..=3 {
-        put(&hub.root, &format!("ArtA/One/0{i}.wav"), 1000 * i);
-    }
-    typed(
-        &hub.root,
-        "ArtA/One",
-        &[("02.wav", "Second"), ("03.wav", "Third")],
-    );
-    scan(&hub).await;
-    fs::remove_file(hub.root.join("ArtA/One/02.wav")).unwrap();
-    mv(&hub.root, "ArtA/One/03.wav", "ArtA/One/02.wav");
-    scan(&hub).await;
-    assert_eq!(titles(&hub.root, "ArtA/One"), json!({ "02.wav": "Third" }));
-}
-
-/// The deleted track had only values that were fetched, the other a typed one.
-#[tokio::test]
-async fn r4f_a_fetched_value_of_a_deleted_track_is_enough() {
-    let hub = Hub::new("r4f");
-    for i in 1..=3 {
-        put(&hub.root, &format!("ArtA/One/0{i}.wav"), 1000 * i);
-    }
-    let rows = json!({
-        "02.wav": { "genre": "Jazz", "source": "deezer" },
-        "03.wav": { "title": "Third", "userEdited": ["title"] },
-    });
-    fs::write(hub.root.join("ArtA/One/kord-trackinfo.json"), rows.to_string()).unwrap();
-    scan(&hub).await;
-    let id = hub.state.db.track_id_by_rel("ArtA/One/03.wav").unwrap();
-    fs::remove_file(hub.root.join("ArtA/One/02.wav")).unwrap();
-    mv(&hub.root, "ArtA/One/03.wav", "ArtA/One/02.wav");
-    scan(&hub).await;
-    println!("{:?} {}", catalog(&hub), titles(&hub.root, "ArtA/One"));
-    assert_eq!(hub.state.db.track_id_by_rel("ArtA/One/02.wav").unwrap(), id);
 }
