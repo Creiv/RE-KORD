@@ -328,6 +328,7 @@
         <div class="tight">
           <TrackList
             tracks={topFavorites}
+            followActive={false}
             favoriteIds={session.favoriteIds}
             playlistOptions={session.playlistOptions}
             activeTrackId={session.current?.id ?? null}

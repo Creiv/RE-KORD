@@ -24,6 +24,7 @@
     showQueueActions = true,
     showPlaylistAction = true,
     showExclude = true,
+    followActive = true,
     onplay,
     ontoggleFavorite,
     onaddToPlaylist,
@@ -45,6 +46,11 @@
     showQueueActions?: boolean;
     showPlaylistAction?: boolean;
     showExclude?: boolean;
+    /**
+     * Scroll the page to the playing row when it changes. Off for a short list that
+     * is only a part of a page (Studio › Listen, Home): the page must stay put.
+     */
+    followActive?: boolean;
     onplay: (track: Track, list: Track[]) => void;
     ontoggleFavorite: (track: Track) => void;
     onaddToPlaylist?: (playlistId: string, track: Track) => void;
@@ -136,7 +142,7 @@
                 onreorder(i, Math.max(0, Math.min(tracks.length - 1, i + delta)))
             : undefined
         }
-        autoFocusActive={!virtualized}
+        autoFocusActive={followActive && !virtualized}
         favorited={favoriteIds.has(track.id)}
         active={activeTrackId === track.id || session.current?.id === track.id}
         eqLive={i === liveIndex}

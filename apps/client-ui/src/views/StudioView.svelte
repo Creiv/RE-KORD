@@ -481,6 +481,7 @@
                     <div class="list-stack listen-queue-panel__list">
                       <TrackList
                         tracks={listenQueuePreview}
+                        followActive={false}
                         favoriteIds={session.favoriteIds}
                         playlistOptions={session.playlistOptions}
                         activeTrackId={session.current?.id ?? null}
@@ -574,6 +575,7 @@
                       <div class="list-stack listen-recent-panel__list">
                         <TrackList
                           tracks={recent}
+                          followActive={false}
                           favoriteIds={session.favoriteIds}
                           playlistOptions={session.playlistOptions}
                           activeTrackId={session.current?.id ?? null}

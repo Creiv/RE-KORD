@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { untrack } from "svelte";
   import { Button, Field, FileDrop, Modal, TextInput } from "@rekord/ui";
   import { api, coverUrlFor } from "../lib/api";
   import { runAutoLrcQuickSaveForTrack } from "../lib/autoLrc";
@@ -56,12 +57,25 @@
   let draftAlbumCountry = $state("");
   let coverFile = $state<File | null>(null);
 
+  /**
+   * What is being edited. The drafts are filled when this changes and at no other
+   * time: the track and the album are live objects, and lyrics just saved or a
+   * change that comes from the hub must not wipe what is being typed.
+   */
+  const editing = $derived.by(() => {
+    if (session.editDialog === "track") return `track:${session.editTrack?.rel_path ?? ""}`;
+    if (session.editDialog === "none") return "";
+    return `${session.editDialog}:${session.selectedAlbum?.id ?? ""}`;
+  });
+
   $effect(() => {
+    if (editing) untrack(fillDrafts);
+  });
+
+  function fillDrafts() {
     // Reopening a dialog must never land on an armed delete button.
-    if (session.editDialog) {
-      deleteAsk = false;
-      deleteBusy = false;
-    }
+    deleteAsk = false;
+    deleteBusy = false;
     if (session.editDialog === "track" && session.editTrack) {
       const tr = session.editTrack;
       draftTitle = tr.title;
@@ -89,7 +103,7 @@
       coverFile = null;
       editError = "";
     }
-  });
+  }
 
   const lyricsDotStatus = $derived(
     resolveTrackLyricsDotStatus({
