@@ -203,6 +203,14 @@ An **album page** shows the cover, the track count and duration, and:
 When the hub knows how many tracks an album should have, a hint shows how many are missing.
 Albums made of loose files are labelled **"Loose tracks"**.
 
+### Renaming and moving music files
+
+You can rename or move files and folders in the music folder with a file manager or a tag
+editor. At the next scan RE-KORD recognises the same files under the new name, and
+favourites, playlists, play counts, moods, shuffle exclusions and the details you typed stay
+with them. A file changed in every respect at once (name, title and length), or one that
+cannot be told apart from another, counts as new.
+
 ### Track actions
 
 Every track row has:

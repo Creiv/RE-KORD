@@ -417,6 +417,7 @@ impl AppState {
 /// imported, otherwise sidecar values for rows nobody curated yet. Personal
 /// data (play counts, moods, …) is never re-imported here.
 fn post_scan_metadata(db: &crate::db::Db, data_dir: &std::path::Path, root: &std::path::Path) {
+    crate::moves::follow_in_accounts(db, data_dir);
     match crate::backup::auto_import_legacy_once(db, data_dir, root) {
         Ok(Some(_)) => return,
         Ok(None) => {}

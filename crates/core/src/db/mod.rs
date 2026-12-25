@@ -2,6 +2,7 @@
 //!
 //! - `migrations`: `PRAGMA user_version` schema migrations
 //! - `catalog`: scan writes (batched), pruning, parked user links
+//! - `moves`: rows that follow a renamed or moved file
 //! - `user_data`: favorites and playlists
 //! - `curated`: curated (sidecar / legacy / Studio) metadata writes
 //! - `genres`: genre tokens and canonical labels
@@ -14,6 +15,7 @@ mod curated;
 mod embedded;
 mod genres;
 mod migrations;
+mod moves;
 pub mod quality;
 pub mod text;
 mod user_data;
@@ -24,6 +26,7 @@ pub use embedded::{PendingCoverAlbum, PendingTrack};
 pub use genres::{count_genres, GenreCount};
 
 pub use migrations::SCHEMA_VERSION;
+pub use moves::TrackMove;
 
 use anyhow::{Context, Result};
 use rusqlite::{params, Connection, OptionalExtension};

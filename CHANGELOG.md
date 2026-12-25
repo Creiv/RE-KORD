@@ -27,8 +27,21 @@ one version number covers the hub, the clients and the packages.
 - **Restoring a backup asks first** in *Settings › System* too, as the admin panel does:
   it used to start as soon as the ZIP was picked, the wrong one included.
 
+- **Android: less work with the screen off.** The notification, the lock screen and the
+  Bluetooth controls were rewritten in full, cover included, every five seconds of music
+  only to move the position, which Android works out by itself. Now they are when something
+  they show changes.
+
 ### Fixed
 
+- **Renaming or moving music folders lost what you had done with them.** An album renamed in
+  the file manager came back as new: out of favourites and playlists, with no play counts,
+  moods or shuffle exclusions, and at the top of *Recently added*. RE-KORD now recognises
+  the same files under another name or folder, also when a tag editor (Picard, beets)
+  rewrote the tags on the way or the album went to another disk, and everything follows
+  them: favourites, playlists, counts, moods, exclusions, the queue, typed details, the
+  "added" date and the libraries chosen for the other accounts. When two files cannot be
+  told apart they are treated as new, as before.
 - **Docker: the first start failed over and over on Linux.** Docker creates the missing
   `docker-data` folders as root, and the hub, which is not root, could not write in them. The
   compose file hands new, empty folders over before the hub starts; folders with something

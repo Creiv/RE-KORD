@@ -817,6 +817,10 @@ pub async fn restore_backup_zip(
         }
     }
 
+    // Files this scan found under another name: the accounts just restored may
+    // still know them by the old one.
+    crate::moves::follow_in_accounts(&state.db, &data_dir);
+
     // Activity from extracted .kord if hub config lacked it.
     let activity_dest = data_dir.join("activity.jsonl");
     if !activity_dest.is_file() {

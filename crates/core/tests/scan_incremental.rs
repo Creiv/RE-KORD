@@ -131,6 +131,7 @@ fn a_moved_file_is_reindexed_at_its_new_path() {
     lib.track("Artist/Album/01.mp3");
     let db = lib.db();
     scan_library(&db, &lib.root).unwrap();
+    let id = db.track_id_by_rel("Artist/Album/01.mp3").unwrap();
 
     fs::create_dir_all(lib.root.join("Artist/Altro")).unwrap();
     fs::rename(
@@ -141,10 +142,11 @@ fn a_moved_file_is_reindexed_at_its_new_path() {
     let report = scan_library(&db, &lib.root).unwrap();
 
     assert_eq!(report.indexed_tracks, 1);
-    assert_eq!(report.removed_tracks, 1);
+    // The row goes with the file (see scan_moves.rs).
+    assert_eq!((report.moved_tracks, report.removed_tracks), (1, 0));
     assert_eq!(track_count(&db), 1);
     assert!(db.track_id_by_rel("Artist/Album/01.mp3").unwrap().is_none());
-    assert!(db.track_id_by_rel("Artist/Altro/01.mp3").unwrap().is_some());
+    assert_eq!(db.track_id_by_rel("Artist/Altro/01.mp3").unwrap(), id);
 }
 
 #[test]

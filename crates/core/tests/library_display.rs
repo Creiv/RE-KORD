@@ -1003,7 +1003,8 @@ async fn rescan_path_indexes_one_folder_and_bumps_the_epoch() {
         .await
         .unwrap();
 
-    hub.file("A/New/01 - Fresh.mp3", b"x");
+    // Not the size of the one that goes: that would be the same file, moved.
+    hub.file("A/New/01 - Fresh.mp3", b"fresh");
     // A file vanished elsewhere: a folder rescan must not prune it.
     fs::remove_file(hub.root.join("B/Keep/01.mp3")).unwrap();
     let epoch = hub.state.rescan_path("A/New").await.unwrap();

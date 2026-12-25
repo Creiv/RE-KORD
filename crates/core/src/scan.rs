@@ -1,8 +1,9 @@
 use crate::cover::find_cover_in_dir;
-use crate::db::{Db, TrackRow};
+use crate::db::{Db, TrackMove, TrackRow};
 use crate::embedded::tags::{EmbeddedPicture, EmbeddedTags, ReadRequest};
 use crate::embedded::EmbeddedOptions;
 use crate::layout::{self, is_audio_name, is_excluded_dir, LibraryLayout, LOOSE_ALBUM_FOLDER};
+use crate::moves::{match_same_file, match_same_song, FileId};
 use anyhow::{bail, Context, Result};
 use std::collections::{HashMap, HashSet};
 use std::fs;
@@ -95,6 +96,8 @@ pub struct ScanReport {
     pub removed_tracks: u64,
     pub removed_albums: u64,
     pub removed_artists: u64,
+    /// Files found again under another path: their rows moved with them.
+    pub moved_tracks: u64,
     pub mode: String,
     #[serde(rename = "music_root")]
     pub music_root: String,
@@ -144,12 +147,17 @@ pub fn scan_library_opts(db: &Db, music_root: &Path, opts: ScanOptions) -> Resul
 
     // Full scans re-read every file, but still need the previous states to
     // tell a real change ("recently updated") from a forced re-read.
-    let known_files = db.file_states()?;
+    let mut known_files = db.file_states()?;
     let force_reread = mode == ScanMode::Full;
 
     let mut stats = Stats::default();
     let mut seen: HashSet<String> = HashSet::new();
     let legacy_art = legacy_artwork_map(&root);
+    // Before anything is written: a new row at the new path would have to be
+    // undone, and the old one would lose what hangs on it.
+    let mut moves = Moves::find(&collected, &known_files, None);
+    moves.follow_same_files(db, &mut known_files)?;
+    moves.follow_copies(db, &collected, &mut known_files)?;
 
     for group in &collected.groups {
         if let Err(err) = index_group(
@@ -166,6 +174,8 @@ pub fn scan_library_opts(db: &Db, music_root: &Path, opts: ScanOptions) -> Resul
             warn!(album = %group.folder_key, error = %err, "album index failed");
         }
     }
+    moves.follow_same_songs(db, &collected, &legacy_art, &opts.embedded, &mut stats)?;
+    let moved_tracks = moves.moved;
 
     // Whatever lives under a folder we could not list is "seen": we simply
     // do not know, so it is kept. An unreadable entry may also be a file
@@ -227,6 +237,7 @@ pub fn scan_library_opts(db: &Db, music_root: &Path, opts: ScanOptions) -> Resul
         removed_tracks,
         removed_albums,
         removed_artists,
+        moved_tracks,
         missing = outcome.missing,
         unreadable_dirs = collected.unreadable.len(),
         mode = mode.as_str(),
@@ -244,6 +255,7 @@ pub fn scan_library_opts(db: &Db, music_root: &Path, opts: ScanOptions) -> Resul
         removed_tracks,
         removed_albums,
         removed_artists,
+        moved_tracks,
         mode: mode.as_str().to_string(),
         music_root: root.to_string_lossy().into_owned(),
         missing_tracks: outcome.missing,
@@ -288,10 +300,13 @@ pub fn scan_subtree(
             collect_album_dir(&dir, artist, parts[1], &layout, &mut collected);
         }
     }
-    let known_files = db.file_states()?;
+    let mut known_files = db.file_states()?;
     let legacy_art = legacy_artwork_map(&root);
     let mut stats = Stats::default();
     let mut seen: HashSet<String> = HashSet::new();
+    let mut moves = Moves::find(&collected, &known_files, Some((&prefix, db)));
+    moves.follow_same_files(db, &mut known_files)?;
+    moves.follow_copies(db, &collected, &mut known_files)?;
     for group in &collected.groups {
         if let Err(err) = index_group(
             db,
@@ -307,6 +322,7 @@ pub fn scan_subtree(
             warn!(album = %group.folder_key, error = %err, "album index failed");
         }
     }
+    moves.follow_same_songs(db, &collected, &legacy_art, embedded, &mut stats)?;
     for p in &collected.unreadable {
         seen.insert(p.clone());
         for rel in db.track_rel_paths_under(p)? {
@@ -343,6 +359,7 @@ pub fn scan_subtree(
         scanned_files = stats.scanned,
         indexed_tracks = stats.indexed,
         removed_tracks = outcome.removed,
+        moved_tracks = moves.moved,
         index_epoch,
         "folder rescan complete"
     );
@@ -355,6 +372,7 @@ pub fn scan_subtree(
         removed_tracks: outcome.removed,
         removed_albums,
         removed_artists,
+        moved_tracks: moves.moved,
         mode: "folder".to_string(),
         music_root: root.to_string_lossy().into_owned(),
         missing_tracks: missing,
@@ -362,6 +380,298 @@ pub fn scan_subtree(
         unreadable_dirs: collected.unreadable,
         index_epoch,
     })
+}
+
+fn size_and_mtime(meta: &fs::Metadata) -> (i64, i64) {
+    let mtime = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(SystemTime::UNIX_EPOCH).ok())
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
+    (meta.len() as i64, mtime)
+}
+
+/// A file on disk the catalog does not know at that path.
+struct NewFile<'a> {
+    path: &'a Path,
+    rel: &'a str,
+    folder_key: &'a str,
+    size: i64,
+    mtime: i64,
+}
+
+/// Files of the catalog that are gone, and files on disk that are new: what
+/// a rename looks like (see [`crate::moves`]).
+struct Moves<'a> {
+    /// Gone from the scanned folders, not matched yet.
+    gone: Vec<(String, i64, i64)>,
+    new: Vec<NewFile<'a>>,
+    moved: u64,
+}
+
+impl<'a> Moves<'a> {
+    /// `folder`: only this prefix was listed. What is missing elsewhere is
+    /// then looked up file by file, and only for likely matches.
+    fn find(
+        collected: &'a Collected,
+        known: &HashMap<String, (i64, i64)>,
+        folder: Option<(&str, &Db)>,
+    ) -> Self {
+        let mut out = Self {
+            gone: Vec::new(),
+            new: Vec::new(),
+            moved: 0,
+        };
+        if known.is_empty() {
+            return out;
+        }
+        let on_disk: HashSet<&str> = collected
+            .groups
+            .iter()
+            .flat_map(|g| g.files.iter().map(|(_, rel)| rel.as_str()))
+            .collect();
+        let under = |rel: &str, prefix: &str| {
+            rel.strip_prefix(prefix)
+                .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+        };
+        let mut gone: Vec<(String, i64, i64)> = known
+            .iter()
+            .filter(|(rel, _)| !on_disk.contains(rel.as_str()))
+            .filter(|(rel, _)| folder.is_none_or(|(prefix, _)| under(rel, prefix)))
+            .filter(|(rel, _)| !collected.unreadable.iter().any(|p| under(rel, p)))
+            .map(|(rel, (size, mtime))| (rel.clone(), *size, *mtime))
+            .collect();
+        if gone.is_empty() && folder.is_none() {
+            return out;
+        }
+        for group in &collected.groups {
+            for (path, rel) in &group.files {
+                if known.contains_key(rel) {
+                    continue;
+                }
+                let Ok(meta) = fs::metadata(path) else {
+                    continue;
+                };
+                let (size, mtime) = size_and_mtime(&meta);
+                out.new.push(NewFile {
+                    path,
+                    rel,
+                    folder_key: &group.folder_key,
+                    size,
+                    mtime,
+                });
+            }
+        }
+        if let Some((prefix, db)) = folder {
+            let sizes: HashSet<i64> = out.new.iter().map(|f| f.size).collect();
+            let elsewhere = known
+                .iter()
+                .filter(|(rel, (size, _))| sizes.contains(size) && !under(rel, prefix))
+                .filter(|(rel, _)| {
+                    matches!(db.track_file_path_by_rel(rel), Ok(Some(p))
+                        if matches!(p.try_exists(), Ok(false)))
+                })
+                .map(|(rel, (size, mtime))| (rel.clone(), *size, *mtime));
+            gone.extend(elsewhere);
+        }
+        gone.sort();
+        out.gone = gone;
+        out
+    }
+
+    fn follow(
+        &mut self,
+        db: &Db,
+        pairs: Vec<(usize, usize)>,
+        known: &mut HashMap<String, (i64, i64)>,
+    ) -> Result<()> {
+        if pairs.is_empty() {
+            return Ok(());
+        }
+        let moves: Vec<TrackMove<'_>> = pairs
+            .iter()
+            .map(|&(gone, new)| TrackMove {
+                old_rel: self.gone[gone].0.clone(),
+                new_rel: self.new[new].rel,
+                new_path: self.new[new].path,
+                new_folder: self.new[new].folder_key,
+            })
+            .collect();
+        self.moved += db.move_tracks(&moves)?;
+        for mv in &moves {
+            if let Some((size, _)) = known.remove(&mv.old_rel) {
+                known.insert(mv.new_rel.to_string(), (size, -1));
+            }
+        }
+        let gone: HashSet<usize> = pairs.iter().map(|p| p.0).collect();
+        let new: HashSet<usize> = pairs.iter().map(|p| p.1).collect();
+        let mut i = 0;
+        self.gone.retain(|_| {
+            i += 1;
+            !gone.contains(&(i - 1))
+        });
+        let mut i = 0;
+        self.new.retain(|_| {
+            i += 1;
+            !new.contains(&(i - 1))
+        });
+        Ok(())
+    }
+
+    /// Same size and date under another path.
+    fn follow_same_files(
+        &mut self,
+        db: &Db,
+        known: &mut HashMap<String, (i64, i64)>,
+    ) -> Result<()> {
+        let gone: Vec<FileId<'_>> = self
+            .gone
+            .iter()
+            .map(|(rel, size, mtime)| FileId {
+                rel,
+                size: *size,
+                mtime: *mtime,
+            })
+            .collect();
+        let new: Vec<FileId<'_>> = self
+            .new
+            .iter()
+            .map(|f| FileId {
+                rel: f.rel,
+                size: f.size,
+                mtime: f.mtime,
+            })
+            .collect();
+        let pairs = match_same_file(&gone, &new);
+        self.follow(db, pairs, known)
+    }
+
+    /// The copy was indexed while the original was still there (a move to
+    /// another disk is a copy and a deletion, and takes its time). Only a
+    /// recent copy: an old duplicate is another track, and the one that is
+    /// gone may be on a disk that comes back.
+    fn follow_copies(
+        &mut self,
+        db: &Db,
+        collected: &'a Collected,
+        known: &mut HashMap<String, (i64, i64)>,
+    ) -> Result<()> {
+        if self.gone.is_empty() {
+            return Ok(());
+        }
+        let name = |rel: &str| rel.rsplit('/').next().unwrap_or(rel).to_string();
+        let sizes: HashSet<i64> = self.gone.iter().map(|g| g.1).collect();
+        let new = self.new.len();
+        for group in &collected.groups {
+            for (path, rel) in &group.files {
+                let Some(&(size, mtime)) = known.get(rel) else {
+                    continue;
+                };
+                // -1: matched a moment ago.
+                if mtime < 0 || !sizes.contains(&size) {
+                    continue;
+                }
+                self.new.push(NewFile {
+                    path,
+                    rel,
+                    folder_key: &group.folder_key,
+                    size,
+                    mtime,
+                });
+            }
+        }
+        let ids = |files: Vec<(&'a str, i64, i64)>| -> Vec<FileId<'a>> {
+            files
+                .into_iter()
+                .map(|(rel, size, mtime)| FileId { rel, size, mtime })
+                .collect()
+        };
+        let copies = ids(self.new[new..]
+            .iter()
+            .map(|f| (f.rel, f.size, f.mtime))
+            .collect());
+        let gone: Vec<FileId<'_>> = self
+            .gone
+            .iter()
+            .map(|(rel, size, mtime)| FileId {
+                rel,
+                size: *size,
+                mtime: *mtime,
+            })
+            .collect();
+        let mut pairs = Vec::new();
+        for (g, c) in match_same_file(&gone, &copies) {
+            if name(gone[g].rel) == name(copies[c].rel)
+                && db.is_recent_copy(gone[g].rel, copies[c].rel)?
+            {
+                pairs.push((g, new + c));
+            }
+        }
+        let before = self.new.len();
+        let matched = pairs.len();
+        self.follow(db, pairs, known)?;
+        // Copies left over are not new files.
+        self.new.truncate(self.new.len() - (before - new - matched));
+        Ok(())
+    }
+
+    /// The tags were rewritten too (Picard, beets): once the new files have
+    /// been read, title and length tell. The albums they are in are then
+    /// indexed again, as if the files had been edited where they were.
+    fn follow_same_songs(
+        &mut self,
+        db: &Db,
+        collected: &Collected,
+        legacy_art: &HashMap<String, PathBuf>,
+        embedded: &EmbeddedOptions,
+        stats: &mut Stats,
+    ) -> Result<()> {
+        if self.gone.is_empty() || self.new.is_empty() {
+            return Ok(());
+        }
+        let gone = db.song_ids(self.gone.iter().map(|g| g.0.as_str()))?;
+        let new = db.song_ids(self.new.iter().map(|f| f.rel))?;
+        let place = |rels: Vec<&str>| -> HashMap<String, usize> {
+            rels.into_iter()
+                .enumerate()
+                .map(|(i, rel)| (rel.to_string(), i))
+                .collect()
+        };
+        let gone_at = place(self.gone.iter().map(|g| g.0.as_str()).collect());
+        let new_at = place(self.new.iter().map(|f| f.rel).collect());
+        let pairs: Vec<(usize, usize)> = match_same_song(&gone, &new)
+            .into_iter()
+            .map(|(g, n)| (gone_at[&gone[g].rel], new_at[&new[n].rel]))
+            .collect();
+        if pairs.is_empty() {
+            return Ok(());
+        }
+        let folders: HashSet<String> = pairs
+            .iter()
+            .map(|p| self.new[p.1].folder_key.to_string())
+            .collect();
+        self.follow(db, pairs, &mut HashMap::new())?;
+        let known = db.file_states()?;
+        let mut again = Stats::default();
+        for group in &collected.groups {
+            if !folders.contains(&group.folder_key) {
+                continue;
+            }
+            index_group(
+                db,
+                group,
+                &known,
+                false,
+                legacy_art,
+                embedded,
+                &mut HashSet::new(),
+                &mut again,
+            )?;
+        }
+        stats.errors += again.errors;
+        Ok(())
+    }
 }
 
 /// Drop stored embedded covers no album uses any more (albums removed, or
@@ -845,13 +1155,7 @@ fn index_group(
                 continue;
             }
         };
-        let size = meta.len() as i64;
-        let mtime = meta
-            .modified()
-            .ok()
-            .and_then(|t| t.duration_since(SystemTime::UNIX_EPOCH).ok())
-            .map(|d| d.as_secs() as i64)
-            .unwrap_or(0);
+        let (size, mtime) = size_and_mtime(&meta);
 
         match known_files.get(rel) {
             Some((known_size, known_mtime)) if *known_size == size && *known_mtime == mtime => {
