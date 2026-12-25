@@ -91,7 +91,8 @@ one version number covers the hub, the clients and the packages.
   moods or shuffle exclusions, and at the top of *Recently added*. RE-KORD now recognises
   the same files under another name or folder, also when a tag editor (Picard, beets)
   rewrote the tags on the way or the album went to another disk, and everything follows
-  them: favourites, playlists, counts, moods, exclusions, the queue, typed details, the
+  them: favourites, playlists, counts, moods, exclusions, the queue, Plectr records (also
+  those of a device that was off meanwhile), typed details, the
   "added" date and the libraries chosen for the other accounts, which never see more than
   before. Names may also go round (track 1 becomes 2 and 2 becomes 3, two albums that swap
   names). When two files cannot be told apart they are treated as new, as before.
@@ -109,6 +110,13 @@ one version number covers the hub, the clients and the packages.
 - **A refused restore left the other computer's settings behind**: when the music folder of
   the backup does not exist on this machine nothing is changed any more. And a restore on
   a hub that already had the library no longer says "0 tracks".
+- **Lyrics, genres, dates and labels you emptied came back.** An empty box in the track or
+  album editor was taken for "nothing to say": the old value stayed, or the next scan
+  brought it back from the file. What you empty now stays empty, also after a scan, a
+  rename, a restore, until you fill it again or fetch the metadata of that album in Studio.
+  An emptied title goes back to the one of the file. Boxes you did not touch no longer count
+  as typed by hand, and *Re-read and replace Studio values too* now lasts beyond the next
+  scan.
 - **The track editor lost what was being typed** when the lyrics were saved or fetched from
   within it: title, date, genres and moods went back to the old values, and *Save* stored
   those. The same happened to the album editor when a change arrived from the hub.
