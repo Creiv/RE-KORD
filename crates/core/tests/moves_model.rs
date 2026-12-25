@@ -74,6 +74,9 @@ struct World {
     /// Written again since then, as by a tag editor. One that went to another
     /// album too may not be recognised, and is then another recording.
     retagged: BTreeSet<u32>,
+    /// How long a recording lasts, by the number it had first: one that was not
+    /// recognised has another number since.
+    sound: BTreeMap<u32, u32>,
     /// What an account that chose some of the library sees.
     kid: String,
     shown: BTreeSet<u32>,
@@ -85,6 +88,8 @@ struct World {
     /// Where every file was at the last scan, and every sidecar: path → the
     /// one of then.
     was: BTreeMap<u32, String>,
+    /// The same, also by a scan that was not followed.
+    seen: BTreeMap<u32, String>,
     sidecars: BTreeMap<String, String>,
     /// What each sidecar said then.
     said: BTreeMap<String, Vec<u8>>,
@@ -143,12 +148,14 @@ impl World {
             known: BTreeMap::new(),
             dead: BTreeSet::new(),
             retagged: BTreeSet::new(),
+            sound: BTreeMap::new(),
             kid: kid.created_account_id.unwrap(),
             shown: BTreeSet::new(),
             albums: BTreeMap::new(),
             playlist,
             settled: false,
             was: BTreeMap::new(),
+            seen: BTreeMap::new(),
             sidecars: BTreeMap::new(),
             said: BTreeMap::new(),
             log: Vec::new(),
@@ -172,7 +179,8 @@ impl World {
     fn write(&self, rel: &str, id: u32, tags: u32) {
         let path = self.hub.root.join(rel);
         fs::create_dir_all(path.parent().unwrap()).unwrap();
-        fs::write(&path, wav(2000 + 1500 * id, tags)).unwrap();
+        let sound = self.sound.get(&id).unwrap_or(&id);
+        fs::write(&path, wav(2000 + 1500 * sound, tags)).unwrap();
         let age = 90_000 + 10 * u64::from(id) + 100_000 * u64::from(tags);
         let file = fs::File::options().write(true).open(&path).unwrap();
         file.set_modified(SystemTime::now() - Duration::from_secs(age))
@@ -434,7 +442,11 @@ impl World {
             let Some(was) = self.sidecars.get(&there).cloned() else {
                 continue;
             };
-            let theirs = moves.iter().any(|(_, new)| self.was_beside(new, &was));
+            // With one that can be recognised: else nobody could tell it from a
+            // sidecar written by hand.
+            let theirs = moves.iter().any(|(_, new)| {
+                self.was_beside(new, &was) && !self.retagged.contains(&self.disk[new])
+            });
             if how == 0 && theirs {
                 let root = &self.hub.root;
                 fs::rename(root.join(&there), root.join(&here)).unwrap();
@@ -639,14 +651,16 @@ impl World {
         }
     }
 
+    fn places(&self) -> BTreeMap<u32, String> {
+        let places = self.disk.iter().map(|(rel, id)| (*id, rel.clone()));
+        places.collect()
+    }
+
     /// The changes until the next scan begin.
     fn begin(&mut self) {
         self.settled = false;
-        self.was = self
-            .disk
-            .iter()
-            .map(|(rel, id)| (*id, rel.clone()))
-            .collect();
+        self.was = self.places();
+        self.seen = self.places();
         let sidecars = self.sidecars_on_disk().into_iter();
         self.sidecars = sidecars.map(|path| (path.clone(), path)).collect();
         let read = |path: &String| (path.clone(), fs::read(self.hub.root.join(path)).unwrap());
@@ -704,10 +718,44 @@ impl World {
             let now: BTreeSet<_> = now.filter(|(rel, _)| here(rel)).collect();
             let was = self.was.iter().map(|(id, rel)| (rel, *id));
             let was: BTreeSet<_> = was.filter(|(rel, _)| here(rel)).collect();
-            if !now.is_empty() && now == was {
+            let stayed = now.intersection(&was).next().is_some();
+            let seen = self.is_seen_to_change(&here);
+            if stayed && (now == was || (name_of(&path) == ALBUM && !seen)) {
                 fs::write(self.hub.root.join(&path), said).unwrap();
                 self.log.push(format!("back {path}"));
+            } else if stayed && !seen {
+                self.bring_rows_home(folder, &said);
             }
+        }
+    }
+
+    /// Did a file that can be recognised come to a place, or leave it?
+    fn is_seen_to_change(&self, here: &dyn Fn(&str) -> bool) -> bool {
+        self.disk.iter().any(|(rel, id)| {
+            let moved = self.was.get(id).filter(|was| *was != rel);
+            moved.is_some_and(|was| here(was) || here(rel)) && !self.retagged.contains(id)
+        })
+    }
+
+    /// The rows of the files that are where they were.
+    fn bring_rows_home(&mut self, folder: &str, said: &[u8]) {
+        let said: Value = serde_json::from_slice(said).unwrap();
+        let dir = self.hub.root.join(folder);
+        let mut rows = sidecar(&dir);
+        let before = rows.clone();
+        for rel in self.files_in(folder) {
+            if self.was.get(&self.disk[&rel]) != Some(&rel) {
+                continue;
+            }
+            let rows = rows.as_object_mut().unwrap();
+            match said.get(name_of(&rel)) {
+                Some(row) => rows.insert(name_of(&rel).to_string(), row.clone()),
+                None => rows.remove(name_of(&rel)),
+            };
+        }
+        if rows != before {
+            fs::write(dir.join(TRACKS), rows.to_string()).unwrap();
+            self.log.push(format!("back rows of {folder}"));
         }
     }
 
@@ -730,9 +778,11 @@ impl World {
             };
             let is_another = told[rel] != *mine
                 || (row == Mine::default() && shown.contains(id) != self.shown.contains(id));
-            if is_another && self.was.get(id).is_some_and(went) {
+            if is_another && self.seen.get(id).is_some_and(went) {
                 self.log.push(format!("{rel} = {id} is now {}", self.next));
                 self.dead.insert(*id);
+                let sound = self.sound.get(id).copied().unwrap_or(*id);
+                self.sound.insert(self.next, sound);
                 *id = self.next;
                 self.next += 1;
             }
@@ -1002,6 +1052,7 @@ async fn play(part: u64) {
                 let db = &world.hub.state.db;
                 rekord_core::scan::scan_library(db, &world.hub.root).unwrap();
                 world.albums = world.told_of_albums(db);
+                world.seen = world.places();
                 world.steps();
             }
             world.end();
