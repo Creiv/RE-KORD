@@ -14,7 +14,7 @@ let cachedBase: string | undefined;
 function readStoredBase(): string {
   const fromEnv = (import.meta.env?.VITE_SERVER_URL as string | undefined)?.trim();
   if (fromEnv) return fromEnv.replace(/\/$/, "");
-  // The hub inside the app has a new port at every start (`lib/lite/ownHub`).
+  // The hub inside the app has a new port at every start (`lib/lite/start.svelte.ts`).
   if (!edition.remoteHub) return "";
   try {
     return (localStorage.getItem(STORAGE_KEY) || "").replace(/\/$/, "");

@@ -359,7 +359,6 @@ function loadPersistedSessionQueue(accountId: string): PersistedSessionQueue | n
   }
 }
 
-/** Snapshot fields worth keeping; lyrics can be kilobytes per track. */
 /** What the Android shell shows of a queued track. */
 function nativeQueueNames(t: Track) {
   return {
@@ -371,6 +370,7 @@ function nativeQueueNames(t: Track) {
   };
 }
 
+/** Snapshot fields worth keeping; lyrics can be kilobytes per track. */
 function slimTrack(track: Track): Track {
   const { lyrics: _lyrics, ...rest } = track;
   return rest;
@@ -1736,14 +1736,15 @@ class PlayerController {
     });
     if (!files) return;
     const tracks: NativeQueueTrack[] = [];
+    // One left out while it plays: the shell starts from the next.
     let at = 0;
     slice.forEach((t, i) => {
       const f = files[i];
       if (!f || isUnplayableHere(t.rel_path)) return;
-      if (i <= index) at = tracks.length;
+      if (i < index) at += 1;
       tracks.push({ ...nativeQueueNames(t), file: f.file, cover: f.cover ?? "" });
     });
-    pushNativeQueue(tracks, at, repeat);
+    pushNativeQueue(tracks, Math.min(at, tracks.length - 1), repeat);
   }
 
   /**
