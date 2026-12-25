@@ -585,13 +585,12 @@ pub(super) async fn get_track(
 }
 
 pub(super) async fn get_music_path(State(state): State<AppState>) -> impl IntoResponse {
-    let root = state
-        .config
-        .lock_or_recover()
+    let cfg = state.config.lock_or_recover();
+    let root = cfg
         .music_root
         .as_ref()
         .map(|p| p.to_string_lossy().into_owned());
-    ok(json!({ "music_root": root }))
+    ok(json!({ "music_root": root, "lockedByEnv": cfg.music_root_from_env }))
 }
 
 #[derive(Deserialize)]
@@ -606,6 +605,13 @@ pub(super) async fn set_music_path(
     Json(body): Json<SetPathBody>,
 ) -> Response {
     let _op = machine_op_or_err!(&state, &headers, peer);
+    if state.config.lock_or_recover().music_root_from_env {
+        return err_code(
+            StatusCode::CONFLICT,
+            "music_root_locked_by_env",
+            "the music folder is set by REKORD_MUSIC_ROOT",
+        );
+    }
     let path = PathBuf::from(body.music_root.trim());
     if !path.is_dir() {
         return err_code(

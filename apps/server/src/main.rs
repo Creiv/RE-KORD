@@ -37,7 +37,8 @@ struct Args {
     #[arg(long, env = "REKORD_DATA_DIR")]
     data_dir: Option<PathBuf>,
 
-    /// Music library root (optional; can be set via admin API/UI)
+    /// Music library root. While it is set it decides, and the admin panel shows
+    /// it as locked; without it (or empty) the folder is the one saved there
     #[arg(long, env = "REKORD_MUSIC_ROOT")]
     music_root: Option<PathBuf>,
 
@@ -134,7 +135,15 @@ fn main() -> Result<()> {
         .with(rekord_core::errors::ErrorBufferLayer)
         .init();
 
+    // Empty is how Compose unsets a variable of the image: the panel decides.
+    if std::env::var_os("REKORD_MUSIC_ROOT").is_some_and(|v| v.is_empty()) {
+        std::env::remove_var("REKORD_MUSIC_ROOT");
+    }
     let args = Args::parse();
+    // The hub reads the music folder from the environment, as in the desktop app.
+    if let Some(root) = &args.music_root {
+        std::env::set_var("REKORD_MUSIC_ROOT", root);
+    }
     // `run_hub` reads the manifest path from the environment; set it before
     // the runtime starts any thread.
     if let Some(manifest) = &args.modules_manifest {
@@ -162,12 +171,6 @@ async fn async_main(args: Args) -> Result<()> {
         client_ui_dir: ui.client,
         admin_ui_dir: ui.admin,
     };
-
-    if let Some(root) = args.music_root.as_deref() {
-        let mut config = AppConfig::resolve(Some(opts.data_dir.clone()), opts.bind, None);
-        config.ensure_dirs()?;
-        config.save_music_root(root.to_path_buf())?;
-    }
 
     // One-shot maintenance tasks run on their own state before serving.
     if args.restore_zip.is_some() || args.sync_legacy_meta {

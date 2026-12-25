@@ -16,7 +16,7 @@ with its environment variable.
 |---|---|---|---|
 | `--bind` | `REKORD_BIND` | `0.0.0.0:7420` | Listen address. `127.0.0.1:7420` keeps the hub on this machine. |
 | `--data-dir` | `REKORD_DATA_DIR` | see below | Database, settings, accounts, caches |
-| `--music-root` | `REKORD_MUSIC_ROOT` | unset | Library root. Can also be set from `/admin`. |
+| `--music-root` | `REKORD_MUSIC_ROOT` | admin panel setting (unset) | Library root. Locks the setting in the admin panel. See [Music folder](#music-folder). |
 | `--client-ui` | `REKORD_CLIENT_UI` | next to the binary | Built client, served at `/` |
 | `--admin-ui` | `REKORD_ADMIN_UI` | next to the binary | Built admin panel, served at `/admin` |
 | `--modules-manifest` | `REKORD_MODULES_MANIFEST` | `<data dir>/modules.manifest.toml` | Module manifest (see [MODULES.md](MODULES.md)) |
@@ -35,6 +35,25 @@ The default data directory is `RE-KORD` inside the platform's data folder:
 `--client-ui` and `--admin-ui` fall back to `client-ui/` (or `web/`) and `admin-ui/` next
 to the executable, then to `apps/client-ui/dist` and `apps/server-ui/dist` in the current
 directory. When no client bundle is found, the admin panel also answers on `/`.
+
+### Music folder
+
+The library root is either chosen in the admin panel (*Library › Music folder*) or set with
+`--music-root` / `REKORD_MUSIC_ROOT`, never both at once:
+
+- While the variable is set it decides. The panel shows the folder as locked, and
+  `PUT /api/v1/library/path` answers 409 `music_root_locked_by_env`.
+- A folder saved in the panel before is not lost: it stays in `settings.json`, the log says
+  so at start-up, and it is used again when the hub starts without the variable. On a hub
+  with none saved, the variable's folder is saved too.
+- An empty variable is the same as none.
+- A [restore](API.md#backup--restore) puts its files in the variable's folder, whatever path
+  the backup was made with.
+
+The Docker image sets `REKORD_MUSIC_ROOT=/music`, the path *inside the container*. To use
+another folder of the host, change what is mounted there (`REKORD_MUSIC_HOST`), not the
+variable. To choose the folder in the panel instead, among those mounted in the container,
+set `REKORD_MUSIC_ROOT: ""` in `docker-compose.yml`.
 
 ### Environment only
 

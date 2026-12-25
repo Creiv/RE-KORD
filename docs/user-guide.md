@@ -903,7 +903,8 @@ one is downloaded or restored, the hub's data folder needs that much free space.
   "Restore…"*. The hub's settings, accounts and personal data are replaced; accounts are
   matched by name. Podcast sources are added to the ones already here. Legacy RE-KORD
   backups are recognised automatically. The music folder must exist at the path recorded in
-  the backup; if it does not, nothing is changed. The access key set on this hub stays; a
+  the backup; if it does not, nothing is changed. With Docker, or when `REKORD_MUSIC_ROOT` sets
+  the folder, that one is used instead. The access key set on this hub stays; a
   hub without one takes the backup's, and asks for it.
 - **Theme files** exported from *Settings › Interface* are applied with **"Upload theme"**
   by any account; they change only that account's theme.
@@ -920,7 +921,7 @@ panel"*). From another device the panel is read-only, unless remote administrati
 | Section | What it does |
 |---|---|
 | **Status** | Service state, track/album/artist counts, last scan, active jobs, free space, uptime, folder watching. **"Update library"** starts a scan. |
-| **Library** | **"Music folder"**: set the path, **"Update (changes only)"** or **"Rebuild everything"**. **"Library structure"**: **"Analyse folders"** and choose how folders are organised ("Artist / Album / Track", "Artist / Track", "Single folder", "File tags only"), and whether subfolders such as CD1 / CD2 are separate albums. **"Automatic updates"**: watch the folder and update on its own. **"Embedded metadata"**: read the tags and covers stored in the files, and their priority (see below). **"Maintenance"**: rebuild cover thumbnails, import data from the previous version, **"Re-read embedded metadata"**. A **scan report** lists what was read, indexed, skipped and removed. |
+| **Library** | **"Music folder"**: set the path (locked when `REKORD_MUSIC_ROOT` sets it, as with Docker), **"Update (changes only)"** or **"Rebuild everything"**. **"Library structure"**: **"Analyse folders"** and choose how folders are organised ("Artist / Album / Track", "Artist / Track", "Single folder", "File tags only"), and whether subfolders such as CD1 / CD2 are separate albums. **"Automatic updates"**: watch the folder and update on its own. **"Embedded metadata"**: read the tags and covers stored in the files, and their priority (see below). **"Maintenance"**: rebuild cover thumbnails, import data from the previous version, **"Re-read embedded metadata"**. A **scan report** lists what was read, indexed, skipped and removed. |
 | **Jobs** | Scans, thumbnails, embedded metadata reads, legacy syncs and restores, with progress and **"Cancel"**. |
 | **Diagnostics** | Hub version, uptime, database, disk space, library structure, the external programs found (ffmpeg, yt-dlp, cloudflared) and recent errors. |
 | **Activity** | The activity log, by day, for the hub and the accounts. |

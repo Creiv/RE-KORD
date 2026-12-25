@@ -26,6 +26,8 @@ services:
     environment:
       REKORD_BIND: 0.0.0.0:7420
       REKORD_DATA_DIR: /data
+      # The library inside the container: the folder of the host is REKORD_MUSIC_HOST, below.
+      # With "" the folder is chosen in the admin panel, among those mounted here.
       REKORD_MUSIC_ROOT: /music
       # "Machine operations" (scan, library path, restore, tunnel) require a
       # local client. Inside the container every request comes from the Docker

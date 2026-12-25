@@ -63,7 +63,8 @@ Pick one (details in [install.md](install.md)):
 
 Then open `http://<hub>:7420/admin`, go to **Library › Music folder**, enter the same path
 the legacy app used and choose **Save path**. On a headless hub you can instead pass
-`--music-root /path/to/Music` or set `REKORD_MUSIC_ROOT`.
+`--music-root /path/to/Music` or set `REKORD_MUSIC_ROOT`: while set, it locks the folder in the
+admin panel ([DEPLOY.md](DEPLOY.md#music-folder)).
 
 ## 3. Bring your data over
 
@@ -134,7 +135,7 @@ exactly as they were. Restoring is safe to repeat.
   ```
 
 Audio files are not in the ZIP: the music folder must already exist at the path recorded in
-the backup. Accounts are matched **by display name** (case-insensitive): an existing hub
+the backup (with Docker, or with `REKORD_MUSIC_ROOT` set, the folder set there is used). Accounts are matched **by display name** (case-insensitive): an existing hub
 account with the same name keeps its id and receives the backup's data; other accounts are
 added. The restore schedules a library scan on its own.
 

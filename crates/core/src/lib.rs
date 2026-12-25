@@ -367,7 +367,8 @@ impl Default for HubOptions {
 
 /// Load config + modules and open the DB for `opts.data_dir`.
 ///
-/// `music_root` (when given) is persisted as the library path; the modules
+/// `music_root` (when given) is persisted as the library path; without it the
+/// path is the one of `REKORD_MUSIC_ROOT`, else the saved one. The modules
 /// manifest defaults to `REKORD_MODULES_MANIFEST` or `<data_dir>/modules.manifest.toml`.
 pub fn prepare_hub_state(
     opts: &HubOptions,
@@ -385,6 +386,7 @@ pub fn prepare_hub_state(
     config.ensure_dirs()?;
     modules::write_default_manifest(&config.modules_manifest)?;
     config.set_music_root_if_present(music_root)?;
+    config.settle_music_root()?;
     let registry = modules::load_registry(&config.modules_manifest)?;
     info!(
         data_dir = %config.data_dir.display(),

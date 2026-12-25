@@ -625,7 +625,9 @@ export const api = {
   health: () => request<Health>("/api/v1/health"),
   stats: () => request<LibraryStats>("/api/v1/library/stats"),
 
-  getPath: () => request<{ music_root: string | null }>("/api/v1/library/path"),
+  /** `lockedByEnv` (hub ≥ 6.0): `REKORD_MUSIC_ROOT` / `--music-root` sets the folder. */
+  getPath: () =>
+    request<{ music_root: string | null; lockedByEnv?: boolean }>("/api/v1/library/path"),
   setPath: (music_root: string) =>
     request<{ music_root: string }>("/api/v1/library/path", {
       method: "PUT",

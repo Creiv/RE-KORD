@@ -109,6 +109,8 @@ class AdminSession {
   health = $state<Health | null>(null);
   stats = $state<LibraryStats | null>(null);
   musicRoot = $state("");
+  /** The folder is set outside the panel (`REKORD_MUSIC_ROOT`). */
+  musicRootLocked = $state(false);
   diagnostics = $state<Diagnostics | null>(null);
   jobs = $state<JobEntry[]>([]);
   layout = $state<LibraryLayoutConfig | null>(null);
@@ -343,6 +345,7 @@ class AdminSession {
       ]);
       this.stats = stats;
       this.musicRoot = path.music_root ?? "";
+      this.musicRootLocked = path.lockedByEnv === true;
       this.access = access;
       await this.loadSection(this.section);
       if (this.scanning || (this.diagnostics?.jobs.active ?? 0) > 0) {

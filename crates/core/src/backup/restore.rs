@@ -374,10 +374,22 @@ pub async fn restore_backup(state: &AppState, zip: impl Read + Seek) -> Result<R
     // Cloudflare login and cookies (only filled where this hub has none).
     let legacy_cfg = read_zip_string(&mut archive, "config/music-root.config.json")?
         .and_then(|raw| legacy_config::parse_legacy_config(&raw));
-    let music_root = settings_raw
-        .as_deref()
-        .and_then(|raw| serde_json::from_str::<serde_json::Value>(raw).ok())
-        .and_then(|v| v.get("music_root")?.as_str().map(PathBuf::from))
+    // `REKORD_MUSIC_ROOT` decides here, whatever folder the backup came from: with
+    // Docker it is the container's. The one saved on this hub stays as it is.
+    let (locked_root, saved_root) = {
+        let cfg = state.config.lock_or_recover();
+        let locked = cfg.music_root_from_env.then(|| cfg.music_root.clone());
+        (locked.flatten(), cfg.saved_music_root())
+    };
+    let music_root = locked_root
+        .clone()
+        .or_else(|| {
+            serde_json::from_str::<serde_json::Value>(settings_raw.as_deref()?)
+                .ok()?
+                .get("music_root")?
+                .as_str()
+                .map(PathBuf::from)
+        })
         .or_else(|| legacy_cfg.as_ref().and_then(|c| c.music_root.clone()))
         .or_else(|| manifest.library_root.clone().map(PathBuf::from));
     let Some(music_root) = music_root else {
@@ -385,7 +397,7 @@ pub async fn restore_backup(state: &AppState, zip: impl Read + Seek) -> Result<R
     };
     if !music_root.is_dir() {
         bail!(
-            "music root from backup is not a directory on this machine: {}",
+            "music root is not a directory on this machine: {}",
             music_root.display()
         );
     }
@@ -416,7 +428,11 @@ pub async fn restore_backup(state: &AppState, zip: impl Read + Seek) -> Result<R
     }
     {
         let mut cfg = state.config.lock_or_recover();
-        cfg.save_music_root(music_root.clone())?;
+        if locked_root.is_some() {
+            cfg.write_saved_music_root(saved_root)?;
+        } else {
+            cfg.save_music_root(music_root.clone())?;
+        }
     }
 
     if let Some(modules) = read_zip_string(&mut archive, "config/modules.manifest.toml")? {

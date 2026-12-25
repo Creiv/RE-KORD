@@ -87,10 +87,11 @@ pub fn build_backup_zip(state: &AppState) -> Result<(Vec<u8>, String)> {
 
 /// Write the backup of this hub to `out` and give it back.
 fn write_backup<W: Write + Seek>(state: &AppState, out: W) -> Result<W> {
-    let (music_root, settings_path, modules_path, data_dir) = {
+    let (music_root, root_from_env, settings_path, modules_path, data_dir) = {
         let cfg = state.config.lock_or_recover();
         (
             cfg.music_root.clone(),
+            cfg.music_root_from_env,
             cfg.settings_path(),
             cfg.modules_manifest.clone(),
             cfg.data_dir.clone(),
@@ -119,10 +120,18 @@ fn write_backup<W: Write + Seek>(state: &AppState, out: W) -> Result<W> {
         serde_json::to_string_pretty(&manifest)?.as_bytes(),
     )?;
 
-    if settings_path.is_file() {
+    if settings_path.is_file() && !root_from_env {
         add_file_path(&mut zip, &settings_path, "config/settings.json")?;
     } else if let Some(root) = &music_root {
-        let body = serde_json::to_string_pretty(&json!({ "music_root": root }))?;
+        // With `REKORD_MUSIC_ROOT` the saved folder is not the one in use: a
+        // restore elsewhere must look for this one.
+        let mut settings = fs::read_to_string(&settings_path)
+            .ok()
+            .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
+            .filter(Value::is_object)
+            .unwrap_or_else(|| json!({}));
+        settings["music_root"] = json!(root.to_string_lossy());
+        let body = serde_json::to_string_pretty(&settings)?;
         add_bytes(&mut zip, "config/settings.json", body.as_bytes())?;
     }
 
