@@ -764,7 +764,6 @@ impl World {
         self.dead
             .extend(self.known.keys().filter(|id| !living.contains(id)));
         let told = self.told_by_the_hub();
-        let shown = self.seen_by_the_kid();
         for (rel, id) in &mut self.disk {
             let went = |was: &String| album_of(was) != album_of(rel);
             let Some(mine) = self.known.get(id).filter(|_| self.retagged.contains(id)) else {
@@ -776,8 +775,7 @@ impl World {
                 genre: None,
                 ..mine.clone()
             };
-            let is_another = told[rel] != *mine
-                || (row == Mine::default() && shown.contains(id) != self.shown.contains(id));
+            let is_another = told[rel] != *mine || row == Mine::default();
             if is_another && self.seen.get(id).is_some_and(went) {
                 self.log.push(format!("{rel} = {id} is now {}", self.next));
                 self.dead.insert(*id);
