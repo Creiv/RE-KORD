@@ -907,6 +907,8 @@ class ClientSession {
     this.favorites = follow(this.favorites);
     this.tracks = follow(this.tracks);
     this.playlistTracks = follow(this.playlistTracks);
+    // Saved by path: what is typed must not end up on the file that has the old one now.
+    if (this.editTrack) [this.editTrack] = follow([this.editTrack]) as [Track];
     player.moveTracks(moves);
     // A queue still to be sent goes with the paths of now.
     for (const key of ["queue", "queueCursor"]) {

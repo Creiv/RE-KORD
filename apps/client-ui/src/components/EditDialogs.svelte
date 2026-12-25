@@ -78,11 +78,12 @@
 
   /**
    * What is being edited. The drafts are filled when this changes and at no other
-   * time: the track and the album are live objects, and lyrics just saved or a
-   * change that comes from the hub must not wipe what is being typed.
+   * time: the track and the album are live objects, and lyrics just saved, a
+   * change that comes from the hub or its file renamed there must not wipe what
+   * is being typed.
    */
   const editing = $derived.by(() => {
-    if (session.editDialog === "track") return `track:${session.editTrack?.rel_path ?? ""}`;
+    if (session.editDialog === "track") return `track:${session.editTrack?.id ?? ""}`;
     if (session.editDialog === "none") return "";
     return `${session.editDialog}:${session.selectedAlbum?.id ?? ""}`;
   });
