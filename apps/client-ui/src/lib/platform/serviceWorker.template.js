@@ -30,6 +30,17 @@ function isStream(req, url) {
   );
 }
 
+/**
+ * Keep the page just served as the one to open offline, if it is the app: a
+ * tunnel's notice, a captive portal or a file opened by its address also
+ * answer 200 here.
+ */
+async function keepShell(copy) {
+  const kept = copy.clone();
+  if (!/<title>RE-KORD<\/title>/.test(await copy.text())) return;
+  await (await caches.open(CACHE)).put("/index.html", kept);
+}
+
 self.addEventListener("install", (event) => {
   if (typeof event.addRoutes === "function") {
     try {
@@ -77,15 +88,14 @@ self.addEventListener("fetch", (event) => {
   if (NETWORK_ONLY.some((re) => re.test(url.pathname))) return;
 
   if (req.mode === "navigate") {
-    // Network first: an updated hub serves the new UI right away. Offline,
-    // the last cached index.html (the connection indicator does the rest).
+    // Network first: an updated hub serves the new UI right away. Offline, or
+    // with a tunnel / proxy answering for a hub that is down, the last cached
+    // index.html (the connection indicator does the rest).
     event.respondWith(
       fetch(req)
-        .then((res) => {
-          if (res.ok) {
-            const copy = res.clone();
-            caches.open(CACHE).then((c) => c.put("/index.html", copy));
-          }
+        .then(async (res) => {
+          if (res.status >= 500) return (await caches.match("/index.html")) || res;
+          if (res.ok) event.waitUntil(keepShell(res.clone()).catch(() => {}));
           return res;
         })
         .catch(() =>

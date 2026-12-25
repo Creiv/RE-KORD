@@ -156,7 +156,7 @@ class FakeAudio extends EventTarget {
       return;
     }
     this.readyState = 4;
-    this.duration = TRACK_SEC;
+    this.duration = this.path().includes("/live") ? Infinity : TRACK_SEC;
     queueMicrotask(() => {
       this.fire("loadedmetadata");
       this.fire("durationchange");
@@ -795,4 +795,180 @@ test("removing the only track while it plays ends it for the phone too", async (
   await tick(1200);
   assert.equal(player.playing, false);
   assert.equal(updates.at(-1), null, "the shell drops the notification, the locks and the kept queue");
+});
+
+// ---- Live streams --------------------------------------------------------------
+const radio = {
+  id: -7,
+  rel_path: "ext:pod/3/live",
+  title: "Radio",
+  artist_name: "Station",
+  album_name: "",
+  duration_ms: 0,
+  track_number: null,
+  album_id: null,
+  artist_id: null,
+  external: { kind: "live", sourceId: 3, key: "live", sourceName: "Station", art: false },
+};
+const liveDeck = () => FakeAudio.all.filter((a) => a.path().includes("/podcasts/play/3/live")).at(-1);
+/** The hub closed the stream without an error: the browser says `ended`. */
+const streamEnds = async (el) => {
+  el.ended = true;
+  el.paused = true;
+  el.fire("pause");
+  el.fire("ended");
+  await flush();
+};
+/** Song 1, then a live station started now, then Song 2. */
+async function startRadio() {
+  await start();
+  player.playSequence([track(1), radio, track(2)], 1);
+  await tick(200);
+  const el = liveDeck();
+  assert.ok(el && !el.paused, "the radio plays");
+  await advance(el, 300);
+  return el;
+}
+
+test("a live stream closed by the station or the hub is connected again, not skipped", async () => {
+  const el = await startRadio();
+  const loads = el.loads;
+  await streamEnds(el);
+  await tick(300);
+  assert.equal(player.current?.title, "Radio");
+  assert.equal(player.playing, true);
+  assert.deepEqual(audible(), [el]);
+  assert.equal(el.loads, loads + 1, "one new connection");
+
+  // Hours later, again: every long stretch starts from scratch.
+  for (let i = 0; i < 5; i++) {
+    await advance(el, 100);
+    await tick(70_000);
+    await streamEnds(el);
+    await tick(300);
+    assert.equal(player.current?.title, "Radio");
+    assert.deepEqual(audible(), [el]);
+  }
+});
+
+test("a live stream closed under repeat-one is connected again too", async () => {
+  player.repeat = "one";
+  const el = await startRadio();
+  assert.equal(el.loop, false);
+  player.cycleRepeat();
+  player.cycleRepeat();
+  player.cycleRepeat();
+  assert.equal(player.repeat, "one");
+  assert.equal(el.loop, false, "a stream has no start to loop back to");
+  await streamEnds(el);
+  await tick(300);
+  assert.equal(player.current?.title, "Radio");
+  assert.deepEqual(audible(), [el]);
+  player.repeat = "off";
+});
+
+test("a station off for a few seconds is waited for; one that stays off gives way to the queue", async () => {
+  const el = await startRadio();
+  const { load, play } = el;
+  el.play = function () {
+    return this.error
+      ? Promise.reject(new DOMException("no source", "NotSupportedError"))
+      : play.call(this);
+  };
+  let down = true;
+  let refused = 0;
+  el.load = function () {
+    load.call(this);
+    if (!down || !this.path().includes("/live")) return;
+    refused += 1;
+    this.readyState = 0;
+    queueMicrotask(() => {
+      this.error = { code: 4 };
+      this.fire("error");
+    });
+  };
+  await streamEnds(el);
+  await tick(500);
+  assert.equal(player.current?.title, "Radio");
+  assert.equal(player.playing, true, "it means to play while it waits");
+  assert.equal(refused, 1);
+  down = false;
+  await tick(3000);
+  assert.deepEqual(audible(), [el], "back with the station");
+
+  // On air for a while (the stall watch wants to see it move).
+  for (let t = 5; t <= 70; t += 5) {
+    await tick(5000);
+    await advance(el, t);
+  }
+  down = true;
+  refused = 0;
+  await streamEnds(el);
+  await tick(20_000);
+  assert.equal(refused, 3, "a few attempts, no storm");
+  assert.equal(player.current?.title, "Song 2");
+  assert.equal(player.playing, true);
+  delete el.load;
+  delete el.play;
+});
+
+test("pause while a live stream is about to be connected again wins", async () => {
+  const el = await startRadio();
+  await streamEnds(el);
+  await tick(300);
+  await streamEnds(el);
+  // The second attempt waits a moment: paused in it.
+  player.pause();
+  await tick(20_000);
+  assert.equal(player.current?.title, "Radio");
+  assert.equal(player.playing, false);
+  assert.deepEqual(audible(), []);
+  await player.play();
+  await tick(300);
+  assert.deepEqual(audible(), [el]);
+});
+
+test("play after a longer pause of a live stream goes back to the live edge", async () => {
+  const el = await startRadio();
+  const loads = el.loads;
+  player.pause();
+  await tick(2000);
+  await player.toggle();
+  await tick(300);
+  assert.equal(el.loads, loads, "a short pause keeps the connection");
+  assert.deepEqual(audible(), [el]);
+
+  player.pause();
+  await tick(60_000);
+  await player.toggle();
+  await tick(300);
+  assert.equal(el.loads, loads + 1);
+  assert.equal(player.current?.title, "Radio");
+  assert.equal(player.playing, true);
+  assert.deepEqual(audible(), [el]);
+});
+
+test("casting: a live stream the receiver reports finished is sent again, a few times", async () => {
+  await startRadio();
+  const sent = [];
+  player.setRemoteOutput({
+    loadTrack: (t) => sent.push(t.title),
+    play() {},
+    pause() {},
+    seek() {},
+  });
+  assert.deepEqual(sent, ["Radio"]);
+  for (let i = 0; i < 3; i++) {
+    player.notifyRemoteEnded();
+    await flush();
+  }
+  assert.deepEqual(sent, ["Radio", "Radio", "Radio", "Radio"]);
+  player.notifyRemoteEnded();
+  await flush();
+  assert.equal(sent.at(-1), "Song 2");
+  assert.deepEqual(audible(), [], "nothing sounds on this device");
+  player.setRemoteOutput(null);
+  await tick(300);
+  player.pause();
+  await tick(300);
 });

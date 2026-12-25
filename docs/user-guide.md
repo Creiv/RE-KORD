@@ -883,7 +883,9 @@ no router configuration, and HTTPS included.
 
 The address changes every time the tunnel starts. **Anyone who knows it can use your hub**
 (there are no passwords), so stop the tunnel when you do not need it. Over the tunnel the web
-client can be installed as an app, and Cast works in Chrome.
+client can be installed as an app, and Cast works in Chrome. Once installed (or used before in
+that browser) it also opens while the hub is off: it says so and reconnects by itself when the
+hub is back at the same address.
 
 If you already run your own HTTPS reverse proxy, set `REKORD_PUBLIC_URL` and RE-KORD shows
 that address instead (see [DEPLOY.md](DEPLOY.md#reverse-proxy-and-https)).

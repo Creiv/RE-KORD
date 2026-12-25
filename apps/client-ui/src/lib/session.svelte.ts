@@ -54,6 +54,8 @@ import {
   type CrossfadeSec,
   type UserPrefs,
 } from "./userPrefs";
+import { SyncBaseStore } from "./syncBase";
+import { movedUserFields, movedValue, movesAhead, trackMoves, type TrackMoves } from "./trackMoves";
 import {
   agreedBase,
   changedUserFields,
@@ -344,6 +346,8 @@ class ClientSession {
   /** The push loop currently running (single flight). */
   private pushTask: Promise<void> | null = null;
   private pushAgain = false;
+  /** Newest account revision the hub announced while a push was out. */
+  private announcedRevision: number | null = null;
   /** Local edits since the last successful push (a hint: the diff decides). */
   private userStateDirty = false;
   /**
@@ -358,8 +362,8 @@ class ClientSession {
   private editSeq = 0;
   private pushFailures = 0;
   private pushRetryTimer: ReturnType<typeof setTimeout> | null = null;
-  /** Fallback when localStorage refuses the sync base (quota / private mode). */
-  private syncBaseMem: { account: string; base: SyncBase } | null = null;
+  /** Last account state agreed with the hub (see `syncBase.ts`). */
+  private syncBase = new SyncBaseStore();
   private suppressUserStatePush = false;
   private prefsListenerBound = false;
   /**
@@ -380,8 +384,8 @@ class ClientSession {
   private refreshQueued: RefreshOptions | null = null;
   private lastRefreshAt = 0;
   private recoveryTimer: ReturnType<typeof setTimeout> | null = null;
-  /** Single-flight full catalog page-through. */
-  private catalogLoad: Promise<void> | null = null;
+  /** Single-flight full catalog page-through, and the account it is for. */
+  private catalogLoad: { account: string; task: Promise<void> } | null = null;
   /** Favourite toggles awaiting the hub, so a double tap cannot race itself. */
   private favoriteBusy = new Set<number>();
 
@@ -650,6 +654,7 @@ class ClientSession {
     this.dirtySettingKeys.clear();
     this.settingEditSeq.clear();
     this.pushAgain = false;
+    this.announcedRevision = null;
     this.pushFailures = 0;
     if (this.pushTimer != null) {
       clearTimeout(this.pushTimer);
@@ -797,6 +802,7 @@ class ClientSession {
       this.clearPendingUserStatePush();
     }
     const account = accountKey();
+    const held = this.movedPaths;
     let remote: UserStatePayload;
     try {
       remote = await api.getUserState();
@@ -813,7 +819,57 @@ class ClientSession {
       rebase: !opts?.skipFlush,
       legacyQueue: true,
     });
+    if (held && held === this.movedPaths) this.settleMovedPrefs(held, syncedFieldsOf(remote));
     if (pending) this.pushUserStateDebounced();
+  }
+
+  /**
+   * Files renamed or moved on the hub (same track, new path): lists on screen,
+   * the queue and what sounds go on under the new paths. Counts, moods and the
+   * like were moved by the hub itself and come with its state: moving them here
+   * too, before that arrives, would count every play twice.
+   */
+  private followMoves(moves: TrackMoves, hubDone: boolean, catalog: Iterable<Track>) {
+    if (!moves.size) return;
+    const follow = (list: Track[]) =>
+      list.some((t) => moves.has(t.rel_path))
+        ? list.map((t) => ({ ...t, rel_path: moves.get(t.rel_path) ?? t.rel_path }))
+        : list;
+    this.favorites = follow(this.favorites);
+    this.tracks = follow(this.tracks);
+    this.playlistTracks = follow(this.playlistTracks);
+    player.moveTracks(moves);
+    // A queue still to be sent goes with the paths of now.
+    for (const key of ["queue", "queueCursor"]) {
+      const next = movedValue(this.syncedSettings[key], moves);
+      if (!this.dirtySettingKeys.has(key) || next === this.syncedSettings[key]) continue;
+      this.setSyncedSetting(key, next);
+    }
+    const left = new Map(moves);
+    for (const [from, to] of this.movedPaths?.moves ?? []) left.set(from, moves.get(to) ?? to);
+    // A path in use again belongs to another file: what is kept there is its own.
+    for (const track of catalog) left.delete(track.rel_path);
+    if (!left.size) return;
+    this.movedPaths = { moves: left, hubDone };
+    void this.pullUserState();
+  }
+
+  /** Moves the account's data may still have to follow; null: none. */
+  private movedPaths: { moves: TrackMoves; hubDone: boolean } | null = null;
+
+  /**
+   * The hub's state is in: what is still on an old path was counted or chosen
+   * here before this device knew of the move, and joins the rest now.
+   */
+  private settleMovedPrefs(held: { moves: TrackMoves; hubDone: boolean }, remote: SyncedUserFields) {
+    const ahead = held.hubDone ? null : movesAhead(remote, held.moves);
+    this.movedPaths = ahead?.size ? { moves: ahead, hubDone: false } : null;
+    const moves = new Map([...held.moves].filter(([from]) => !ahead?.has(from)));
+    const fields = fieldsFromPrefs(loadUserPrefs());
+    const next = movedUserFields(fields, moves);
+    if (next === fields) return;
+    patchUserPrefs(next);
+    player.reloadExclusionsFromPrefs();
   }
 
   /**
@@ -835,11 +891,11 @@ class ClientSession {
       const local = loadUserPrefs();
       const localFields = fieldsFromPrefs(local);
       const remoteFields = syncedFieldsOf(remote);
-      const stored = this.readSyncBase(account);
+      const stored = opts.rebase ? this.syncBase.read(account) : null;
+      // A push whose answer was lost may have landed: see `agreedBase`.
+      const base = stored && agreedBase(stored.fields, stored.inflight, remoteFields);
       let fields: SyncedUserFields;
-      if (opts.rebase && stored) {
-        // A push whose answer was lost may have landed: see `agreedBase`.
-        const base = agreedBase(stored.fields, stored.inflight, remoteFields);
+      if (base) {
         // Nothing new here: the hub's copy is the truth, including removals
         // (a union would resurrect counts another device cleared).
         fields =
@@ -847,11 +903,11 @@ class ClientSession {
             ? rebaseUserState(base, localFields, remoteFields)
             : remoteFields;
       } else {
-        // No agreed base for this account on this device (first pull here,
-        // or a hub restore): the hub's copy is the account's truth. Local
-        // values may come from anywhere (an old build copied the default
-        // account's prefs into new accounts) and must never be unioned in
-        // and pushed back.
+        // No agreed base for this account on this device (first pull here, a
+        // hub restore, a storage too full to keep it): the hub's copy is the
+        // account's truth. Local values may come from anywhere (an old build
+        // copied the default account's prefs into new accounts) and must
+        // never be unioned in and pushed back.
         fields = {
           playCounts: { ...remoteFields.playCounts },
           recentRelPaths: [...remoteFields.recentRelPaths],
@@ -913,7 +969,7 @@ class ClientSession {
       // (re)bound, not on later pulls — a device must not flip the library
       // under someone who is browsing it.
       if (firstPull) this.applyLibraryPrefs(nextSettings);
-      this.writeSyncBase(account, {
+      this.syncBase.write(account, {
         revision: typeof remote.revision === "number" ? remote.revision : null,
         fields: remoteFields,
       });
@@ -938,18 +994,6 @@ class ClientSession {
     return false;
   }
 
-  private readSyncBase(account: string): SyncBase | null {
-    const stored = loadSyncBase(account);
-    if (stored) return stored;
-    const mem = this.syncBaseMem;
-    return mem && mem.account === account ? mem.base : null;
-  }
-
-  private writeSyncBase(account: string, base: SyncBase) {
-    this.syncBaseMem = { account, base };
-    saveSyncBase(account, base);
-  }
-
   private pendingLegacyQueue: {
     relPaths?: string[];
     currentIndex?: number;
@@ -965,7 +1009,7 @@ class ClientSession {
     const overview = settings.libOverviewSort;
     if (overview === "name" || overview === "plays") this.overviewSortState = overview;
     const albums = settings.artistAlbumSort;
-    if (albums === "date" || albums === "name" || albums === "plays") {
+    if (albums === "date" || albums === "added" || albums === "name" || albums === "plays") {
       this.artistAlbumSortState = albums;
     }
   }
@@ -1007,7 +1051,34 @@ class ClientSession {
       await task;
     } finally {
       if (this.pushTask === task) this.pushTask = null;
+      this.settleAnnouncedRevision();
     }
+  }
+
+  /**
+   * The hub says the account state changed, and to which revision. It says so
+   * before it answers whoever wrote it, so during a push it most likely is that
+   * very push coming back: wait for the answer before calling it news.
+   */
+  private onUserStateEvent(data: Record<string, unknown>) {
+    const account = getSelectedAccountId() || "default";
+    if (data.accountId !== account) return;
+    const revision = typeof data.revision === "number" ? data.revision : null;
+    if (revision != null && this.pushTask) {
+      this.announcedRevision = Math.max(this.announcedRevision ?? 0, revision);
+      return;
+    }
+    if (revision != null && revision === this.syncBase.read(accountKey())?.revision) return;
+    this.pullIfStale(0);
+  }
+
+  /** The push is over: anything newer than its answer came from another device. */
+  private settleAnnouncedRevision() {
+    const announced = this.announcedRevision;
+    if (announced == null || this.pushTask) return;
+    this.announcedRevision = null;
+    const agreed = this.syncBase.read(accountKey())?.revision;
+    if (agreed == null || announced > agreed) this.pullIfStale(0);
   }
 
   private async runPushLoop() {
@@ -1055,7 +1126,7 @@ class ClientSession {
       const seq = this.editSeq;
       const prefs = loadUserPrefs();
       const local = fieldsFromPrefs(prefs);
-      const stored = this.readSyncBase(account);
+      const stored = this.syncBase.read(account);
       const fields = changedUserFields(stored?.fields ?? null, local);
       const settingKeys = [...this.dirtySettingKeys];
       if (!fields.length && !settingKeys.length) {
@@ -1080,13 +1151,13 @@ class ClientSession {
       for (const field of fields) {
         (sent as Record<string, unknown>)[field] = local[field];
       }
-      if (stored && fields.length) this.writeSyncBase(account, { ...stored, inflight: sent });
+      if (stored && fields.length) this.syncBase.write(account, { ...stored, inflight: sent });
       try {
         const res = await api.patchUserState(
           body,
           useKeepalive ? { keepalive: true } : undefined,
         );
-        this.writeSyncBase(account, {
+        this.syncBase.write(account, {
           revision: typeof res?.revision === "number" ? res.revision : null,
           fields: sent,
         });
@@ -1342,6 +1413,8 @@ class ClientSession {
   private bindAccountState(accountId: string) {
     player.bindAccount(accountId);
     this.pendingLegacyQueue = null;
+    this.movedPaths = null;
+    this.catalogLoad = null;
     this.catalogTracks = [];
     this.catalogRevision = null;
     this.catalogLoaded = false;
@@ -1504,11 +1577,7 @@ class ClientSession {
     let selectionEdited = false;
     const offEvents = hubEvents.on((kind, data) => {
       if (kind === "userState") {
-        const account = getSelectedAccountId() || "default";
-        if (data.accountId !== account) return;
-        const stored = this.readSyncBase(account);
-        if (stored?.revision != null && data.revision === stored.revision) return;
-        this.pullIfStale(0);
+        this.onUserStateEvent(data);
       } else if (kind === "library") {
         // An account edited what its library shows: only its own clients care.
         if (data.accountId != null) {
@@ -1754,31 +1823,43 @@ class ClientSession {
    * first page paints while the rest streams in.
    */
   loadCatalogTracks(): Promise<void> {
-    if (this.catalogLoad) return this.catalogLoad;
-    const task = this.pageCatalogTracks().finally(() => {
-      if (this.catalogLoad === task) this.catalogLoad = null;
+    const account = accountKey();
+    if (this.catalogLoad?.account === account) return this.catalogLoad.task;
+    const task = this.pageCatalogTracks(account).finally(() => {
+      if (this.catalogLoad?.task === task) this.catalogLoad = null;
     });
-    this.catalogLoad = task;
+    this.catalogLoad = { account, task };
     return task;
   }
 
-  private async pageCatalogTracks() {
+  /**
+   * Pages are asked for the account bound when each request leaves: once the
+   * binding changes the rest belongs to the new account, whose own load does it.
+   */
+  private async pageCatalogTracks(account: string) {
     const pageSize = 1000;
     // Asked before the pages: what changes while they load comes with the next
     // delta. It is an optimisation only, so a failure is no error.
     const cursor = api.libraryChanges(null).catch(() => null);
+    const before = this.catalogTracks;
     const first = await api.tracksPage(pageSize, 0);
+    if (account !== accountKey()) return;
     let items = first.items.slice();
     this.catalogTracks = items;
     this.catalogRevision = null;
     for (let offset = pageSize; offset < first.total; offset += pageSize) {
       const page = await api.tracksPage(pageSize, offset);
+      if (account !== accountKey()) return;
       if (!page.items.length) break;
       items = items.concat(page.items);
       this.catalogTracks = items;
     }
     this.catalogLoaded = true;
-    this.catalogRevision = (await cursor)?.revision ?? null;
+    // Moved while this device was away: the queue it kept has the old paths.
+    this.followMoves(trackMoves([...before, ...player.queue], items, () => true), false, items);
+    const revision = (await cursor)?.revision ?? null;
+    if (account !== accountKey()) return;
+    this.catalogRevision = revision;
   }
 
   private async loadSelectionLists(): Promise<void> {
@@ -1806,8 +1887,9 @@ class ClientSession {
    * page-through when the hub reports the delta is too large.
    */
   async syncCatalogDelta(): Promise<boolean> {
-    if (this.catalogLoad) {
-      await this.catalogLoad;
+    const account = accountKey();
+    if (this.catalogLoad?.account === account) {
+      await this.catalogLoad.task;
       return true;
     }
     if (!this.catalogTracks.length || !this.catalogRevision) {
@@ -1820,6 +1902,7 @@ class ClientSession {
     } catch {
       return false;
     }
+    if (account !== accountKey()) return false;
     if (changes.full) {
       await this.loadCatalogTracks();
       return true;
@@ -1831,8 +1914,12 @@ class ClientSession {
     const byPath = new Map(
       this.catalogTracks.map((track) => [track.rel_path, track]),
     );
+    const removed = new Set(changes.removed);
+    const known = [...byPath.values(), ...player.queue, ...this.playlistTracks, ...this.favorites];
+    const moves = trackMoves(known, changes.updated, (rel) => removed.has(rel));
     for (const rel of changes.removed) byPath.delete(rel);
     for (const track of changes.updated) byPath.set(track.rel_path, track);
+    this.followMoves(moves, !changes.scanning, byPath.values());
     // Edited tracks (here, in Studio or on another client) also reach the
     // lists on screen and the player queue / bar / OS media controls.
     if (changes.updated.length) {
@@ -1998,6 +2085,19 @@ class ClientSession {
     this.editTrack = null;
   }
 
+  /**
+   * The library page open now, as a check for later: an answer that arrives
+   * after the person moved on belongs to a page no longer shown and must fill
+   * neither the lists of the current one nor a toast.
+   */
+  private libraryPage(): () => boolean {
+    const { libraryLevel, selectedArtist, selectedAlbum } = this;
+    return () =>
+      this.libraryLevel === libraryLevel &&
+      this.selectedArtist?.id === selectedArtist?.id &&
+      this.selectedAlbum?.id === selectedAlbum?.id;
+  }
+
   async openArtist(artist: Artist) {
     this.view = "library";
     this.libraryLevel = "artist";
@@ -2005,12 +2105,15 @@ class ClientSession {
     this.selectedAlbum = null;
     this.tracks = [];
     this.albums = [];
+    const stillHere = this.libraryPage();
     try {
       const albums = await api.artistAlbums(artist.id);
+      if (!stillHere()) return;
       this.albums = albums.length
         ? albums.slice()
         : this.allAlbums.filter((a) => a.artist_id === artist.id);
     } catch (e) {
+      if (!stillHere()) return;
       this.albums = this.allAlbums.filter((a) => a.artist_id === artist.id);
       toasts.fail(e);
     }
@@ -2021,38 +2124,55 @@ class ClientSession {
     this.libraryLevel = "album";
     this.selectedAlbum = album;
     this.tracks = [];
+    const stillHere = this.libraryPage();
     try {
       const tracks = await api.albumTracks(album.id);
+      if (!stillHere()) return;
       this.tracks = Array.isArray(tracks) ? tracks.slice() : [];
       this.tick += 1;
     } catch (e) {
+      if (!stillHere()) return;
       this.tracks = [];
       toasts.fail(e);
     }
   }
 
+  /** `libraryPage`, also false once another section is open. */
+  private navigationPoint(): () => boolean {
+    const { view } = this;
+    const stillHere = this.libraryPage();
+    return () => this.view === view && stillHere();
+  }
+
   async openLibraryForTrack(track: Track) {
+    let stillHere = this.navigationPoint();
     try {
       if (track.artist_id != null) {
         const artist = await api.artist(track.artist_id);
-        await this.openArtist(artist);
+        if (!stillHere()) return;
+        const opened = this.openArtist(artist);
+        stillHere = this.navigationPoint();
+        await opened;
       }
       if (track.album_id != null) {
         const album = await api.album(track.album_id);
+        if (!stillHere()) return;
         await this.openAlbum(album);
       }
     } catch (e) {
-      toasts.fail(e);
+      if (stillHere()) toasts.fail(e);
     }
   }
 
   async openLibraryArtist(track: Track) {
     if (track.artist_id == null) return;
+    const stillHere = this.navigationPoint();
     try {
       const artist = await api.artist(track.artist_id);
+      if (!stillHere()) return;
       await this.openArtist(artist);
     } catch (e) {
-      toasts.fail(e);
+      if (stillHere()) toasts.fail(e);
     }
   }
 
@@ -2062,9 +2182,12 @@ class ClientSession {
       this.selectedAlbum = null;
       this.tracks = [];
       this.libraryLevel = "artist";
+      const stillHere = this.libraryPage();
       try {
-        this.albums = await api.artistAlbums(artist.id);
+        const albums = await api.artistAlbums(artist.id);
+        if (stillHere()) this.albums = albums;
       } catch (e) {
+        if (!stillHere()) return;
         this.albums = this.allAlbums.filter((a) => a.artist_id === artist.id);
         toasts.fail(e);
       }
@@ -2632,51 +2755,10 @@ function isPermanentRejection(e: unknown): boolean {
   );
 }
 
-/** Last state this client and the hub agreed on, per account (shared by tabs). */
-type SyncBase = {
-  revision: number | null;
-  fields: SyncedUserFields;
-  /** State a push sent whose answer has not come back (see `agreedBase`). */
-  inflight?: SyncedUserFields | null;
-};
-
-const SYNC_BASE_PREFIX = "rekord.next.userStateSync.";
 const SYNCED_SETTINGS_PREFIX = "rekord.next.syncedSettings.";
 
 function accountKey(): string {
   return (getSelectedAccountId() || "").trim() || "default";
-}
-
-/**
- * Kept in localStorage, not in memory: tabs share the prefs, so they must
- * share what "already on the hub" means too, or one tab's pushed plays would
- * be counted again by the other on a conflict.
- */
-function loadSyncBase(account: string): SyncBase | null {
-  try {
-    const raw = localStorage.getItem(SYNC_BASE_PREFIX + account);
-    if (!raw) return null;
-    const parsed = JSON.parse(raw) as { revision?: unknown; fields?: unknown; inflight?: unknown };
-    const revision = Number(parsed.revision);
-    return {
-      revision: parsed.revision != null && Number.isFinite(revision) ? revision : null,
-      fields: syncedFieldsOf(parsed.fields as Record<string, unknown>),
-      inflight:
-        parsed.inflight && typeof parsed.inflight === "object"
-          ? syncedFieldsOf(parsed.inflight as Record<string, unknown>)
-          : null,
-    };
-  } catch {
-    return null;
-  }
-}
-
-function saveSyncBase(account: string, base: SyncBase) {
-  try {
-    localStorage.setItem(SYNC_BASE_PREFIX + account, JSON.stringify(base));
-  } catch {
-    /* quota: the in-memory copy still works for this tab */
-  }
 }
 
 function loadSyncedSettingsCache(account: string): Record<string, unknown> {
