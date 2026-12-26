@@ -55,6 +55,9 @@
     return () => mq.removeEventListener("change", sync);
   });
 
+  /** Text selected inside the dialog and released outside it is not a click on the backdrop. */
+  let pressedOnBack = false;
+
   /** Escape stacking contexts (glass panels / isolation) — same as CustomThemeDialog. */
   function portal(node: HTMLElement) {
     document.body.appendChild(node);
@@ -71,8 +74,9 @@
     class="rk-modal-back rk-sheet-back"
     role="presentation"
     use:portal
+    onpointerdown={(e) => (pressedOnBack = e.target === e.currentTarget)}
     onclick={(e) => {
-      if (e.target === e.currentTarget) onclose();
+      if (e.target === e.currentTarget && pressedOnBack) onclose();
     }}
   >
     <!-- Escape, focus trap / restore, scroll lock and Back: modalSurface. -->

@@ -64,11 +64,6 @@
     box-shadow: 0 1px 2px color-mix(in srgb, var(--rk-bg) 52%, transparent);
   }
 
-  .rk-icon:disabled {
-    opacity: 0.4;
-    cursor: not-allowed;
-  }
-
   .rk-icon.active {
     color: var(--rk-accent-2);
     background: var(--rk-accent2-soft);
@@ -87,7 +82,7 @@
   }
 
   .rk-icon:disabled {
-    opacity: 1;
+    cursor: not-allowed;
     color: color-mix(in srgb, var(--rk-muted) 55%, transparent);
   }
 

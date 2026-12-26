@@ -3,7 +3,7 @@
  *
  * The `@rekord/ui` components (Button, TextInput, Select) emit these classes
  * instead of carrying their own scoped copies, and plain markup can use them
- * directly. The legacy client names (`ghost-btn`, `primary-btn`, `chip-btn`,
+ * directly. The legacy client names (`ghost-btn`, `primary-btn`,
  * `ghost-input`, `text-btn`, `linkbtn`) are kept as aliases so views can
  * migrate at their own pace without the look drifting apart again.
  *
@@ -13,7 +13,7 @@
 
 /* —— Buttons —————————————————————————————————————————————— */
 
-:where(.rk-btn, .primary-btn, .ghost-btn, .chip-btn) {
+:where(.rk-btn, .primary-btn, .ghost-btn) {
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -59,8 +59,7 @@
 }
 
 /* Chip: a ghost button with a filled back, for row-level actions. */
-.rk-btn--chip,
-.chip-btn {
+.rk-btn--chip {
   border-color: var(--rk-line);
   background: color-mix(in srgb, var(--rk-surface-3) 70%, transparent);
   color: var(--rk-ink);
@@ -75,29 +74,25 @@
 .rk-btn--ghost:hover:not(:disabled),
 .ghost-btn:hover:not(:disabled),
 .rk-btn--secondary:hover:not(:disabled),
-.rk-btn--chip:hover:not(:disabled),
-.chip-btn:hover:not(:disabled) {
+.rk-btn--chip:hover:not(:disabled) {
   border-color: var(--rk-line-strong);
   color: var(--rk-ink);
 }
 
-.rk-btn--chip:hover:not(:disabled),
-.chip-btn:hover:not(:disabled) {
+.rk-btn--chip:hover:not(:disabled) {
   background: var(--rk-surface-3);
 }
 
 /* Destructive intent on a secondary/ghost/chip button keeps the shape and only
    recolours. */
 .rk-btn--danger,
-.ghost-btn.danger,
-.chip-btn.danger {
+.ghost-btn.danger {
   color: var(--rk-danger);
   border-color: color-mix(in srgb, var(--rk-danger) 55%, var(--rk-line) 45%);
 }
 
 .rk-btn--danger:hover:not(:disabled),
-.ghost-btn.danger:hover:not(:disabled),
-.chip-btn.danger:hover:not(:disabled) {
+.ghost-btn.danger:hover:not(:disabled) {
   color: var(--rk-danger);
   border-color: var(--rk-danger);
   background: var(--rk-danger-soft);
@@ -134,7 +129,6 @@
 .rk-btn:disabled,
 .primary-btn:disabled,
 .ghost-btn:disabled,
-.chip-btn:disabled,
 .rk-btn[aria-disabled="true"],
 .primary-btn[aria-disabled="true"] {
   border-color: var(--rk-line);
@@ -223,7 +217,6 @@
 .rk-btn:focus-visible,
 .primary-btn:focus-visible,
 .ghost-btn:focus-visible,
-.chip-btn:focus-visible,
 .rk-btn--link:focus-visible,
 .text-btn:focus-visible,
 .linkbtn:focus-visible {
@@ -257,15 +250,18 @@
     .rk-btn,
     .primary-btn,
     .ghost-btn,
-    .chip-btn,
-    .rk-btn--sm,
-    .primary-btn--sm,
-    .ghost-btn--sm,
     .rk-input,
     .ghost-input,
     .rk-select
   ) {
     min-height: var(--rk-tap-min);
+  }
+
+  /* Not in :where(): the small size sets its own height with a class. */
+  .rk-btn--sm,
+  .primary-btn--sm,
+  .ghost-btn--sm {
+    min-height: var(--rk-tap-row);
   }
 
   /* Link-shaped buttons stay inline — a 44px box would tear a sentence apart —

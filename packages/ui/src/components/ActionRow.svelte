@@ -17,4 +17,8 @@
     gap: 0.6rem;
     align-items: center;
   }
+
+  .rk-actions + :global(.rk-actions) {
+    margin-top: 0.6rem;
+  }
 </style>
