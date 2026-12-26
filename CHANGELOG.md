@@ -66,6 +66,13 @@ migrates. Only scripts written for the RE-KORD 4 API have to change (see *Change
   list it opens.
 - **Buttons and fields come in three heights** instead of fourteen, in the app and in the
   admin panel. On a touch screen they stay as tall as before, or taller.
+- **The same action has the same name everywhere.** Keeping a track or an album out of the
+  shuffle was *Block*, *Exclude* or *Shuffle block* depending on the place: it is always
+  *Exclude from shuffle*. Hints that sent to the wrong place now name the right one (music
+  folder, sleep timer, operations allowed from another device), and several texts written
+  for programmers say the same thing in plain words.
+- **Queue and Recent in *Studio › Listen* are the same list twice**: same width, same rows,
+  headings and first tracks on the same line.
 - **Less to read around the content**: no icon in front of every artist, album and genre;
   *Glass transparency* shows only with the glass style on; a statistics tab with nothing to
   count says it once, instead of in four empty boxes.
@@ -248,6 +255,29 @@ migrates. Only scripts written for the RE-KORD 4 API have to change (see *Change
   up at the next key, Space pressed that button again (skipping a track, say) instead of
   play/pause, and on phones the play button stayed grey. Space also does play/pause after a
   click on the time bar. Who moves with Tab still sees where they are.
+- **Choosing *Playlist* on a track opened two lists**, one of them in the corner of the
+  window.
+- **Edits lost by closing a window without meaning to**: selecting a text and letting go
+  outside the window closed it. *Esc* with the list of genres open now closes only the list.
+- **Android: Back changed page with a menu open.** It now closes the menu: those of the
+  tracks, of the player and of the playlists, the genres of an album, the themes and the
+  sleep timer.
+- **Menus that did not fit**: the player's menu with the phone held on its side, the window
+  that starts a Plectr game on a laptop, the menu of a playlist under the player bar with the
+  glass style on.
+- **The sleep timer in the player bar** closes with *Esc* or a click outside and starts with
+  *Enter*. More than 12 hours are refused: a very large number stopped the music at once.
+- **A track dragged near the edge of the list** could land in the wrong place, and moving
+  one with the arrow keys stopped after a single step.
+- **A switch stayed on when the hub had refused it**, in the admin panel and in RE-KORD LITE.
+  The fields for the minutes no longer take an empty or impossible number.
+- **Typing another hub address in *Settings › Network* changed the one in use** before *Save*.
+- **The bars of the achievements did not show how much is missing**, and on the light themes
+  the track bar and the highlighted entry of the player's menu could hardly be seen.
+- **On touch screens** the heart no longer stays red after it is taken off, the ×, the
+  playlists to choose from and the small buttons are as large as a finger, and the
+  keyboard shortcuts are not listed where there is no keyboard. On computers the inner lists
+  show their scroll bar.
 - **Removing the only queued track while it played** left the phone "playing" for ever, with
   CPU and Wi-Fi kept awake.
 - **Android packages are signed with the same key whatever the environment of the build.**

@@ -118,6 +118,8 @@ step with the hub. A banner tells you what to do:
 
 ### Keyboard shortcuts
 
+The same list is in *Settings › Interface*, on devices that have a mouse or a keyboard.
+
 | Key | Action |
 |---|---|
 | `/` or `Ctrl+K` | Focus library search |
@@ -138,7 +140,7 @@ Home is the starting point.
 
 - **Hero card**: **"Listen"** (or **"Resume listening"**) picks up where you left off, or
   starts a library shuffle when nothing is loaded, and opens Studio › Listen. The shuffle
-  icon, **"Play library"**, starts a fresh shuffle.
+  icon, **"Shuffle everything"**, starts a fresh shuffle.
 - **Tiles**: "Artists", "Albums", "Tracks" and "To fix". Click "To fix" to open the list of
   what is missing (below).
 - **Smart Radio, "Quick listen"**: large cover tiles picked from your recent tracks, your
@@ -154,7 +156,7 @@ Home is the starting point.
 - **"Updated albums"**: the 12 most recently changed albums. Badges flag missing metadata,
   favorites and shuffle blocks.
 - **"Favorites", "Quick picks"**: your most played favorites.
-- **"Library quality", "Alerts and maintenance"**: albums without cover art or metadata,
+- **"Library quality", "To fix"**: albums without cover art or metadata,
   tracks without metadata, and folders with loose tracks. **"Go to Studio"** opens Studio ›
   Metadata to fix them.
 
@@ -201,7 +203,7 @@ An **album page** shows the cover, the track count and duration, and:
   section (format, catalog number, release link) when the album was matched on Discogs;
 - **"Edit cover"**: drop an image or choose a file (JPEG, PNG or WebP); it is saved as
   `cover.jpg` in the album folder;
-- **"Shuffle block"**: keeps the whole album out of shuffles and radios;
+- **"Exclude album from shuffle"**: keeps the whole album out of shuffles and radios;
 - **"Trivia"**: notes about the album, if any were saved in Studio;
 - **genre chips**: a genre present on only some tracks shows how many; click it to add it to
   the rest. Remove a genre with **×**, or add one with **"Add genre"**.
@@ -235,7 +237,7 @@ Every track row has:
 | "Favorite" | The heart |
 | "Playlists" | Adds the track to a playlist |
 | "Edit track metadata" | Opens the track editor |
-| "Block from shuffle" | Keeps the track out of shuffles and radios |
+| "Exclude from shuffle" | Keeps the track out of shuffles and radios |
 
 The row also shows the play count, once there is one, and a lyrics indicator ("Synced lyrics (LRC) available" or
 "Lyrics available (not LRC)"). On narrow screens these actions are in **"More track
@@ -604,7 +606,7 @@ Pick an **"Artist"** and **"Album"**, or **"Fill from playback"** for the curren
   Discogs release"**.
 - **Track metadata** (genres and dates) from Deezer, iTunes and TheAudioDB, for the
   selected album or with **"Scan all tracks"**.
-- **"Clean orphan track meta"** removes stored metadata for files that no longer exist.
+- **"Remove metadata of tracks that are gone"** removes stored metadata for files that no longer exist.
 
 Hand-edited fields are never overwritten; the log lists the ones it left alone. Fields you
 emptied are filled again only by a fetch for the selected album, not by the automatic scan.
@@ -695,7 +697,7 @@ Plectr results count toward [Statistics](#statistics) and [Achievements](#achiev
 
 ## Statistics
 
-**Statistics** ranks your listening four ways: **"Plays"**, **"Favorites"**, **"Blocked"**
+**Statistics** ranks your listening four ways: **"Plays"**, **"Favorites"**, **"Excluded"**
 (kept out of shuffle) and **"Plectr"**. Each shows the top 3 tracks, artists, albums and
 genres; the Plectr tab also lists all records. **"At a glance"** sums up total plays, tracks
 with plays, artists and albums touched, favorites, tracks kept out of shuffle and Plectr
