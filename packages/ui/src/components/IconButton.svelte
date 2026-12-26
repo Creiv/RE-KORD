@@ -43,8 +43,8 @@
 
 <style>
   .rk-icon {
-    width: 2.35rem;
-    height: 2.35rem;
+    width: var(--rk-control-h);
+    height: var(--rk-control-h);
     border: 0;
     border-radius: var(--rk-radius);
     background: transparent;
@@ -56,10 +56,8 @@
   }
 
   .rk-icon.surface {
-    width: 2.5rem;
-    height: 2.5rem;
-    min-width: 2.5rem;
-    min-height: 2.5rem;
+    min-width: var(--rk-control-h);
+    min-height: var(--rk-control-h);
     border: 1px solid var(--rk-line);
     background: color-mix(in srgb, var(--rk-surface-3) 72%, var(--rk-surface-2));
     color: var(--rk-ink);
@@ -102,8 +100,8 @@
   }
 
   .rk-icon.emphasis {
-    width: 2.5rem;
-    height: 2.5rem;
+    width: var(--rk-control-h-lg);
+    height: var(--rk-control-h-lg);
     border-radius: var(--rk-radius);
     background: var(--rk-cta);
     color: var(--rk-accent-ink);

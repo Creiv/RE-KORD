@@ -120,7 +120,7 @@
     justify-content: center;
     gap: 0.35rem;
     min-width: 0;
-    min-height: calc(var(--rk-control-h-sm) - 6px);
+    min-height: calc(var(--rk-control-h) - 6px);
     padding: 0.25rem 0.7rem;
     border: 0;
     border-radius: calc(var(--rk-radius-control) - 2px);

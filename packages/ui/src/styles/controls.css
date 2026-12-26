@@ -124,7 +124,7 @@
 .primary-btn--sm,
 .ghost-btn--sm {
   min-height: var(--rk-control-h-sm);
-  padding: 0.3rem 0.68rem;
+  padding: 0.2rem 0.68rem;
   font-size: var(--rk-fs-sm);
 }
 
@@ -271,7 +271,7 @@
   /* Link-shaped buttons stay inline — a 44px box would tear a sentence apart —
      but get room around the label so the finger has something to land on. */
   :where(.rk-btn--link, .text-btn, .linkbtn) {
-    min-height: var(--rk-control-h-sm);
+    min-height: 2rem;
     padding-inline: 0.35rem;
   }
 }

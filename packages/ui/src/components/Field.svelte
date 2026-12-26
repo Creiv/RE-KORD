@@ -20,6 +20,8 @@
     font-size: var(--rk-fs-md);
     color: var(--rk-muted);
     margin-bottom: 0.65rem;
+    /* Beside a taller field the label and the control stay level with it. */
+    align-content: start;
   }
 
   .rk-field:last-child {

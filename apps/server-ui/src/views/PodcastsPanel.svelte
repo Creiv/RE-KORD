@@ -281,6 +281,10 @@
     margin-top: 1rem;
   }
 
+  .ttl :global(.rk-field) {
+    margin-bottom: 0;
+  }
+
   .row2 {
     display: grid;
     grid-template-columns: minmax(0, 1fr) 7rem;

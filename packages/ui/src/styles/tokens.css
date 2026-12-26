@@ -133,9 +133,12 @@
      the visual viewport's height. Whatever must stay above the keyboard (dialogs,
      sheets) measures against this and not against dvh. */
   --rk-app-vh: 100dvh;
-  /* Controls: buttons and fields share one height so they line up in a row. */
+  /* Controls come in three heights: 28px inside rows and panel heads, 36px for
+     buttons and fields (so they line up in a row), 44px for the one that leads.
+     With a finger they grow to the --rk-tap-* sizes below. */
+  --rk-control-h-sm: 1.75rem;
   --rk-control-h: 2.25rem;
-  --rk-control-h-sm: 2rem;
+  --rk-control-h-lg: 2.75rem;
   /* Bottom sheet: how much backdrop stays above it, so there is always somewhere
      to tap outside. See styles/sheet.css. */
   --rk-sheet-top-gap: 2.5rem;
@@ -144,10 +147,10 @@
      be a third taller and fewer rows fit the screen (same call as 5.x). */
   --rk-tap-min: 44px;
   --rk-tap-row: 40px;
-  --rk-control-pad-y: 0.42rem;
+  --rk-control-pad-y: 0.3rem;
   --rk-control-pad-x: 0.85rem;
   /* Same vertical padding as buttons: a field next to a button lines up. */
-  --rk-field-pad-y: 0.42rem;
+  --rk-field-pad-y: 0.3rem;
   --rk-field-pad-x: 0.72rem;
   /* Spacing rungs, named after size instead of an index so a gap says how big it
      is. The values are the ones the UI already reaches for by hand. */
