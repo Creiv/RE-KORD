@@ -370,9 +370,8 @@ windows_server() {
 # signed with another key, and nobody notices before the first phone: stop here instead.
 # Another signer on purpose (a fork, a new key): REKORD_ANDROID_SIGNER=<sha256>, or "any".
 CLIENT_SIGNER=db32ecede8d43e1055b1176b6917498819b727bee3a26b547c00819b12cce80e
-# RE-KORD LITE has a key of its own (scripts/android-lite-key.sh). Empty until the first
-# release: then any key is accepted but the SDK debug one, and its fingerprint goes here.
-LITE_SIGNER=
+# RE-KORD LITE has a key of its own (scripts/android-lite-key.sh), since 6.0.
+LITE_SIGNER=e65cde547fd9f670a3a479a2790bff07e3a4d82942aeb33d098b23872b23e04b
 # check_android_signer <client|lite> <apk>
 check_android_signer() {
   local wanted="$CLIENT_SIGNER"
@@ -386,14 +385,7 @@ check_android_signer() {
   certs="$("$tool" verify --print-certs "$2")" || die "the APK is not signed: $2"
   found="$(sed -n 's/.*certificate SHA-256 digest: //p' <<<"$certs" | head -1)"
   [[ -n "$found" ]] || die "no certificate found in $2"
-  if [[ -z "$wanted" ]]; then
-    # Every computer makes a debug key of its own: by name, not by fingerprint.
-    [[ "$certs" != *"CN=Android Debug"* && "$found" != "$CLIENT_SIGNER" ]] \
-      || die "RE-KORD LITE is signed with the SDK debug key. For a release create its own, once: ./scripts/android-lite-key.sh. For a trial: REKORD_ANDROID_SIGNER=any."
-    echo "  signature: $found (first release: write it as LITE_SIGNER in scripts/pack.sh)"
-    return 0
-  fi
-  [[ "$found" == "$wanted" ]] || die "the APK is signed with another key ($found): phones would refuse it as an update of the published app. See docs/ANDROID.md, Signing."
+  [[ "$found" == "$wanted" ]] || die "the APK is signed with another key ($found): phones would refuse it as an update of the published app. See docs/ANDROID.md, Signing. For a trial: REKORD_ANDROID_SIGNER=any."
   echo "  signature: same key as the published APKs"
 }
 

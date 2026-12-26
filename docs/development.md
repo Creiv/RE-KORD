@@ -262,9 +262,8 @@ The hub reports `version`, `apiVersion` and `minClientVersion` in `/api/v1/healt
      `crypto.randomUUID` and other HTTPS-only APIs are missing): play a track and start a
      Studio download.
    - `docker compose up -d --build`, health check green.
-6. The packaging checks that the APKs have the key of the previous release. The first time
-   RE-KORD LITE is released, write the fingerprint it prints as `LITE_SIGNER` in
-   `scripts/pack.sh`.
+6. The packaging checks that both APKs have the key of the previous release
+   (`CLIENT_SIGNER` and `LITE_SIGNER` in `scripts/pack.sh`).
 7. Tag the release, create the GitHub release, and upload the files from `release/*/`
    together with each `SHA256SUMS`, renamed `SHA256SUMS-<platform>`.
 8. Update the download links on [re-kord.com](https://re-kord.com).
