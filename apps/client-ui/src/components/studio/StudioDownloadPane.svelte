@@ -580,7 +580,7 @@
             {t("studio.dl.sectionAlbums")}
             <span class="tools-dl-releases__section-count">{partitioned.albums.length}</span>
           </h4>
-          <ul class="tools-dl-releases__list tools-dl-releases__list--grid">
+          <ul class="tools-dl-releases__list tools-dl-releases__list--grid rk-scroll">
             {#each partitioned.albums as r, i (`${r.id}:${i}`)}
               {@render releaseRow(r, i)}
             {/each}
@@ -593,7 +593,7 @@
             {t("studio.dl.sectionSingles")}
             <span class="tools-dl-releases__section-count">{partitioned.songs.length}</span>
           </h4>
-          <ul class="tools-dl-releases__list tools-dl-releases__list--grid">
+          <ul class="tools-dl-releases__list tools-dl-releases__list--grid rk-scroll">
             {#each partitioned.songs as r, i (`${r.id}:${i}`)}
               {@render releaseRow(r, i)}
             {/each}
@@ -702,11 +702,11 @@
                 {#if dirSearchBusy}
                   <p class="subtle sm">{t("studio.dl.searching")}</p>
                 {:else if dirResults.length}
-                  <ul class="tools-dl-dest__dirlist">
+                  <ul class="tools-dl-dest__dirlist rk-scroll">
                     {#each dirResults as d (d.relPath)}
                       <li>
                         <button type="button" class="tools-dl-dest__dirbtn" onclick={() => void enterDir(d.relPath)}>
-                          <UiIcon name="album" class="tools-dl-dest__dir-ic" />
+                          <UiIcon name="folder" class="tools-dl-dest__dir-ic" />
                           <span class="tools-dl-dest__dir-name">{d.relPath}</span>
                         </button>
                       </li>
@@ -725,11 +725,11 @@
         {#if dirs.length === 0}
           <p class="subtle sm tools-dl-dest__empty">{t("studio.dl.emptyFolders")}</p>
         {/if}
-        <ul class="tools-dl-dest__dirlist">
+        <ul class="tools-dl-dest__dirlist rk-scroll">
           {#each dirs as d (d.relPath)}
             <li>
               <button type="button" class="tools-dl-dest__dirbtn" onclick={() => void enterDir(d.relPath)}>
-                <UiIcon name="album" class="tools-dl-dest__dir-ic" />
+                <UiIcon name="folder" class="tools-dl-dest__dir-ic" />
                 <span class="tools-dl-dest__dir-name">{d.name}</span>
               </button>
             </li>

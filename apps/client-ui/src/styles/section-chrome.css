@@ -88,14 +88,6 @@
   background: transparent;
 }
 
-.section-head__icon-wrap :global(svg),
-.section-head__ic {
-  width: 1.65rem;
-  height: 1.65rem;
-  display: block;
-  color: inherit;
-}
-
 /* Page toolbar: lead icon scales like .page-toolbar-back-ic (eyebrow + title). */
 .section-head--page-toolbar .section-head__lead {
   align-items: stretch;
@@ -109,13 +101,6 @@
   min-width: var(--rk-toolbar-ic-w);
   height: auto;
   padding: 0.1rem 0.15rem;
-}
-
-.section-head--page-toolbar .section-head__icon-wrap :global(svg),
-.section-head--page-toolbar .section-head__ic {
-  width: var(--ui-ic-size);
-  height: var(--ui-ic-size);
-  flex-shrink: 0;
 }
 
 .section-head__tools {
@@ -163,102 +148,12 @@
   min-width: 0;
 }
 
-.section-head-lead__icon {
-  display: grid;
-  place-items: center;
-  width: 2.4rem;
-  height: 2.4rem;
-  border-radius: var(--rk-radius);
-  background: var(--rk-accent2-soft);
-  color: var(--rk-accent-2);
-  flex-shrink: 0;
-}
-
 .section-head-lead__text {
   min-width: 0;
 }
 
 .play-collection-btn {
   --ui-ic-size: 1.05rem;
-}
-
-/* Sort segmented (Name / Favourites) */
-.segmented--joined {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 0.35rem;
-}
-
-.segmented--joined button {
-  position: relative;
-  flex: 0 0 auto;
-  margin: 0;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 0.35rem;
-  border: 1px solid color-mix(in srgb, var(--rk-line) 72%, transparent);
-  border-radius: var(--rk-radius);
-  background: color-mix(in srgb, var(--rk-surface-2) 55%, transparent);
-  padding: 0.38rem 0.62rem;
-  cursor: pointer;
-  font: inherit;
-  font-weight: 750;
-  font-size: clamp(0.82rem, 1vw, 0.95rem);
-  color: color-mix(in srgb, var(--rk-muted) 78%, var(--rk-ink) 22%);
-  transition:
-    color 0.16s ease,
-    background 0.16s ease,
-    border-color 0.16s ease;
-}
-
-.segmented--joined button:hover:not(.is-on) {
-  color: color-mix(in srgb, var(--rk-muted-strong) 85%, var(--rk-ink) 15%);
-  border-color: var(--rk-line-strong);
-  background: color-mix(in srgb, var(--rk-surface-3) 65%, transparent);
-}
-
-.segmented--joined button.is-on {
-  color: var(--rk-ink);
-  background: linear-gradient(
-    135deg,
-    color-mix(in srgb, var(--rk-accent) 28%, var(--rk-surface-3)),
-    color-mix(in srgb, var(--rk-accent-2) 22%, var(--rk-surface-2))
-  );
-  border-color: color-mix(
-    in srgb,
-    var(--rk-accent) 32%,
-    var(--rk-line-strong) 68%
-  );
-  box-shadow: 0 1px 0 color-mix(in srgb, var(--rk-accent) 18%, transparent);
-}
-
-.segmented--joined button :global(svg) {
-  width: 1rem;
-  height: 1rem;
-}
-
-.segmented__btn-inner {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 0.38rem;
-  min-width: 0;
-  line-height: var(--rk-lh-tight);
-}
-
-.segmented__ic {
-  width: 1.05em;
-  height: 1.05em;
-  flex-shrink: 0;
-  opacity: 0.88;
-  color: color-mix(in srgb, var(--rk-accent-2) 62%, var(--rk-accent) 38%);
-}
-
-.segmented--joined button.is-on :global(.segmented__ic) {
-  opacity: 1;
-  color: color-mix(in srgb, var(--rk-accent-2) 78%, var(--rk-accent) 22%);
 }
 
 .surface-card--toolbar-only .section-head--page-toolbar {
@@ -362,12 +257,6 @@
   align-items: stretch;
 }
 
-.library-sort-panel .segmented--joined {
-  justify-content: flex-end;
-  width: auto;
-  max-width: 100%;
-}
-
 .library-filter-panel.library-sort-panel.library-genre-tracklist-toolbar {
   align-items: stretch;
 }
@@ -412,17 +301,6 @@
   max-width: 100%;
 }
 
-.library-overview-toolbar .segmented--joined {
-  width: auto;
-  max-width: none;
-  flex-wrap: nowrap;
-}
-
-.library-overview-toolbar .segmented--joined button {
-  padding: 0.32rem 0.52rem;
-  font-size: clamp(0.8rem, 0.85vw, 0.98rem);
-}
-
 /* Phone: the library toolbars stop squeezing into the right corner.
    After the desktop rules above, which right-align and keep an automatic
    width: from here the opposite is written, and whoever comes later wins. */
@@ -448,22 +326,6 @@
   .library-genre-tracklist-headrow .section-head__tools {
     margin-left: 0;
     width: 100%;
-  }
-
-  /* The segmented control takes the row and its items share it: two wide targets
-     instead of two 80px labels leaning on the edge. */
-  .library-sort-panel .segmented--joined,
-  .library-overview-toolbar .segmented--joined {
-    width: 100%;
-    max-width: none;
-    flex-wrap: nowrap;
-    justify-content: stretch;
-  }
-
-  .library-sort-panel .segmented--joined > button,
-  .library-overview-toolbar .segmented--joined > button {
-    flex: 1 1 0;
-    min-width: 0;
   }
 
   /* «Play all» and friends are the page's action: full row. */
@@ -988,29 +850,6 @@
   background: rgba(0, 0, 0, 0.38);
 }
 
-.dashboard-smart-radio-tile__art {
-  width: 100%;
-  height: 100%;
-  object-fit: cover;
-  display: block;
-}
-
-.dashboard-smart-radio-tile__art--fallback {
-  display: grid;
-  place-items: center;
-  background: linear-gradient(
-    145deg,
-    color-mix(in srgb, var(--rk-accent-2) 18%, var(--rk-surface-3)),
-    color-mix(in srgb, var(--rk-accent) 12%, var(--rk-surface-2))
-  );
-}
-
-.dashboard-smart-radio-tile__art-ic {
-  width: 1.65rem;
-  height: 1.65rem;
-  opacity: 0.55;
-}
-
 .dashboard-smart-radio-tile__overlay {
   position: absolute;
   inset: 0;
@@ -1075,10 +914,6 @@
   overflow: hidden;
   text-overflow: ellipsis;
   color: color-mix(in srgb, var(--rk-ink) 94%, var(--rk-muted) 6%);
-}
-
-.dashboard-smart-radio-tile__moods {
-  margin-top: 0.02rem;
 }
 
 .dashboard-smart-radio-tile .track-meta-moods-cluster {

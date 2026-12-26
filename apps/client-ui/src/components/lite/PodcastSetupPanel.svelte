@@ -78,9 +78,12 @@
       class="settings-checkbox"
       checked={setup?.enabled ?? false}
       disabled={busy || !setup}
-      onchange={(e) => {
-        const on = e.currentTarget.checked;
-        void run(async () => take(await podcastSetup.setEnabled(on)));
+      onchange={async (e) => {
+        const box = e.currentTarget;
+        const on = box.checked;
+        await run(async () => take(await podcastSetup.setEnabled(on)));
+        // Refused: the saved value is the same as before, so nothing else redraws the box.
+        box.checked = setup?.enabled ?? false;
       }}
     />
     <span>{t("lite.podcasts.switch")}</span>

@@ -388,7 +388,7 @@
           </label>
         {/if}
         {#if selectionIncludeAll}
-          <p class="subtle sm">
+          <p class="subtle sm studio-catalog-toolbar__all">
             {t("studio.catalog.includeAll")}
             <button
               type="button"

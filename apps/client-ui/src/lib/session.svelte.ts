@@ -2794,8 +2794,8 @@ class ClientSession {
   }
 
   /** Settings: the address typed there. Asked first which hub answers it. */
-  async saveServer() {
-    const base = this.serverUrl.trim().replace(/\/$/, "");
+  async saveServer(address: string) {
+    const base = address.trim().replace(/\/$/, "");
     this.status = "…";
     const probe = await probeHub(base || location.origin);
     const account = getSelectedAccountId() ?? "default";

@@ -7,7 +7,7 @@
    * tracklist (covers, as in legacy).
    */
   import { onMount } from "svelte";
-  import { Button, CoverArt } from "@rekord/ui";
+  import { Button, CoverArt, pushBackLayer } from "@rekord/ui";
   import EntityInfoAction from "../../EntityInfoAction.svelte";
   import MetaBadgeCluster from "../../MetaBadgeCluster.svelte";
   import SectionHeadLead from "../../SectionHeadLead.svelte";
@@ -39,6 +39,10 @@
   let genreErr = $state<string | null>(null);
   let genreAddWrapEl = $state<HTMLDivElement | null>(null);
   let genreMenuEl = $state<HTMLUListElement | null>(null);
+
+  $effect(() => {
+    if (genrePickerOpen) return pushBackLayer(() => (genrePickerOpen = false));
+  });
 
   onMount(() => {
     const onDocPointer = (ev: MouseEvent) => {
@@ -328,7 +332,6 @@
                       disabled={genreBusy}
                       onclick={() => void addGenre(opt.label)}
                     >
-                      <span class="track-row__overflow-item-glyph" aria-hidden="true"><UiIcon name="style" /></span>
                       <span class="track-row__overflow-item-label">{opt.label}</span>
                     </button>
                   </li>

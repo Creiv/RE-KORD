@@ -214,7 +214,7 @@
   {#if listBusy}
     <p class="panel-empty">{t("studio.preview.loadingTracks")}</p>
   {:else if tracks.length}
-    <div class="catalog-preview__tracks">
+    <div class="catalog-preview__tracks rk-scroll">
       {#each tracks as track (track.id)}
         {@const isPlaying = playingUrl === track.url}
         {@const isBusy = busyUrl === track.url}

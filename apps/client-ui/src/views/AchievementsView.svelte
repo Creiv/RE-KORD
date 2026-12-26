@@ -3,7 +3,7 @@
   import { Button, Panel } from "@rekord/ui";
   import UiIcon from "../components/icons/UiIcon.svelte";
   import { type AchievementIconKind } from "../lib/achievements";
-  import { t } from "../lib/i18n.svelte";
+  import { t, tp } from "../lib/i18n.svelte";
   import { accountAchievements } from "../lib/accountLevel.svelte";
   import { plectrRecords } from "../lib/plectr/persist.svelte";
   import { session } from "../lib/session.svelte";
@@ -148,19 +148,19 @@
       <ul class="achievements-hero__stats" aria-label={t("achievements.metricsAria")}>
         <li>
           <strong>{loading || !snapshot ? "—" : snapshot.signals.totalPlays}</strong>
-          <span>{t("achievements.metricPlays")}</span>
+          <span>{tp("achievements.metricPlays", snapshot?.signals.totalPlays ?? 0)}</span>
         </li>
         <li>
           <strong>
             {loading || !snapshot ? "—" : snapshot.signals.artistsWithPlays}
           </strong>
-          <span>{t("achievements.metricArtists")}</span>
+          <span>{tp("achievements.metricArtists", snapshot?.signals.artistsWithPlays ?? 0)}</span>
         </li>
         <li>
           <strong>
             {loading || !snapshot ? "—" : snapshot.signals.favoritesCount}
           </strong>
-          <span>{t("achievements.metricFavorites")}</span>
+          <span>{tp("achievements.metricFavorites", snapshot?.signals.favoritesCount ?? 0)}</span>
         </li>
         <li>
           <strong>
@@ -175,7 +175,7 @@
           title={t("achievements.streakTitle")}
         >
           <strong>{loading || !snapshot ? "—" : snapshot.streak}</strong>
-          <span>{t("achievements.streakDays")}</span>
+          <span>{tp("achievements.streakDays", snapshot?.streak ?? 0)}</span>
         </li>
       </ul>
 

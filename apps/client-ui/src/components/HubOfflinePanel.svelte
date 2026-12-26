@@ -175,7 +175,7 @@
   }
 
   .close:hover {
-    color: var(--rk-text);
+    color: var(--rk-ink);
   }
 
   .badge {
@@ -204,7 +204,7 @@
 
   /* Paths and addresses, at times long. */
   .problem {
-    color: var(--rk-text);
+    color: var(--rk-ink);
     overflow-wrap: anywhere;
   }
 

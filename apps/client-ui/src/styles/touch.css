@@ -22,11 +22,12 @@
     -webkit-tap-highlight-color: transparent;
   }
 
-  /* Section tabs, sort and filter segmented controls, menu items: they sit in
-     a tight row and are the targets people miss most. */
+  /* Section tabs and menu items: they sit in a tight row and are the targets
+     people miss most. */
   .section-nav-tab,
-  .segmented--joined button,
-  .track-row__overflow-item {
+  .track-row__overflow-item,
+  .track-row__playlist-popover-item,
+  .pl-menu__pop button {
     min-height: var(--rk-tap-min);
   }
 
@@ -46,7 +47,10 @@
   .track-row__ic,
   .listen-sleep-timer__toggle,
   .playlists-page .pl-row__icon,
-  .mix-chips .mix-chip {
+  .mix-chips .mix-chip,
+  .listen-sleep-timer__row > .ghost-btn,
+  .studio-catalog-list-tile__actions .primary-btn,
+  .studio-catalog-list-tile__actions .ghost-btn {
     min-width: var(--rk-tap-row);
     min-height: var(--rk-tap-row);
   }

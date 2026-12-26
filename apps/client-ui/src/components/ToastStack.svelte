@@ -150,7 +150,7 @@
     margin-left: 0.3rem;
     padding: 0.02rem 0.3rem;
     border-radius: var(--rk-radius-round);
-    background: rgba(255, 255, 255, 0.09);
+    background: color-mix(in srgb, var(--rk-ink) 9%, transparent);
     color: var(--rk-muted-strong);
     font-size: var(--rk-fs-2xs);
     font-weight: 700;
@@ -218,7 +218,23 @@
 
   .toast__close:hover {
     color: var(--rk-ink);
-    background: rgba(255, 255, 255, 0.07);
+    background: color-mix(in srgb, var(--rk-ink) 7%, transparent);
+  }
+
+  /* Same look, finger-sized target: the toast keeps its height. */
+  @media (pointer: coarse) {
+    .toast__close {
+      position: relative;
+      min-width: var(--rk-tap-row);
+    }
+
+    .toast__close::after {
+      content: "";
+      position: absolute;
+      inset: 50% 0 auto;
+      height: var(--rk-tap-min);
+      transform: translateY(-50%);
+    }
   }
 
   .toast__close :global(.ui-ic) {

@@ -464,6 +464,11 @@
   lede={session.editTrack?.rel_path ?? ""}
   onclose={() => {
     if (lyricsOpen) return;
+    // Esc with the genre list open closes the list, not the dialog around it.
+    if (genreListOpen) {
+      genreListOpen = false;
+      return;
+    }
     session.closeEdit();
   }}
 >
@@ -493,7 +498,12 @@
           </span>
         {/each}
       </div>
-      <div class="genre-search">
+      <div
+        class="genre-search"
+        onfocusout={(e) => {
+          if (!e.currentTarget.contains(e.relatedTarget as Node | null)) genreListOpen = false;
+        }}
+      >
         <div class="genre-search__row">
           <TextInput
             class="genre-search__input"
@@ -533,6 +543,7 @@
                     class="genre-search__option"
                     role="option"
                     aria-selected="false"
+                    onmousedown={(e) => e.preventDefault()}
                     onclick={() => addGenre(g.label)}
                   >
                     {g.label}
@@ -1154,7 +1165,7 @@
   }
 
   .meta-edit-discogs a {
-    color: var(--rk-accent, var(--rk-fg));
+    color: var(--rk-accent);
     text-decoration: underline;
     text-underline-offset: 0.12em;
   }

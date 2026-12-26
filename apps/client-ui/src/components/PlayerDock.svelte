@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount } from "svelte";
-  import { CoverArt, IconButton } from "@rekord/ui";
+  import { CoverArt, IconButton, pushBackLayer } from "@rekord/ui";
   import { coverUrlFor, type Track } from "../lib/api";
   import { isExternalTrack, isLiveTrack } from "../lib/externalItems";
   import { watchDown } from "../lib/breakpoints";
@@ -141,10 +141,12 @@
       menuOpen = false;
     };
 
+    const releaseBack = pushBackLayer(close);
     document.addEventListener("pointerdown", onPointerDown, true);
     document.addEventListener("keydown", onKey);
     window.addEventListener("resize", close);
     return () => {
+      releaseBack();
       document.removeEventListener("pointerdown", onPointerDown, true);
       document.removeEventListener("keydown", onKey);
       window.removeEventListener("resize", close);
@@ -681,6 +683,10 @@
     bottom: calc(100% + var(--rk-space-2xs));
     z-index: var(--rk-z-popover);
     min-width: 12rem;
+    /* A phone held sideways has less room above the bar than the menu is tall. */
+    max-height: calc(var(--rk-app-vh) - var(--rk-dock-h) - var(--rk-mobile-nav-h) - env(safe-area-inset-top, 0px) - 0.5rem);
+    overflow-y: auto;
+    overscroll-behavior: contain;
     padding: var(--rk-space-2xs);
     margin: 0;
     list-style: none;
@@ -733,7 +739,7 @@
   }
 
   .dock-menu__item:hover:not(:disabled) {
-    background: rgba(255, 255, 255, 0.06);
+    background: color-mix(in srgb, var(--rk-ink) 7%, transparent);
   }
 
   .dock-menu__item:hover:not(:disabled) .dock-menu__glyph,

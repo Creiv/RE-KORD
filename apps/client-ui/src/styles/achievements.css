@@ -346,7 +346,7 @@
   height: 4px;
   margin-top: 0.45rem;
   border-radius: 999px;
-  background: color-mix(in srgb, var(--rk-fg) 12%, transparent);
+  background: color-mix(in srgb, var(--rk-ink) 12%, transparent);
   overflow: hidden;
 }
 
@@ -381,10 +381,9 @@
   align-items: center;
 }
 
-.achievements-next__item :global(.achievements-next__ic) {
+.achievements-next__item .achievements-next__ic {
   grid-area: ic;
-  width: 1.4rem;
-  height: 1.4rem;
+  --ui-ic-size: 1.4rem;
   color: var(--rk-accent);
 }
 
@@ -405,7 +404,7 @@
   height: 4px;
   margin-top: 0.35rem;
   border-radius: 999px;
-  background: color-mix(in srgb, var(--rk-fg) 12%, transparent);
+  background: color-mix(in srgb, var(--rk-ink) 12%, transparent);
   overflow: hidden;
 }
 

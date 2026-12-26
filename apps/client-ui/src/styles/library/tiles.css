@@ -34,8 +34,7 @@
   outline-offset: 2px;
 }
 
-.library-list-tile__media,
-.library-list-tile__album-wrap {
+.library-list-tile__media {
   flex-shrink: 0;
   width: 4.5rem;
   height: 4.5rem;
@@ -53,13 +52,6 @@
 .library-list-tile__title {
   flex: 1 1 auto;
   min-width: 0;
-}
-
-.library-list-tile__kind-ic {
-  width: 1.1rem;
-  height: 1.1rem;
-  flex-shrink: 0;
-  color: color-mix(in srgb, var(--rk-accent-2) 52%, var(--rk-accent) 36%);
 }
 
 .library-list-tile__title {
@@ -97,9 +89,7 @@
   }
 
   .library-list-tile__media,
-  .library-list-tile__album-wrap,
-  .library-list-tile .library-list-tile__media .rk-cover,
-  .library-list-tile .library-list-tile__album-wrap .rk-cover {
+  .library-list-tile .library-list-tile__media .rk-cover {
     width: 3.5rem;
     height: 3.5rem;
   }

@@ -166,13 +166,15 @@
       <Button
         variant="ghost"
         disabled={!canManageMachine}
-        onclick={() => void session.refreshAll({ rescan: true })}
+        onclick={() => void session.refreshAll({ rescan: true, notify: true })}
         >{t("settings.libraryReload")}</Button
       >
     </ActionRow>
     {#if !canManageMachine}
       <p class="hint">
-        {t("settings.machineOpsHubOnly")}
+        {ctx.isDefaultSessionAccount
+          ? t("settings.machineOpsHubOnly")
+          : t("settings.defaultAccountOnly")}
         {" "}
         <a
           class="rk-link"

@@ -196,7 +196,7 @@
     height: 10px;
     transform: translateY(-50%);
     border-radius: var(--rk-radius-sm);
-    background: rgba(255, 255, 255, 0.07);
+    background: color-mix(in srgb, var(--rk-ink) 10%, transparent);
     overflow: hidden;
     box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.2);
   }

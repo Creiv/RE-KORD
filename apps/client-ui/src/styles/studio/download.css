@@ -47,13 +47,6 @@
   color: var(--rk-muted);
 }
 
-.tools-dl-dest__pathrow {
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--rk-space-sm);
-  align-items: center;
-}
-
 .tools-dl-dest__pathbar {
   display: flex;
   align-items: center;
@@ -179,21 +172,6 @@
 .tools-dl-dest__dirbtn:hover {
   border-color: color-mix(in srgb, var(--rk-accent) 45%, var(--rk-line));
   background: color-mix(in srgb, var(--rk-accent) 9%, var(--rk-surface));
-}
-
-/* Legacy alias (search results / older markup) */
-.tools-dl-dest__dir {
-  display: flex;
-  align-items: center;
-  gap: var(--rk-space-sm);
-  width: 100%;
-  padding: var(--rk-space-sm) var(--rk-space-lg);
-  border: 0;
-  background: transparent;
-  color: inherit;
-  text-align: left;
-  cursor: pointer;
-  font: inherit;
 }
 
 .tools-dl-dest__create {
@@ -598,13 +576,11 @@
   gap: var(--rk-space-lg) var(--rk-space-xl);
 }
 
-
 /* Download dest search + progress (legacy parity, --rk-* tokens) */
 .tools-dl-dest__pathrow {
   display: flex;
-  flex-direction: column;
-  /* In a column «centre» shrinks: the rule at the top of the sheet centre-aligns and
-     the path bar ended up as wide as its crumbs, halfway across the panel. */
+  flex-flow: column wrap;
+  /* In a column «centre» shrinks: the path bar would be as wide as its crumbs. */
   align-items: stretch;
   gap: var(--rk-space-sm);
   min-width: 0;
@@ -640,16 +616,6 @@
   max-height: 12rem;
   overflow: auto;
   overscroll-behavior: contain;
-}
-
-.tools-dl-dest__committed {
-  margin: var(--rk-space-xs) 0 var(--rk-space-3xs);
-}
-
-.tools-dl-dest__committed code {
-  font-family: var(--rk-mono);
-  font-size: var(--rk-fs-xs);
-  color: var(--rk-accent-2);
 }
 
 @media (min-width: 720px) {
@@ -736,18 +702,6 @@
   border-radius: var(--rk-radius);
   padding: var(--rk-space-md) var(--rk-space-lg);
   background: color-mix(in srgb, var(--rk-surface-2) 80%, transparent);
-}
-
-.dl-progress-stop-row {
-  display: flex;
-  justify-content: flex-end;
-  margin-bottom: var(--rk-space-sm);
-}
-
-.dl-progress-wrap--dual {
-  display: flex;
-  flex-direction: column;
-  gap: var(--rk-space-md);
 }
 
 .dl-progress-block + .dl-progress-block {

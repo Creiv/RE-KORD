@@ -4,7 +4,7 @@
   import TrackRow from "../components/TrackRow.svelte";
   import UiIcon from "../components/icons/UiIcon.svelte";
   import { collectionSubtitle } from "../lib/collectionInfo";
-  import { dragReorder } from "../lib/dragReorder";
+  import { dragReorder, keepGripFocus } from "../lib/dragReorder";
   import { t } from "../lib/i18n.svelte";
   import { player } from "../lib/player";
   import { prefsRevision } from "../lib/prefsRevision.svelte";
@@ -121,11 +121,11 @@
             {index}
             reorderIndex={index}
             autoFocusActive={!virtualized}
-            onreorderStep={(delta) =>
-              player.moveQueueItem(
-                index,
-                Math.max(0, Math.min(queue.length - 1, index + delta)),
-              )}
+            onreorderStep={(delta) => {
+              const to = Math.max(0, Math.min(queue.length - 1, index + delta));
+              void keepGripFocus(to);
+              player.moveQueueItem(index, to);
+            }}
             revision={rowRevision}
             favorited={session.favoriteIds.has(track.id)}
             active={index === session.currentIndex}

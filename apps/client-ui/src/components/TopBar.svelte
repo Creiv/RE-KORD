@@ -228,9 +228,10 @@
   }
 
   .ver {
+    margin-right: 0.1rem;
     font-size: var(--rk-fs-3xs);
     letter-spacing: 0.06em;
-    color: var(--rk-muted);
+    color: var(--rk-accent-2);
     font-weight: 650;
     white-space: nowrap;
   }
@@ -301,11 +302,6 @@
     .status--offline ~ .ver {
       display: none;
     }
-  }
-
-  .ver {
-    color: var(--rk-accent-2);
-    margin-right: 0.1rem;
   }
 
   .spin {

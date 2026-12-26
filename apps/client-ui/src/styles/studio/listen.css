@@ -63,9 +63,13 @@
 }
 
 @media (min-width: 900px) {
-  .listen-page__stage.listen-stage,
-  .listen-page__panels.listen-dashboard-row {
+  .listen-page__stage.listen-stage {
     grid-template-columns: var(--listen-2col);
+  }
+
+  /* Queue and Recent are the same list twice: same width, so the same rows. */
+  .listen-page__panels.listen-dashboard-row {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 
   /* A bit more compact than the previous 196px, aligned with the legacy default. */
@@ -266,14 +270,18 @@
     background 0.12s ease;
 }
 
-.listen-stage__fav.is-on,
-.listen-stage__fav:hover {
+.listen-stage__fav.is-on {
   opacity: 1;
   color: var(--rk-favorite);
 }
 
-.listen-stage__fav:hover {
-  background: color-mix(in srgb, var(--rk-ink) 6%, transparent);
+/* After a tap a phone keeps `:hover` on: the heart would stay red once taken off. */
+@media (hover: hover) {
+  .listen-stage__fav:hover {
+    opacity: 1;
+    color: var(--rk-favorite);
+    background: color-mix(in srgb, var(--rk-ink) 6%, transparent);
+  }
 }
 
 .listen-stage__fav-ic {
@@ -698,7 +706,19 @@
 
 .listen-queue-panel .section-head.library-genre-tracklist-headrow,
 .listen-recent-panel__head {
-  margin-bottom: var(--rk-space-lg);
+  margin-bottom: var(--rk-space-xl);
+}
+
+/* The padding of the tabs and the line under the open one hang outside the heading:
+   icon, title, link and first row stay level with the panel beside it. */
+.listen-recent-panel__head .section-nav-tabs {
+  margin-block: -0.25rem;
+}
+
+@media (pointer: coarse) {
+  .listen-recent-panel__head .section-nav-tabs {
+    margin-block: -0.5rem;
+  }
 }
 
 .listen-recent-panel__lyrics-tools {

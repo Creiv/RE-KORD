@@ -7,6 +7,7 @@
  * mouse, touch and pen with one code path.
  */
 
+import { tick } from "svelte";
 import { scrollParent } from "./scrollParent";
 
 export type DragReorderOptions = {
@@ -34,6 +35,23 @@ function rowIndex(el: Element): number {
   return Number.isFinite(n) ? n : -1;
 }
 
+/**
+ * For moves made with the arrow keys, called right before the move: lists key their
+ * rows by position too, so the moved row is built again and the focused grip goes with
+ * the old one. The focus follows it to row `to`; without a focused grip nothing happens.
+ */
+export async function keepGripFocus(to: number) {
+  const list = document.activeElement
+    ?.closest(HANDLE_SELECTOR)
+    ?.closest(ROW_SELECTOR)?.parentElement;
+  if (!list) return;
+  await tick();
+  // Not there when it falls outside the rendered rows of a long list.
+  list
+    .querySelector<HTMLElement>(`[data-reorder-index="${to}"] ${HANDLE_SELECTOR}`)
+    ?.focus();
+}
+
 export function dragReorder(node: HTMLElement, options: DragReorderOptions) {
   let opts = options;
   let rows: HTMLElement[] = [];
@@ -42,6 +60,8 @@ export function dragReorder(node: HTMLElement, options: DragReorderOptions) {
   let from = -1;
   let target = -1;
   let startY = 0;
+  /** Where the pointer is now: the edge scroll goes on between one move and the next. */
+  let lastY = 0;
   let dragged: HTMLElement | null = null;
   let handle: HTMLElement | null = null;
   let pointerId = -1;
@@ -86,8 +106,8 @@ export function dragReorder(node: HTMLElement, options: DragReorderOptions) {
     target = next;
   }
 
-  function currentDy(clientY: number): number {
-    return clientY - startY + scrollShift;
+  function currentDy(): number {
+    return lastY - startY + scrollShift;
   }
 
   function stopEdgeScroll() {
@@ -96,12 +116,12 @@ export function dragReorder(node: HTMLElement, options: DragReorderOptions) {
     edgeDelta = 0;
   }
 
-  function runEdgeScroll(clientY: number) {
+  function runEdgeScroll() {
     if (!edgeDelta) {
       stopEdgeScroll();
       return;
     }
-    const tick = () => {
+    const frame = () => {
       if (from < 0 || !edgeDelta) return;
       const before = scroller ? scroller.scrollTop : window.scrollY;
       if (scroller) scroller.scrollTop = before + edgeDelta;
@@ -112,22 +132,22 @@ export function dragReorder(node: HTMLElement, options: DragReorderOptions) {
         return;
       }
       scrollShift = after - scrollFrom;
-      const dy = currentDy(clientY);
+      const dy = currentDy();
       resolveTarget(dy);
       paint(dy);
-      edgeFrame = requestAnimationFrame(tick);
+      edgeFrame = requestAnimationFrame(frame);
     };
-    if (!edgeFrame) edgeFrame = requestAnimationFrame(tick);
+    if (!edgeFrame) edgeFrame = requestAnimationFrame(frame);
   }
 
-  function updateEdgeScroll(clientY: number) {
+  function updateEdgeScroll() {
     const bounds = scroller
       ? scroller.getBoundingClientRect()
       : { top: 0, bottom: window.innerHeight };
-    if (clientY < bounds.top + EDGE_PX) edgeDelta = -EDGE_STEP_PX;
-    else if (clientY > bounds.bottom - EDGE_PX) edgeDelta = EDGE_STEP_PX;
+    if (lastY < bounds.top + EDGE_PX) edgeDelta = -EDGE_STEP_PX;
+    else if (lastY > bounds.bottom - EDGE_PX) edgeDelta = EDGE_STEP_PX;
     else edgeDelta = 0;
-    if (edgeDelta) runEdgeScroll(clientY);
+    if (edgeDelta) runEdgeScroll();
     else stopEdgeScroll();
   }
 
@@ -165,14 +185,17 @@ export function dragReorder(node: HTMLElement, options: DragReorderOptions) {
   function onPointerMove(event: PointerEvent) {
     if (from < 0 || event.pointerId !== pointerId) return;
     event.preventDefault();
-    const dy = currentDy(event.clientY);
+    lastY = event.clientY;
+    const dy = currentDy();
     resolveTarget(dy);
     paint(dy);
-    updateEdgeScroll(event.clientY);
+    updateEdgeScroll();
   }
 
   function onPointerUp(event: PointerEvent) {
     if (from < 0 || event.pointerId !== pointerId) return;
+    lastY = event.clientY;
+    resolveTarget(currentDy());
     const moved = target !== from ? { from: rowIndex(rows[from]!), to: rowIndex(rows[target]!) } : null;
     cleanup();
     if (moved && moved.from >= 0 && moved.to >= 0) opts.onmove(moved.from, moved.to);
@@ -217,6 +240,7 @@ export function dragReorder(node: HTMLElement, options: DragReorderOptions) {
     step = Math.abs(second.top - first.top) || first.height;
     target = from;
     startY = event.clientY;
+    lastY = startY;
     dragged = row;
     handle = grip;
     pointerId = event.pointerId;

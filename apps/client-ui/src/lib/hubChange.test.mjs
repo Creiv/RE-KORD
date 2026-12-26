@@ -327,11 +327,14 @@ const scenarios = {
     const { session, player } = await app();
     player.playTracks(session.catalogTracks, 0);
     await tick(500);
-    session.serverUrl = `${TUNNEL}/`;
-    await Promise.all([session.saveServer(), tick(2000)]);
+    const inUse = session.serverUrl;
+    const saving = session.saveServer(`${TUNNEL}/`);
+    assert.equal(session.serverUrl, inUse, "the hub in use, until the new one has answered");
+    await Promise.all([saving, tick(2000)]);
+    assert.equal(session.serverUrl, TUNNEL);
     assert.equal(sounding()?.path().includes("HUB-A"), true, "same hub: goes on");
-    session.serverUrl = B;
-    await Promise.all([session.saveServer(), tick(2000)]);
+    await Promise.all([session.saveServer(B), tick(2000)]);
+    assert.equal(session.serverUrl, B);
     assert.equal(sounding(), null);
     assert.deepEqual(paths(session.catalogTracks), paths(tracks("B")));
     assert.equal(b.count(PATCH), 0);

@@ -780,7 +780,7 @@
     box-shadow: 0 0 0 2px color-mix(in srgb, var(--rk-accent-2) 35%, transparent);
   }
 
-  @media (max-width: 720px) {
+  @media (max-width: 719.98px) {
     .nebula-topbar {
       top: 6px;
       left: 6px;

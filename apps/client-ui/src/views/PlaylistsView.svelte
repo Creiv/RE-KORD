@@ -1,13 +1,15 @@
 <script lang="ts">
   import { tick } from "svelte";
-  import { Button, CoverArt, EmptyState } from "@rekord/ui";
+  import { Button, CoverArt, EmptyState, pushBackLayer } from "@rekord/ui";
   import PageToolbar from "../components/PageToolbar.svelte";
   import TrackList from "../components/TrackList.svelte";
   import UiIcon from "../components/icons/UiIcon.svelte";
+  import { floating } from "../lib/floatingPopover";
   import { coverUrlFor, type Playlist } from "../lib/api";
   import { matchesDown } from "../lib/breakpoints";
   import { collectionSubtitle } from "../lib/collectionInfo";
   import { confirmDialog } from "../lib/confirm.svelte";
+  import { keepGripFocus } from "../lib/dragReorder";
   import { fmtDate, t, tp } from "../lib/i18n.svelte";
   import { FirstTrackLookUp, noteFirstTrack, playlistCoverUrl } from "../lib/playlistCovers";
   import { scrollParent } from "../lib/scrollParent";
@@ -30,6 +32,8 @@
   /** Bumps when an older hub's thumbnail arrives (that cache is not reactive). */
   let thumbsRev = $state(0);
   let menuFor = $state<string | null>(null);
+  /** The menu hangs from its own row: lifted to <body>, nothing on the page covers it. */
+  let menuAnchorEl = $state<HTMLElement | null>(null);
   let renaming = $state(false);
   let renameDraft = $state("");
   let renameEl: HTMLInputElement | null = $state(null);
@@ -150,8 +154,13 @@
 
   function toggleMenu(id: string, e: MouseEvent) {
     e.stopPropagation();
+    menuAnchorEl = (e.currentTarget as HTMLElement).parentElement;
     menuFor = menuFor === id ? null : id;
   }
+
+  $effect(() => {
+    if (menuFor) return pushBackLayer(() => (menuFor = null));
+  });
 
   function onWindowClick() {
     if (menuFor) menuFor = null;
@@ -254,7 +263,11 @@
                       <UiIcon name="more" />
                     </button>
                     {#if menuFor === pl.id}
-                      <div class="pl-menu__pop" role="menu">
+                      <div
+                        class="pl-menu__pop rk-scroll"
+                        role="menu"
+                        use:floating={{ anchor: menuAnchorEl, placement: "bottom-end" }}
+                      >
                         <button
                           type="button"
                           role="menuitem"
@@ -382,8 +395,10 @@
               onaddToPlaylist={(playlistId, track) =>
                 void session.addToPlaylist(playlistId, track.id)}
               onremove={(track) => void session.removeFromPlaylist(activePlaylist.id, track.id)}
-              onreorder={(from, to) =>
-                void session.movePlaylistTrack(activePlaylist.id, from, to)}
+              onreorder={(from, to) => {
+                void keepGripFocus(to);
+                void session.movePlaylistTrack(activePlaylist.id, from, to);
+              }}
             />
           {/if}
         </section>
@@ -502,11 +517,8 @@
   }
 
   .pl-menu__pop {
-    position: absolute;
-    right: 0;
-    top: calc(100% + 0.25rem);
-    z-index: var(--rk-z-popover, 40);
     min-width: 13rem;
+    overflow-y: auto;
     display: grid;
     padding: 0.3rem;
     border: 1px solid var(--rk-line);

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { pushBackLayer } from "@rekord/ui";
   import { onMount } from "svelte";
   import {
     customThemeBgImageCss,
@@ -77,6 +78,10 @@
   function onKey(e: KeyboardEvent) {
     if (e.key === "Escape" && open) open = false;
   }
+
+  $effect(() => {
+    if (open) return pushBackLayer(() => (open = false));
+  });
 
   onMount(() => {
     document.addEventListener("pointerdown", onDocPointer);
@@ -167,7 +172,7 @@
   </button>
 
   {#if open}
-    <ul class="theme-picker__menu" role="listbox">
+    <ul class="theme-picker__menu rk-scroll" role="listbox">
       {#each THEME_GROUPS as group (group.id)}
         {@const entries = THEME_CATALOG.filter((e) => e.group === group.id)}
         {#if entries.length}

@@ -3,6 +3,7 @@
   import { ActionRow, Button, Panel, Select, TextInput } from "@rekord/ui";
   import { api, type Track } from "../../lib/api";
   import { copyText } from "../../lib/clipboard";
+  import { formatTotalDuration } from "../../lib/collectionInfo";
   import { getServerBaseUrl } from "../../lib/config";
   import { confirmDialog } from "../../lib/confirm.svelte";
   import { connectGate } from "../../lib/connect.svelte";
@@ -386,7 +387,9 @@
   </ActionRow>
   {#if !canManageMachine}
     <p class="hint">
-      {t("settings.machineOpsHubOnly")}
+      {ctx.isDefaultSessionAccount
+        ? t("settings.machineOpsHubOnly")
+        : t("settings.defaultAccountOnly")}
       {" "}
       <a
         class="rk-link"
@@ -574,7 +577,7 @@
       <p class="hint">{t("settings.activityLogEmpty")}</p>
     {/if}
     {#if activityEntries.length > 0}
-      <div class="activity-log-scroll" role="region" aria-label={t("settings.panel.activity")}>
+      <div class="activity-log-scroll rk-scroll" role="region" aria-label={t("settings.panel.activity")}>
         <table class="activity-log-table">
           <thead>
             <tr>
@@ -615,7 +618,7 @@
   {#if diag && edition.downloads}
     <p class="hint">
       {t("ui.settings.diagRuntime", {
-        uptime: diag.uptimeSecs,
+        uptime: formatTotalDuration(diag.uptimeSecs * 1000) || "—",
         scanning: diag.scanning ? t("ui.yes") : t("ui.no"),
         downloads: diag.activeDownloads,
       })}

@@ -109,7 +109,14 @@
   padding: var(--rk-space-2xs) var(--rk-space-md);
 }
 
+/* The button follows its sentence, or goes on the next line without touching it. */
+.studio-catalog-toolbar__all .ghost-btn {
+  margin-block: var(--rk-space-xs);
+}
+
 .studio-catalog-filter-empty {
+  /* In a grid of tiles the sentence takes the whole row, not one tile. */
+  grid-column: 1 / -1;
   margin: var(--rk-space-xs) 0 0;
   color: var(--rk-muted);
   font-size: var(--rk-fs-sm);
@@ -144,7 +151,6 @@
   max-height: min(46vh, 22rem);
   overflow-y: auto;
   overscroll-behavior: contain;
-  scrollbar-width: thin;
 }
 
 .catalog-preview__track {

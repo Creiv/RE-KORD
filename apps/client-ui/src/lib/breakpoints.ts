@@ -31,7 +31,7 @@ export type Breakpoint = keyof typeof BREAKPOINTS;
  */
 export const CONTAINER_WIDTHS = {
   /** Track row: inline action buttons instead of the overflow menu. */
-  trackRowInlineActions: 651,
+  trackRowInlineActions: 640,
 } as const;
 
 /** Kept off the breakpoint value so `up` and `down` can never both match. */

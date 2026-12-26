@@ -26,7 +26,7 @@
   "ui.settings.importCounts": "Wiedergabezähler: {{plays}} · zuletzt: {{recent}} · Stimmungen: {{moods}}",
   "ui.settings.importExclusions": "Ausschlüsse: {{tracks}} · {{albums}} · Theme: {{theme}}",
   "ui.settings.importWarnings": "Warnungen ({{n}}): {{list}}",
-  "ui.settings.diagRuntime": "Laufzeit {{uptime}} s · Scan {{scanning}} · aktive Downloads {{downloads}}",
+  "ui.settings.diagRuntime": "Aktiv seit {{uptime}} · Scan läuft: {{scanning}} · aktive Downloads: {{downloads}}",
   "ui.splash.aria": "RE-KORD wird gestartet",
   "ui.splash.status": "Verbindung zu deinem Hub…",
   "ui.splash.tip1": "Deine Musik, immer in Reichweite.",

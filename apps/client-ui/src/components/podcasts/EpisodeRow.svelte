@@ -256,7 +256,7 @@
   }
 
   /* Narrow lists: the source on its own line, so no "·" starts a line. */
-  @container track-list (max-width: 650.98px) {
+  @container track-list (max-width: 639.98px) {
     .podcast-row__src {
       flex-basis: 100%;
       max-width: 100%;

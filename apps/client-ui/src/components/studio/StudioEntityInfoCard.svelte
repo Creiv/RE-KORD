@@ -453,7 +453,7 @@
 
   {#if scope === "albums" && artist}
     {#if albums.length}
-      <div class="studio-einfo-albums" role="group" aria-label={t("studio.einfo.albumsAria")}>
+      <div class="studio-einfo-albums rk-scroll" role="group" aria-label={t("studio.einfo.albumsAria")}>
         {#each albums as al (al.folder_key)}
           <label class="studio-einfo-album-check">
             <input

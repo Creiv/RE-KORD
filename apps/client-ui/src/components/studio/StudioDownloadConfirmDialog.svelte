@@ -74,7 +74,7 @@
                 <span>{t("studio.dl.confirm.missingNone", { total: missing.total })}</span>
               {:else}
                 <span>{t("studio.dl.confirm.missingLead", { n: missing.tracks.length, total: missing.total })}</span>
-                <ol class="studio-dl-confirm__missing-list">
+                <ol class="studio-dl-confirm__missing-list rk-scroll">
                   {#each missing.tracks.slice(0, MISSING_SHOWN) as m (m.url)}
                     <li value={m.index}>{m.title}</li>
                   {/each}

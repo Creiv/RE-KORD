@@ -135,10 +135,6 @@
   transform: none;
 }
 
-.statistics-rank-row--genre-simple {
-  grid-template-columns: 2rem minmax(0, 1fr) auto;
-}
-
 .statistics-rank-list {
   container: rank-list / inline-size;
 }
@@ -210,26 +206,6 @@
   box-shadow: var(--rk-shadow);
 }
 
-.statistics-rank-row__art--fallback {
-  display: grid;
-  place-items: center;
-  font-size: var(--rk-fs-base);
-  font-weight: 800;
-  font-family: var(--rk-badge-font);
-  color: color-mix(in srgb, var(--rk-muted) 75%, var(--rk-ink) 25%);
-  background: linear-gradient(
-    145deg,
-    color-mix(in srgb, var(--rk-badge-1) 88%, var(--rk-surface-3) 12%),
-    color-mix(in srgb, var(--rk-badge-2) 88%, var(--rk-surface-3) 12%)
-  );
-}
-
-.statistics-rank-row__art--fallback svg {
-  width: 1.35rem;
-  height: 1.35rem;
-  color: inherit;
-}
-
 .statistics-rank-row__text {
   min-width: 0;
   display: flex;
@@ -277,59 +253,6 @@
   gap: 0.28em;
 }
 
-.statistics-overview {
-  display: flex;
-  flex-direction: column;
-  gap: var(--rk-space-lg);
-  min-width: 0;
-  margin-top: 0.1rem;
-}
-
-.stats-grid {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  gap: 1rem;
-}
-
-.metric-card {
-  padding: 1rem 1.1rem;
-  border-radius: var(--rk-radius-lg);
-  border: 1px solid var(--rk-line);
-  background: color-mix(in srgb, var(--rk-surface-3) 55%, var(--rk-surface-2) 45%);
-  display: grid;
-  gap: 0.35rem;
-}
-
-.metric-card span {
-  font-size: var(--rk-fs-1);
-  font-weight: 700;
-  letter-spacing: 0;
-  color: var(--rk-muted);
-}
-
-.metric-card strong {
-  font-size: 1.85rem;
-  font-weight: 800;
-  font-variant-numeric: tabular-nums;
-  letter-spacing: -0.04em;
-  line-height: var(--rk-lh-tight);
-}
-
-/* Two grids: 4 (plays) + 3 (totals). Excluded from the generic .stats-grid media queries. */
-.stats-grid.statistics-overview-grid--plays {
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-}
-
-.stats-grid.statistics-overview-grid--totals {
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-}
-
-.statistics-overview-grid--totals .metric-card span {
-  font-size: var(--rk-fs-xs);
-  line-height: var(--rk-lh-snug);
-  letter-spacing: 0.08em;
-}
-
 @media (min-width: 560px) {
   .statistics-page__footer {
     grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -338,10 +261,6 @@
 
   .statistics-page__footer > .statistics-section {
     align-self: stretch;
-  }
-
-  .stats-grid:not(.statistics-overview-grid) {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }
 
@@ -358,18 +277,10 @@
   .statistics-page__rankings.statistics-page__rankings--duo {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
-
-  .stats-grid.statistics-overview-grid--plays {
-    grid-template-columns: repeat(4, minmax(0, 1fr));
-  }
 }
 
 @media (min-width: 900px) {
   .statistics-page__rankings {
-    grid-template-columns: repeat(3, minmax(0, 1fr));
-  }
-
-  .stats-grid:not(.statistics-overview-grid) {
     grid-template-columns: repeat(3, minmax(0, 1fr));
   }
 }
@@ -404,30 +315,5 @@
     grid-row: 2;
     justify-self: start;
     max-width: 100%;
-  }
-
-  .statistics-rank-row--genre-simple {
-    grid-template-columns: 1.75rem minmax(0, 1fr);
-  }
-
-  .statistics-rank-row--genre-simple .statistics-rank-row__pos {
-    grid-row: 1 / span 2;
-  }
-
-  .statistics-rank-row--genre-simple .statistics-rank-row__text {
-    grid-column: 2;
-    grid-row: 1;
-  }
-
-  .statistics-rank-row--genre-simple .statistics-rank-row__plays {
-    grid-column: 2;
-    grid-row: 2;
-  }
-}
-
-@media (max-width: 399.98px) {
-  .stats-grid.statistics-overview-grid--plays,
-  .stats-grid.statistics-overview-grid--totals {
-    grid-template-columns: minmax(0, 1fr);
   }
 }

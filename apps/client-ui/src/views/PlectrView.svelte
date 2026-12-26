@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { modalSurface } from "@rekord/ui";
   import { isExternalTrack } from "../lib/externalItems";
   /**
    * Plectr — rhythm game on the song the player is playing (legacy dock
@@ -758,9 +759,16 @@
     </div>
 
     {#if layout === "tablet" && showInfo && panelTrack}
-      <div class="plectr-sheet" role="dialog" aria-modal="true" aria-label={t("plectr.panel.info")}>
+      <div class="plectr-sheet">
         <button type="button" class="plectr-sheet__scrim" aria-label={t("plectr.close")} onclick={() => (showInfo = false)}></button>
-        <div class="plectr-sheet__panel">
+        <div
+          class="plectr-sheet__panel rk-scroll"
+          role="dialog"
+          aria-modal="true"
+          aria-label={t("plectr.panel.info")}
+          tabindex="-1"
+          use:modalSurface={{ onclose: () => (showInfo = false), focusPanelOnly: true }}
+        >
           <TrackPanel
             track={panelTrack}
             {store}

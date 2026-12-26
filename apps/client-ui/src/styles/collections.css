@@ -59,13 +59,6 @@
   display: none;
 }
 
-.playlist-rename-input {
-  flex: 0 1 16rem;
-  min-width: 10rem;
-  max-width: 18rem;
-  width: 100%;
-}
-
 .ghost-input.compact {
   width: min(100%, 14rem);
 }
@@ -102,73 +95,6 @@
   gap: var(--rk-section-gap);
 }
 
-.playlist-row {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  gap: var(--rk-space-lg) var(--rk-space-xl);
-  padding: var(--rk-space-lg) var(--rk-space-xl);
-  border: 1px solid var(--rk-line);
-  border-radius: var(--rk-radius);
-  background: var(--rk-surface-2);
-  transition:
-    background 0.16s ease,
-    border-color 0.16s ease,
-    box-shadow 0.18s ease;
-}
-
-.playlist-row:hover {
-  background: color-mix(in srgb, var(--rk-surface-3) 58%, transparent);
-  border-color: color-mix(in srgb, var(--rk-accent) 30%, var(--rk-line) 70%);
-  box-shadow:
-    0 0 0 1px color-mix(in srgb, var(--rk-accent) 14%, transparent),
-    0 10px 34px color-mix(in srgb, var(--rk-bg) 62%, transparent);
-}
-
-.playlist-row.is-active {
-  border-color: color-mix(in srgb, var(--rk-accent) 48%, var(--rk-line) 52%);
-  background: linear-gradient(
-    100deg,
-    color-mix(in srgb, var(--rk-accent) 16%, transparent),
-    color-mix(in srgb, var(--rk-surface-2) 62%, transparent)
-  );
-  box-shadow:
-    inset 3px 0 0 var(--rk-accent),
-    0 0 0 1px color-mix(in srgb, var(--rk-accent) 22%, transparent),
-    0 12px 36px color-mix(in srgb, var(--rk-bg) 55%, transparent);
-}
-
-.playlist-row__main {
-  display: grid;
-  gap: var(--rk-space-2xs);
-  min-width: 0;
-  text-align: left;
-  margin: 0;
-  padding: 0;
-  border: 0;
-  background: transparent;
-  color: inherit;
-  font: inherit;
-  cursor: pointer;
-}
-
-.playlist-row__main strong {
-  font-weight: 700;
-  color: var(--rk-ink);
-}
-
-.playlist-row__main span {
-  color: var(--rk-muted);
-  font-size: var(--rk-fs-sm);
-}
-
-.playlist-row .track-row__actions {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: flex-end;
-  gap: var(--rk-space-sm);
-}
-
 @media (max-width: 559.98px) {
   /* What the queue holds and "clear" on one row, the name to save it under and
      its button on the next. */
@@ -203,13 +129,5 @@
 
   .queue-save__short {
     display: inline;
-  }
-
-  .playlist-row {
-    grid-template-columns: 1fr;
-  }
-
-  .playlist-row .track-row__actions {
-    justify-content: flex-start;
   }
 }

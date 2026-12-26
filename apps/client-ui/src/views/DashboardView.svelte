@@ -275,10 +275,11 @@
         {#snippet icon()}<UiIcon name="disc" />{/snippet}
         {#snippet action()}
           {#if hubHasTracks === false}
-            <Button onclick={() => session.openSettings({ section: "Libreria" })}>
+            <!-- The music folder is chosen in the hub's own panel, not in this app. -->
+            <a class="rk-btn rk-btn--primary" href={session.hubPanelUrl} target="_blank" rel="noopener noreferrer">
               <UiIcon name="settings" />
-              {t("dashboard.emptyOpenSettings")}
-            </Button>
+              {t("settings.openHubPanel")}
+            </a>
           {:else}
             <Button onclick={openDiscover}>
               <UiIcon name="sparkle" />

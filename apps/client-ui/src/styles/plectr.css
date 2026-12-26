@@ -1209,6 +1209,8 @@ html[data-plectr-playing] .mobile-bottom-nav .bar {
   inset: 0;
   z-index: 5;
   display: grid;
+  /* Never wider than the stage: on a laptop it is only 300px. */
+  grid-template-columns: minmax(0, 1fr);
   place-items: center;
   padding: 1rem;
   background: rgba(6, 8, 15, 0.72);
@@ -1252,13 +1254,15 @@ html[data-plectr-playing] .mobile-bottom-nav .bar {
   font-weight: 800;
 }
 
+/* Two side by side when both labels fit, one above the other otherwise. */
 .plectr-pause__row {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
+  display: flex;
+  flex-wrap: wrap;
   gap: 0.5rem;
 }
 
 .plectr-pause__row .rk-btn {
+  flex: 1 1 auto;
   justify-content: center;
 }
 
@@ -2279,7 +2283,7 @@ html[data-plectr-playing] .mobile-bottom-nav .bar {
   --p-ink: var(--rk-ink);
 }
 
-@media (max-width: 720px) {
+@media (max-width: 719.98px) {
   .plectr-record-row {
     grid-template-columns: 2.75rem minmax(0, 1fr) auto;
   }

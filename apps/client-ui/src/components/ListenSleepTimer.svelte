@@ -5,6 +5,8 @@
   import { sleepCountdown } from "../lib/sleepCountdown.svelte";
 
   const PRESETS = [15, 30, 60] as const;
+  /** 12 hours, as the error says. */
+  const MAX_MINUTES = 720;
 
   let open = $state(false);
   let customHours = $state("0");
@@ -36,7 +38,7 @@
     const h = Number(customHours) || 0;
     const m = Number(customMinutes) || 0;
     const total = h * 60 + m;
-    if (total <= 0 || h > 12) {
+    if (total <= 0 || total > MAX_MINUTES) {
       customError = true;
       return;
     }

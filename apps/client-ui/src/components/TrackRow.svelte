@@ -15,7 +15,7 @@
 </script>
 
 <script lang="ts">
-  import { CoverArt, type SelectOption } from "@rekord/ui";
+  import { CoverArt, pushBackLayer, type SelectOption } from "@rekord/ui";
   import { coverUrlFor, type Track } from "../lib/api";
   import { formatName } from "../lib/config";
   import { isExternalTrack, isLiveTrack } from "../lib/externalItems";
@@ -172,7 +172,7 @@
 
   /*
    * Inline actions vs overflow menu is decided by CSS container queries on the
-   * list (`track-row.css`, container `track-list`, 651px): both sets are in the
+   * list (`track-row.css`, container `track-list`, 640px): both sets are in the
    * DOM and the hidden one is `display: none`, so it is out of the tab order and
    * the accessibility tree. No per-row width measuring.
    */
@@ -191,14 +191,16 @@
   });
 
   /** Like old usePopoverLayerAnchored: outside click, Esc, scroll (capture), resize — document-level. */
+  const popoverOpen = $derived(menuOpen || playlistOpen);
   $effect(() => {
-    if (!menuOpen && !playlistOpen) return;
+    if (!popoverOpen) return;
 
     const dismiss = () => {
       menuOpen = false;
       playlistOpen = false;
     };
     const releaseExclusive = claimTrackRowPopover(dismiss);
+    const releaseBack = pushBackLayer(dismiss);
 
     // Menus are lifted to <body> (use:floating): only one is open at a time.
     const insidePopover = (t: EventTarget | null) => {
@@ -235,12 +237,18 @@
     window.addEventListener("resize", onResize);
     return () => {
       releaseExclusive();
+      releaseBack();
       document.removeEventListener("pointerdown", onPointerDown, true);
       document.removeEventListener("keydown", onKey);
       window.removeEventListener("scroll", onScroll, true);
       window.removeEventListener("resize", onResize);
     };
   });
+
+  /** The list's width decides which of the two buttons is shown; the other has no box. */
+  function playlistPopoverAnchor() {
+    return playlistAnchorEl?.offsetParent ? playlistAnchorEl : overflowEl;
+  }
 
   function run(fn?: () => void) {
     menuOpen = false;
@@ -394,35 +402,6 @@
               <UiIcon name="queueMusic" />
             </span>
           </button>
-          {#if playlistOpen}
-            <div
-              class="track-row__playlist-popover rk-scroll"
-              role="dialog"
-              aria-label={t("trackRow.playlistTitle")}
-              use:floating={{ anchor: playlistAnchorEl, placement: "bottom-end" }}
-            >
-              {#if resolvedPlaylistOptions.length}
-                <ul class="track-row__playlist-popover-list">
-                  {#each resolvedPlaylistOptions as opt (opt.value)}
-                    <li>
-                      <button
-                        type="button"
-                        class="track-row__playlist-popover-item"
-                        onclick={() => run(() => addToPlaylist(opt.value))}
-                      >
-                        <span class="track-row__playlist-popover-item__name">{opt.label}</span>
-                        <span class="track-row__playlist-popover-item__state">+</span>
-                      </button>
-                    </li>
-                  {/each}
-                </ul>
-              {:else}
-                <p class="track-row__playlist-popover-empty">
-                  {t("trackRow.playlistPickerEmpty")}
-                </p>
-              {/if}
-            </div>
-          {/if}
         </div>
       {/if}
 
@@ -616,37 +595,39 @@
             {/if}
           </ul>
         {/if}
-        {#if playlistOpen && showPlaylistAction && !external}
-          <div
-            class="track-row__playlist-popover rk-scroll"
-            role="dialog"
-            aria-label={t("trackRow.playlistTitle")}
-            use:floating={{ anchor: overflowEl, placement: "bottom-end" }}
-          >
-            {#if resolvedPlaylistOptions.length}
-              <ul class="track-row__playlist-popover-list">
-                {#each resolvedPlaylistOptions as opt (opt.value)}
-                  <li>
-                    <button
-                      type="button"
-                      class="track-row__playlist-popover-item"
-                      onclick={() => run(() => addToPlaylist(opt.value))}
-                    >
-                      <span class="track-row__playlist-popover-item__name">{opt.label}</span>
-                      <span class="track-row__playlist-popover-item__state">+</span>
-                    </button>
-                  </li>
-                {/each}
-              </ul>
-            {:else}
-              <p class="track-row__playlist-popover-empty">
-                {t("trackRow.playlistPickerEmpty")}
-              </p>
-            {/if}
-          </div>
-        {/if}
       </div>
     </div>
+
+    <!-- One picker for the inline button and the ⋯ menu: only one of the two is on screen. -->
+    {#if playlistOpen && showPlaylistAction && !external}
+      <div
+        class="track-row__playlist-popover rk-scroll"
+        role="dialog"
+        aria-label={t("trackRow.playlistTitle")}
+        use:floating={{ anchor: playlistPopoverAnchor(), placement: "bottom-end" }}
+      >
+        {#if resolvedPlaylistOptions.length}
+          <ul class="track-row__playlist-popover-list">
+            {#each resolvedPlaylistOptions as opt (opt.value)}
+              <li>
+                <button
+                  type="button"
+                  class="track-row__playlist-popover-item"
+                  onclick={() => run(() => addToPlaylist(opt.value))}
+                >
+                  <span class="track-row__playlist-popover-item__name">{opt.label}</span>
+                  <span class="track-row__playlist-popover-item__state">+</span>
+                </button>
+              </li>
+            {/each}
+          </ul>
+        {:else}
+          <p class="track-row__playlist-popover-empty">
+            {t("trackRow.playlistPickerEmpty")}
+          </p>
+        {/if}
+      </div>
+    {/if}
 
     <!-- Reorder handle last, where legacy had its ↑/↓ buttons. -->
     {#if reorderIndex != null}

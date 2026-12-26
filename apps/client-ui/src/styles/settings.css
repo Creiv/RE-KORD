@@ -14,9 +14,17 @@
   min-width: 0;
 }
 
-.settings-ui-section :global(.rk-field:last-child),
-.settings-player-section :global(.rk-field:last-child) {
+.settings-ui-section .rk-field:last-child,
+.settings-player-section .rk-field:last-child {
   margin-bottom: 0;
+}
+
+/* A phone has no keys to press: the list of shortcuts needs a mouse or a keyboard
+   beside the screen. */
+@media not all and (any-pointer: fine) {
+  .settings-shortcuts-section {
+    display: none;
+  }
 }
 
 /* Panel-head buttons run smaller than a form control. */
@@ -45,8 +53,8 @@
 }
 
 .settings-language-field,
-.settings-language-field :global(.rk-field),
-.settings-language-field :global(.rk-select) {
+.settings-language-field .rk-field,
+.settings-language-field .rk-select {
   width: 100%;
   min-width: 0;
   box-sizing: border-box;
@@ -80,7 +88,7 @@
   gap: 0.35rem;
 }
 
-.settings-theme-glass-row__theme :global(.rk-field) {
+.settings-theme-glass-row__theme .rk-field {
   margin-bottom: 0;
 }
 
@@ -200,8 +208,9 @@
   color: var(--rk-muted);
 }
 
-.settings-player-section .hint {
-  margin-top: 0.15rem;
+/* A note under a row of buttons, fields or cards is about them, not glued to them. */
+.settings-page__body :is(.rk-actions, .settings-fields-grid, .integration-list) + .hint {
+  margin-top: 0.65rem;
 }
 
 /* Theme picker — grouped dropdown with color strips (ThemePicker.svelte) */

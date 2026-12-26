@@ -29,6 +29,15 @@
 
   const canManageMachine = $derived(ctx.canManageMachine);
 
+  /** What is typed in the address field: `session.serverUrl` stays the hub in use until Save. */
+  let hubDraft = $derived(session.serverUrl);
+
+  async function saveHub() {
+    await session.saveServer(hubDraft);
+    // As it was saved, also when it is the same hub ("…:7420/").
+    hubDraft = session.serverUrl;
+  }
+
   /** Access key of the hub in use, as this device sees it. */
   type KeyStatus = "checking" | "ok" | "off" | "missing" | "invalid" | "locked" | "unknown";
   let keyStatus = $state<KeyStatus>("checking");
@@ -201,11 +210,11 @@
 <Panel title={t("settings.panel.server")}>
   <p class="hint">{t("settings.networkHint")}</p>
   <Field label={t("core.settings.hubAddress")}>
-    <TextInput bind:value={session.serverUrl} placeholder="http://127.0.0.1:7420" />
+    <TextInput bind:value={hubDraft} placeholder="http://127.0.0.1:7420" />
   </Field>
   <ActionRow>
-    <Button onclick={() => session.saveServer()}>{t("settings.saveConnect")}</Button>
-    <Button variant="ghost" onclick={() => void session.refreshAll()}
+    <Button onclick={() => void saveHub()}>{t("settings.saveConnect")}</Button>
+    <Button variant="ghost" onclick={() => void session.refreshAll({ notify: true })}
       >{t("settings.reload")}</Button
     >
     <Button variant="ghost" onclick={() => connectGate.open()}>{t("settings.changeHub")}</Button>

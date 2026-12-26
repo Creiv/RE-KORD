@@ -243,9 +243,12 @@
     opacity 0.12s ease;
 }
 
-.track-row__ic:hover {
-  color: var(--rk-ink);
-  background: color-mix(in srgb, var(--rk-ink) 7%, transparent);
+/* After a tap a phone keeps `:hover` on: these colours are for a real pointer only. */
+@media (hover: hover) {
+  .track-row__ic:hover {
+    color: var(--rk-ink);
+    background: color-mix(in srgb, var(--rk-ink) 7%, transparent);
+  }
 }
 
 .track-row__ic-glyph {
@@ -314,10 +317,16 @@
   opacity: 0.45;
 }
 
-.track-row__ic--fav.is-on,
-.track-row__ic--fav:hover {
+.track-row__ic--fav.is-on {
   opacity: 1;
   color: var(--rk-favorite);
+}
+
+@media (hover: hover) {
+  .track-row__ic--fav:hover {
+    opacity: 1;
+    color: var(--rk-favorite);
+  }
 }
 
 .track-row__ic--playlist.is-on,
@@ -326,13 +335,15 @@
   color: var(--rk-accent-2);
 }
 
-.track-row__ic--exclude:hover:not(.is-on) {
-  opacity: 1;
-  color: var(--rk-ink);
-}
+@media (hover: hover) {
+  .track-row__ic--exclude:hover:not(.is-on) {
+    opacity: 1;
+    color: var(--rk-ink);
+  }
 
-.track-row__ic--exclude.is-on:hover:not(:disabled) {
-  color: color-mix(in srgb, var(--rk-accent-2) 88%, var(--rk-ink) 12%);
+  .track-row__ic--exclude.is-on:hover:not(:disabled) {
+    color: color-mix(in srgb, var(--rk-accent-2) 88%, var(--rk-ink) 12%);
+  }
 }
 
 .track-row__ic--exclude:disabled {
@@ -346,9 +357,11 @@
   color: var(--rk-danger);
 }
 
-.track-row__ic--danger:hover {
-  color: var(--rk-danger);
-  background: color-mix(in srgb, var(--rk-danger) 10%, transparent);
+@media (hover: hover) {
+  .track-row__ic--danger:hover {
+    color: var(--rk-danger);
+    background: color-mix(in srgb, var(--rk-danger) 10%, transparent);
+  }
 }
 
 /* In the queue every row can leave it: a quiet ×, red under the pointer. */
@@ -430,10 +443,6 @@
 
 .track-row__playlist-popover-item:hover {
   background: color-mix(in srgb, var(--rk-ink) 7%, transparent);
-}
-
-.track-row__playlist-popover-item.is-on {
-  color: var(--rk-accent-2);
 }
 
 .track-row__playlist-popover-empty {
@@ -552,7 +561,7 @@
 }
 
 /* Rows switch layout on the width of their list, not of the viewport: the list
-   is the size container (no JS measuring). Inline actions from 651px up
+   is the size container (no JS measuring). Inline actions from 640px up
    (CONTAINER_WIDTHS.trackRowInlineActions), overflow menu below. */
 :where(ul, ol):has(> .track-row) {
   container: track-list / inline-size;
@@ -567,7 +576,7 @@
 }
 
 /* Desktop: title + stats on one row; lyrics in meta, not in stats */
-@container track-list (min-width: 651px) {
+@container track-list (min-width: 640px) {
   .track-row__tools--wide {
     display: contents;
   }
@@ -603,7 +612,7 @@
 }
 
 /* Row actions stay visible at rest (legacy): no hover-reveal, on desktop or
-   touch. Narrow lists (< 651px, see the container query above) fold them into
+   touch. Narrow lists (< 640px, see the container query above) fold them into
    the ⋯ menu instead, exactly like the legacy compact row. */
 
 .track-row__stats .lib-meta-chip {
@@ -620,9 +629,9 @@
   }
 }
 
-/* Compact (list < 651px): art 44px; title on the first line, who and what on the
+/* Compact (list < 640px): art 44px; title on the first line, who and what on the
    second, with length, moods and lyrics at its end. Two lines, as before. */
-@container track-list (max-width: 650.98px) {
+@container track-list (max-width: 639.98px) {
   .track-row {
     display: grid;
     grid-template-columns: auto minmax(0, 1fr) auto;
