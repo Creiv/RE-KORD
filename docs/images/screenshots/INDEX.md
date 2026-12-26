@@ -1,6 +1,6 @@
-# RE-KORD 5 screenshots
+# RE-KORD 6 screenshots
 
-These are real captures of RE-KORD 5.0.0: the hub serves the web client and admin panel, and a headless Chromium takes the shots. Desktop shots are 1440×900 and mobile shots are 390×844, all at 2× scale. Unless noted, the UI is in English and uses the default Midnight theme.
+These are real captures of RE-KORD 6.0.0: the hub serves the web client and admin panel, and a headless Chromium takes the shots. Desktop shots are 1440×900 and mobile shots are 390×844, all at 2× scale. Unless noted, the UI is in English and uses the default Midnight theme.
 
 ## Desktop
 
@@ -11,23 +11,23 @@ These are real captures of RE-KORD 5.0.0: the hub serves the web client and admi
 | `desktop-dashboard-de.png` | Home in German |
 | `desktop-library.png` | Library › Artists grid with artist covers and favorite counts |
 | `desktop-library-it.png` | Library › Artists grid in Italian |
-| `desktop-artist.png` | Artist page (Led Zeppelin) with its album grid and the saved Trivia (curiosità) panel |
+| `desktop-artist.png` | Artist page (Linkin Park) with its album grid |
 | `desktop-album.png` | Album detail (Linkin Park › From Zero): cover, release info, genres, tracklist with play counts and moods |
-| `desktop-album-trivia.png` | Album Trivia panel with the curiosità saved from Wikipedia |
-| `desktop-player.png` | Studio › Listen: now playing with the Mirror visualizer, queue and recent plays |
+| `desktop-album-trivia.png` | Album Trivia panel with two saved notes |
+| `desktop-player.png` | Studio › Listen: now playing with the visualizer, queue and recent plays |
 | `desktop-player-it.png` | Studio › Listen in Italian |
-| `desktop-queue.png` | Queue while a playlist is playing |
+| `desktop-queue.png` | Queue while an album is playing |
 | `desktop-playlists.png` | Playlists: the "Late Night Drive" playlist |
 | `desktop-favorites.png` | Favorites across several artists |
 | `desktop-moods.png` | Library › Moods: all 14 mood filters with two selected, and the matching tracks |
 | `desktop-nebula.png` | Library › Sonic Nebula map |
 | `desktop-statistics.png` | Statistics: listening totals, top artists, albums and tracks |
 | `desktop-achievements.png` | Achievements and account level |
-| `desktop-plectr-pick.png` | Plectr song picker: difficulties, records, recent songs, career card |
 | `plectr-desktop.png` | Plectr in action: portrait note stage mid-song, played with the keyboard (D F J K) |
-| `plectr-results.png` | Plectr results: S grade, all perfect, new record |
+| `plectr-paused.png` | Plectr paused: the pause card, with the records of the song beside it |
+| `plectr-results.png` | Plectr results: S grade, full combo |
 | `desktop-studio.png` | Studio › Download: folder picker and link modes (yt-dlp) |
-| `desktop-studio-covers.png` | Studio › Covers: cover search results from iTunes, Deezer and others |
+| `desktop-studio-covers.png` | Studio › Covers: target album and cover search results |
 | `desktop-studio-metadata.png` | Studio › Metadata › Info & trivia: curiosità search for an artist and its albums |
 | `desktop-settings-themes.png` | Settings › Interface: theme picker open |
 | `desktop-theme-light.png` | Home in the light "Amethyst" theme |
@@ -49,7 +49,7 @@ These are real captures of RE-KORD 5.0.0: the hub serves the web client and admi
 
 ## Notes
 
-- The data is a copy of a real music library. Covers were applied with Studio › Covers, and only where the match was clear. Genres and dates come from the Studio metadata fetch, and lyrics from LRCLIB.
+- The data is a copy of some albums of a real music library, plus a few invented artists with generated covers (among them Ada Weiss, Neon Harbour, The Paper Lanterns). Genres and dates were filled in for the pictures, and the lyrics shown are invented too.
 - Favorites, moods, playlists, play counts and Plectr records are showcase data on the Default account.
-- The Admin › Status and Library shots show the local folder paths as `/srv/music` and `/var/lib/rekord`.
+- The admin shots show the local folder paths as `/srv/music` and `/var/lib/rekord`.
 - The custom-theme background is a generated abstract gradient.
