@@ -5,6 +5,7 @@
  */
 import { api, errorText, type PodcastPreview, type PodcastsAdmin } from "../api";
 import { admin } from "./admin.svelte";
+import { inRange } from "./fields";
 import { t, tp } from "./i18n.svelte";
 
 class PodcastsAdminStore {
@@ -18,7 +19,8 @@ class PodcastsAdminStore {
   preview = $state<PodcastPreview | null>(null);
   /** Translated error of the last test / add (shown next to the form). */
   formError = $state("");
-  ttl = $state(30);
+  /** Null while the field is empty. */
+  ttl = $state<number | null>(30);
 
   async load() {
     try {
@@ -64,9 +66,14 @@ class PodcastsAdminStore {
   }
 
   saveTtl() {
+    const limits = this.data?.limits;
+    const minutes = limits ? inRange(this.ttl, limits.minTtlMinutes, limits.maxTtlMinutes) : null;
+    if (minutes == null) return Promise.resolve();
+    // In the field too: cut back to the value already saved, nothing else would redraw it.
+    this.ttl = minutes;
     return this.run(async () => {
-      this.apply(await api.setPodcastSettings({ cacheTtlMinutes: Math.round(this.ttl) }));
-      return tp("podcasts.msg.ttlSaved", this.data?.cacheTtlMinutes ?? this.ttl);
+      this.apply(await api.setPodcastSettings({ cacheTtlMinutes: minutes }));
+      return tp("podcasts.msg.ttlSaved", this.data?.cacheTtlMinutes ?? minutes);
     });
   }
 

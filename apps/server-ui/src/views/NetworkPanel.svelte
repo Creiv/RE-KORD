@@ -1,6 +1,7 @@
 <script lang="ts">
   import { ActionRow, Banner, Button, Field, Panel, TextInput } from "@rekord/ui";
   import { admin, humanTime } from "../lib/admin.svelte";
+  import { showSaved } from "../lib/fields";
   import { t } from "../lib/i18n.svelte";
   import PowerPanel from "./PowerPanel.svelte";
   import UrlEntry from "./UrlEntry.svelte";
@@ -257,7 +258,12 @@
         type="checkbox"
         checked={access.allowRemoteAdmin}
         disabled={admin.busy || !access.local || !access.isDefaultAccount}
-        onchange={(e) => void admin.setRemoteAdmin(e.currentTarget.checked)}
+        onchange={(e) =>
+          void showSaved(
+            e.currentTarget,
+            admin.setRemoteAdmin(e.currentTarget.checked),
+            () => admin.access?.allowRemoteAdmin,
+          )}
       />
       <span>{t("network.machine.allowRemote")}</span>
     </label>

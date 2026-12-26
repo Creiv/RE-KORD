@@ -2,6 +2,7 @@
   import { Banner, Button, Field, Panel, Segmented } from "@rekord/ui";
   import type { PowerState, PreventSleepMode } from "../api";
   import { admin } from "../lib/admin.svelte";
+  import { inRange, showSaved } from "../lib/fields";
   import { formatClock, t } from "../lib/i18n.svelte";
   import { powerLidLine, powerStatusLine } from "../lib/powerStatus";
 
@@ -22,7 +23,8 @@
   /** The lid option exists only where the platform can block it (Linux). */
   const showLid = $derived(power.status.lidSupported);
 
-  let grace = $state(10);
+  /** Null while the field is empty. */
+  let grace = $state<number | null>(10);
   /** Saved grace last copied into the field (plain, not reactive). */
   let syncedGrace: number | null = null;
   $effect.pre(() => {
@@ -41,8 +43,10 @@
   }
 
   function saveGrace() {
-    const n = Math.round(Number(grace));
-    if (!Number.isFinite(n)) return;
+    const n = inRange(grace, power.limits.minGraceMinutes, power.limits.maxGraceMinutes);
+    if (n == null) return;
+    // In the field too: cut back to the value already saved, nothing else would redraw it.
+    grace = n;
     void admin.setPower({ graceMinutes: n });
   }
 </script>
@@ -88,7 +92,7 @@
       </Field>
       <Button
         variant="secondary"
-        disabled={locked || grace === power.graceMinutes}
+        disabled={locked || grace == null || grace === power.graceMinutes}
         onclick={saveGrace}
       >
         {t("common.save")}
@@ -108,7 +112,12 @@
         type="checkbox"
         checked={power.keepAwakeLidClosed}
         disabled={locked}
-        onchange={(e) => void admin.setPower({ keepAwakeLidClosed: e.currentTarget.checked })}
+        onchange={(e) =>
+          void showSaved(
+            e.currentTarget,
+            admin.setPower({ keepAwakeLidClosed: e.currentTarget.checked }),
+            () => power.keepAwakeLidClosed,
+          )}
       />
       <span>{t("power.lid.label")}</span>
     </label>

@@ -3,6 +3,7 @@
   import { ActionRow, Banner, Button, EmptyState, Field, Panel, TextInput } from "@rekord/ui";
   import type { PodcastSourceAdmin } from "../api";
   import { admin } from "../lib/admin.svelte";
+  import { showSaved } from "../lib/fields";
   import { formatDateTime, t } from "../lib/i18n.svelte";
   import { podcastsAdmin as pa } from "../lib/podcastsAdmin.svelte";
   import { hubErrorKey } from "../lib/hubErrors";
@@ -87,13 +88,13 @@
       </Field>
       <Button
         variant="secondary"
-        disabled={locked || pa.ttl === data.cacheTtlMinutes}
+        disabled={locked || pa.ttl == null || pa.ttl === data.cacheTtlMinutes}
         onclick={() => void pa.saveTtl()}
       >
         {t("common.save")}
       </Button>
     </div>
-    <p class="hint">{t("podcasts.ttl.hint")}</p>
+    <p class="hint">{t("podcasts.ttl.hint", { min: data.limits.minTtlMinutes, max: data.limits.maxTtlMinutes })}</p>
   {/if}
 </Panel>
 
@@ -209,7 +210,12 @@
                   class="rk-input num"
                   value={src.episodeCount}
                   disabled={locked}
-                  onchange={(e) => void pa.setCount(src.id, Number((e.currentTarget as HTMLSelectElement).value))}
+                  onchange={(e) =>
+                    void showSaved(
+                      e.currentTarget,
+                      pa.setCount(src.id, Number(e.currentTarget.value)),
+                      () => src.episodeCount,
+                    )}
                 >
                   {#each counts as n (n)}
                     <option value={n}>{n}</option>

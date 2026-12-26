@@ -10,6 +10,7 @@
   } from "@rekord/ui";
   import type { EmbeddedPriority, PreferredLayout } from "../api";
   import { admin, humanTime, LAYOUT_IDS, layoutLabel } from "../lib/admin.svelte";
+  import { showSaved } from "../lib/fields";
   import { formatNumber, formatPercent, t, tp } from "../lib/i18n.svelte";
   import ScanReportCard from "./ScanReportCard.svelte";
 
@@ -82,10 +83,14 @@
         options={layoutOptions}
         value={layout.preferredLayout}
         disabled={locked}
-        onchange={(e) =>
-          void admin.setPreferredLayout(
-            (e.currentTarget as HTMLSelectElement).value as PreferredLayout,
-          )}
+        onchange={(e) => {
+          const list = e.currentTarget as HTMLSelectElement;
+          void showSaved(
+            list,
+            admin.setPreferredLayout(list.value as PreferredLayout),
+            () => admin.layout?.preferredLayout,
+          );
+        }}
       />
     </Field>
     <label class="check">
@@ -93,7 +98,12 @@
         type="checkbox"
         checked={layout.deepScan}
         disabled={locked}
-        onchange={(e) => void admin.toggleDeepScan(e.currentTarget.checked)}
+        onchange={(e) =>
+          void showSaved(
+            e.currentTarget,
+            admin.toggleDeepScan(e.currentTarget.checked),
+            () => admin.layout?.deepScan,
+          )}
       />
       <span>{t("library.layout.deepScan")}</span>
     </label>
@@ -146,7 +156,12 @@
         type="checkbox"
         checked={watcher.enabled}
         disabled={locked}
-        onchange={(e) => void admin.setWatch(e.currentTarget.checked)}
+        onchange={(e) =>
+          void showSaved(
+            e.currentTarget,
+            admin.setWatch(e.currentTarget.checked),
+            () => admin.watcher?.enabled,
+          )}
       />
       <span>{t("library.watch.toggle")}</span>
     </label>
@@ -191,7 +206,12 @@
         type="checkbox"
         checked={embedded.enabled}
         disabled={locked}
-        onchange={(e) => void admin.setEmbedded({ enabled: e.currentTarget.checked })}
+        onchange={(e) =>
+          void showSaved(
+            e.currentTarget,
+            admin.setEmbedded({ enabled: e.currentTarget.checked }),
+            () => admin.embedded?.enabled,
+          )}
       />
       <span>{t("library.embedded.toggle")}</span>
     </label>
@@ -200,10 +220,14 @@
         options={priorityOptions}
         value={embedded.priority}
         disabled={locked || !embedded.enabled}
-        onchange={(e) =>
-          void admin.setEmbedded({
-            priority: (e.currentTarget as HTMLSelectElement).value as EmbeddedPriority,
-          })}
+        onchange={(e) => {
+          const list = e.currentTarget as HTMLSelectElement;
+          void showSaved(
+            list,
+            admin.setEmbedded({ priority: list.value as EmbeddedPriority }),
+            () => admin.embedded?.priority,
+          );
+        }}
       />
     </Field>
     <p class="hint">{t("library.embedded.hint")}</p>
@@ -213,7 +237,12 @@
           type="checkbox"
           checked={embedded.embedDownloads}
           disabled={locked}
-          onchange={(e) => void admin.setEmbedded({ embedDownloads: e.currentTarget.checked })}
+          onchange={(e) =>
+            void showSaved(
+              e.currentTarget,
+              admin.setEmbedded({ embedDownloads: e.currentTarget.checked }),
+              () => admin.embedded?.embedDownloads,
+            )}
         />
         <span>{t("library.embedded.downloadsToggle")}</span>
       </label>
