@@ -66,17 +66,6 @@
     box-shadow: 0 1px 2px color-mix(in srgb, var(--rk-bg) 52%, transparent);
   }
 
-  .rk-icon:hover:not(:disabled) {
-    color: var(--rk-ink);
-    background: var(--rk-surface-3);
-  }
-
-  .rk-icon.surface:hover:not(:disabled) {
-    border-color: var(--rk-line-strong);
-    background: color-mix(in srgb, var(--rk-surface-3) 88%, var(--rk-accent-2) 6%);
-    color: var(--rk-ink);
-  }
-
   .rk-icon:disabled {
     opacity: 0.4;
     cursor: not-allowed;
@@ -88,9 +77,7 @@
   }
 
   .rk-icon.bare,
-  .rk-icon.bare:hover:not(:disabled),
-  .rk-icon.bare.active,
-  .rk-icon.bare.active:hover:not(:disabled) {
+  .rk-icon.bare.active {
     background: transparent;
     border: 0;
     box-shadow: none;
@@ -106,18 +93,11 @@
     color: color-mix(in srgb, var(--rk-muted) 55%, transparent);
   }
 
-  .rk-icon.bare:hover:not(:disabled) {
-    color: var(--rk-ink);
-  }
-
-  .rk-icon.bare.active,
-  .rk-icon.bare.active:hover:not(:disabled) {
+  .rk-icon.bare.active {
     color: var(--rk-accent-2);
   }
 
-  .rk-icon.bare.danger:hover:not(:disabled),
-  .rk-icon.bare.danger.active,
-  .rk-icon.bare.danger.active:hover:not(:disabled) {
+  .rk-icon.bare.danger.active {
     color: var(--rk-danger);
   }
 
@@ -131,8 +111,30 @@
     opacity: 1;
   }
 
-  .rk-icon.emphasis:hover:not(:disabled) {
-    filter: brightness(1.06);
+  /* Only with a pointer that can hover: after a tap the finger is gone and the
+     button would stay lit, as if selected, until the next one. */
+  @media (hover: hover) {
+    .rk-icon:not(.bare, .emphasis):hover:not(:disabled) {
+      color: var(--rk-ink);
+      background: var(--rk-surface-3);
+    }
+
+    .rk-icon.surface:hover:not(:disabled) {
+      border-color: var(--rk-line-strong);
+      background: color-mix(in srgb, var(--rk-surface-3) 88%, var(--rk-accent-2) 6%);
+    }
+
+    .rk-icon.bare:not(.active):hover:not(:disabled) {
+      color: var(--rk-ink);
+    }
+
+    .rk-icon.bare.danger:hover:not(:disabled) {
+      color: var(--rk-danger);
+    }
+
+    .rk-icon.emphasis:hover:not(:disabled) {
+      filter: brightness(1.06);
+    }
   }
 
   /* With a finger the square grows to the minimum target: the glyph keeps its

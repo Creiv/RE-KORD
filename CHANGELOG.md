@@ -220,6 +220,12 @@ migrates. Only scripts written for the RE-KORD 4 API have to change (see *Change
   It closes by itself when the hub answers; closed by hand, *Hub offline* in the top bar
   brings it back. Back from the background the app asks the hub at once, and with the hub on
   the same computer losing the network no longer counts as losing the hub.
+- **The buttons of the player had to be pressed twice at times**: on phones the first tap
+  after changing track with a swipe on the bar was lost.
+- **A button of the player stayed selected after a click or a tap**: the ring around it came
+  up at the next key, Space pressed that button again (skipping a track, say) instead of
+  play/pause, and on phones the play button stayed grey. Space also does play/pause after a
+  click on the time bar. Who moves with Tab still sees where they are.
 - **Removing the only queued track while it played** left the phone "playing" for ever, with
   CPU and Wi-Fi kept awake.
 - **Android packages are signed with the same key whatever the environment of the build.**

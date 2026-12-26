@@ -144,9 +144,10 @@ export function playerSwipe(node: HTMLElement, options: PlayerSwipeOptions) {
   };
 
   const onPointerDown = (e: PointerEvent) => {
+    // A finger that swiped sends no click: the next touch, wherever it is, is a new one.
+    suppressClick = false;
     if (!opts.enabled || ignored(e.target)) return;
     pointerId = e.pointerId;
-    suppressClick = false;
     gesture.begin(e.clientX, e.clientY);
   };
 

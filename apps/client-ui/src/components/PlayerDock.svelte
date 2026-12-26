@@ -102,6 +102,17 @@
     openStudioListen();
   }
 
+  /**
+   * After a click or a tap nothing stays selected: at the next key the ring would
+   * appear, and Space would press that button again instead of play/pause. Who uses
+   * the keyboard (`detail` 0) keeps the focus, and its ring.
+   */
+  function releaseFocus(event: MouseEvent) {
+    const el = document.activeElement;
+    if (event.detail === 0 || !(el instanceof HTMLElement) || !dockEl?.contains(el)) return;
+    if (el.closest("button, [role='slider']")) el.blur();
+  }
+
   /** On the phone the secondary actions live in the menu: run them and close it. */
   function runFromMenu(fn: () => void) {
     menuOpen = false;
@@ -169,7 +180,8 @@
   });
 </script>
 
-<footer class="dock player-dock" bind:this={dockEl}>
+<!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_noninteractive_element_interactions -->
+<footer class="dock player-dock" bind:this={dockEl} onclick={releaseFocus}>
   <div class="bar player-bar">
     <div
       class="row top"
@@ -604,10 +616,12 @@
     flex: 0 1 auto;
   }
 
-  .crumb:hover {
-    color: var(--rk-accent-2);
-    text-decoration: underline;
-    text-underline-offset: 0.18em;
+  @media (hover: hover) {
+    .crumb:hover {
+      color: var(--rk-accent-2);
+      text-decoration: underline;
+      text-underline-offset: 0.18em;
+    }
   }
 
   .sep {

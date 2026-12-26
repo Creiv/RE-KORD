@@ -9,6 +9,7 @@ import {
   SWIPE_MAX_VERTICAL_PX,
   SWIPE_THRESHOLD_PX,
   createSwipeGesture,
+  playerSwipe,
 } from "./playerSwipe.ts";
 
 test("uno spostamento corto non cambia brano", () => {
@@ -72,4 +73,54 @@ test("il pointer capture parte solo quando il gesto è orizzontale", () => {
   assert.equal(g.capturing, false);
   assert.equal(g.move(200 + SWIPE_ACTIVATE_PX + 20, 100 + 4), "capture");
   assert.equal(g.capturing, true);
+});
+
+test("after a swipe the first tap on a button works; the click of the swipe itself does not", () => {
+  class FakeElement extends EventTarget {
+    constructor(button) {
+      super();
+      this.button = button;
+    }
+    closest(selector) {
+      return this.button && selector.includes(".transport") ? this : null;
+    }
+    setPointerCapture() {}
+    releasePointerCapture() {}
+  }
+  const before = globalThis.Element;
+  globalThis.Element = FakeElement;
+  try {
+    const node = new FakeElement(false);
+    const button = new FakeElement(true);
+    let nexts = 0;
+    const action = playerSwipe(node, {
+      enabled: true,
+      onprev: () => {},
+      onnext: () => (nexts += 1),
+      ignoreSelector: ".transport",
+    });
+    /** `false`: nobody gets it. */
+    const send = (type, target, x = 0) => {
+      const e = new Event(type, { cancelable: true });
+      Object.assign(e, { pointerId: 1, clientX: x, clientY: 0 });
+      Object.defineProperty(e, "target", { value: target });
+      return node.dispatchEvent(e);
+    };
+    const swipe = () => {
+      send("pointerdown", node, 200);
+      for (const x of [180, 140, 100]) send("pointermove", node, x);
+      send("pointerup", node, 100);
+    };
+    swipe();
+    assert.equal(nexts, 1);
+    assert.equal(send("click", button), false, "a mouse that ends over a button");
+    swipe();
+    // A finger: no click after the swipe.
+    send("pointerdown", button);
+    send("pointerup", button);
+    assert.equal(send("click", button), true, "the first tap");
+    action.destroy();
+  } finally {
+    globalThis.Element = before;
+  }
 });
