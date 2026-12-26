@@ -139,6 +139,38 @@
   grid-template-columns: 2rem minmax(0, 1fr) auto;
 }
 
+.statistics-rank-list {
+  container: rank-list / inline-size;
+}
+
+/* Three rankings side by side on a small screen: the count goes under the name,
+   which would have no room left. */
+@container rank-list (max-width: 20rem) {
+  .statistics-rank-row {
+    grid-template-columns: 1.85rem auto minmax(0, 1fr);
+    column-gap: 0.55rem;
+    padding: 0.6rem;
+  }
+
+  .statistics-rank-row > :not(.statistics-rank-row__text, .statistics-rank-row__plays) {
+    grid-row: 1 / span 2;
+  }
+
+  .statistics-rank-row__text {
+    align-self: end;
+  }
+
+  .statistics-rank-row > .statistics-rank-row__plays {
+    grid-column: 3;
+    justify-self: start;
+    align-self: start;
+    padding: 0;
+    border: 0;
+    background: none;
+    box-shadow: none;
+  }
+}
+
 .statistics-rank-row__pos {
   width: 1.85rem;
   height: 1.85rem;

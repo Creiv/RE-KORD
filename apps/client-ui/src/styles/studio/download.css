@@ -676,8 +676,8 @@
     align-items: center;
     justify-content: center;
     flex: 0 0 auto;
-    width: 2.5rem;
-    min-height: 2.5rem;
+    width: var(--rk-control-h);
+    min-height: var(--rk-control-h);
     margin: 0;
     padding: 0;
     border-radius: var(--rk-radius-sm);

@@ -1,7 +1,6 @@
 <script lang="ts">
   import { CoverArt } from "@rekord/ui";
   import MetaBadgeCluster from "./MetaBadgeCluster.svelte";
-  import UiIcon from "./icons/UiIcon.svelte";
   let {
     kind = "artist" as "artist" | "album",
     title,
@@ -63,18 +62,12 @@
   </div>
 
   <div class="library-list-tile__body">
-    <div class="library-list-tile__title-row">
-      <UiIcon name={kind === "artist" ? "person" : "album"} class="library-list-tile__kind-ic" />
-      <div class="library-list-tile__title" {title}>{title}</div>
-    </div>
+    <div class="library-list-tile__title" {title}>{title}</div>
     {#if subtitle}
       <div class="library-list-tile__meta" title={subtitle}>{subtitle}</div>
     {/if}
     {#if metaLine}
-      <div class="library-list-tile__tracks-meta">
-        <UiIcon name="queueMusic" />
-        <span>{metaLine}</span>
-      </div>
+      <div class="library-list-tile__tracks-meta">{metaLine}</div>
     {/if}
     <MetaBadgeCluster
       variant="foot"

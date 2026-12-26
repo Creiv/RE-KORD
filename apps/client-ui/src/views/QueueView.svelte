@@ -37,7 +37,7 @@
       session.currentIndex >= 0 &&
       (session.currentIndex < win.start || session.currentIndex >= win.end),
   );
-  const subtitle = $derived(
+  const summary = $derived(
     empty
       ? ""
       : collectionSubtitle(queue, {
@@ -52,12 +52,9 @@
 </script>
 
 <div class="view-page view-page--split queue-page">
-  <PageToolbar eyebrow={t("page.queue.eyebrow")} title={t("nav.queue")} {subtitle}>
-    {#snippet icon()}
-      <UiIcon name="list" class="section-head__ic" />
-    {/snippet}
-    {#snippet tools()}
-      {#if !empty}
+  {#if !empty}
+    <PageToolbar {summary}>
+      {#snippet tools()}
         {#if currentOffscreen}
           <Button variant="ghost" size="sm" onclick={() => rowsApi?.scrollToIndex(session.currentIndex)}>
             {t("page.queue.goToCurrent")}
@@ -69,16 +66,18 @@
           placeholder={t("page.queue.namePlaceholder")}
           aria-label={t("page.queue.namePlaceholder")}
         />
-        <Button onclick={() => void session.saveQueueAsPlaylist()}>
+        <!-- Phone: the field beside it says already what the name is for. -->
+        <Button class="queue-save" onclick={() => void session.saveQueueAsPlaylist()}>
           <UiIcon name="queueMusic" />
-          {t("page.queue.save")}
+          <span class="queue-save__long">{t("page.queue.save")}</span>
+          <span class="queue-save__short">{t("page.queue.saveShort")}</span>
         </Button>
         <Button variant="ghost" tone="danger" onclick={() => session.clearQueue()}>
           {t("page.queue.clear")}
         </Button>
-      {/if}
-    {/snippet}
-  </PageToolbar>
+      {/snippet}
+    </PageToolbar>
+  {/if}
 
   <section class="rk-surface-card queue-page__list view-page__body">
     {#if empty}
@@ -134,10 +133,10 @@
             onplay={() => session.playQueueIndex(index)}
             ontoggleFavorite={() => void session.toggleFavorite(track)}
             onaddToPlaylist={(playlistId) => void session.addToPlaylist(playlistId, track.id)}
-            onremoveFromQueue={() => player.removeFromQueue(index)}
+            showQueueActions={false}
             ontoggleExclude={() => player.toggleExcludeTrack(track)}
             onremove={() => player.removeFromQueue(index)}
-            removeInline={false}
+            removeLabel={t("trackRow.removeQueue")}
           />
         {/each}
       </ul>
@@ -153,6 +152,13 @@
     display: flex;
     flex-direction: column;
     gap: var(--rk-space-lg);
+  }
+
+  /* Phone: as in every other list of tracks. */
+  @media (max-width: 999.98px) {
+    .list {
+      gap: var(--rk-space-sm);
+    }
   }
 
   .empty-actions {

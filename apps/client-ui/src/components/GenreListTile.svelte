@@ -1,7 +1,6 @@
 <script lang="ts">
   import { CoverArt } from "@rekord/ui";
   import { tp } from "../lib/i18n.svelte";
-  import UiIcon from "./icons/UiIcon.svelte";
 
   let {
     title,
@@ -24,10 +23,7 @@
   <!-- Adaptive mosaic: 1, 2, 3 or 4 covers fill the square, never empty cells. -->
   <span class="cover"><CoverArt kind="genre" {title} srcs={coverSlots} size="tile" /></span>
   <span class="body">
-    <span class="title-row">
-      <UiIcon name="style" class="kind" />
-      <span class="title">{title}</span>
-    </span>
+    <span class="title">{title}</span>
     <span class="sub">{tp("library.albumsCount", albumCount)} · {tp("library.tracksCount", trackCount)}</span>
   </span>
 </button>
@@ -69,21 +65,6 @@
     display: flex;
     flex-direction: column;
     gap: 0.1rem;
-  }
-
-  .title-row {
-    display: flex;
-    align-items: center;
-    gap: 0.4rem;
-    min-width: 0;
-  }
-
-  .title-row :global(.kind) {
-    width: 1.1rem;
-    height: 1.1rem;
-    color: color-mix(in srgb, var(--rk-accent-2) 58%, var(--rk-accent) 42%);
-    opacity: 0.88;
-    flex-shrink: 0;
   }
 
   .title {

@@ -855,7 +855,7 @@ html[data-plectr-playing] .mobile-bottom-nav .bar {
   appearance: none;
   flex: 1 1 0;
   min-width: 0;
-  min-height: 32px;
+  min-height: 2.25rem;
   padding: 0 0.35rem;
   border-radius: 8px;
   border: 1px solid rgba(255, 255, 255, 0.12);
@@ -1876,8 +1876,6 @@ html[data-plectr-playing] .mobile-bottom-nav .bar {
   --p-surface: var(--rk-surface-2);
   --p-surface-2: var(--rk-surface-3);
   --p-ink: var(--rk-ink);
-  width: 2.5rem;
-  height: 2.5rem;
 }
 
 /* Run panel: live dot, accuracy ring, score / grade. */

@@ -346,9 +346,7 @@
 
   <section class="album-hero__tracks rk-surface-card">
     <div class="album-detail__tracks-head">
-      <SectionHeadLead eyebrow={t("library.tracklist")} title={tp("library.tracksCount", tracks.length)}>
-        <UiIcon name="music" />
-      </SectionHeadLead>
+      <SectionHeadLead title={tp("library.tracksCount", tracks.length)} />
       {#if expected != null}
         <span class="album-detail__expected" title={tp("library.expectedTracksTitle", tracks.length, { total: expected })}>
           <UiIcon name="queueMusic" />
@@ -547,8 +545,8 @@
     display: inline-flex;
     align-items: center;
     gap: 0.3rem;
-    min-height: 1.9rem;
-    padding: 0.2rem 0.7rem 0.2rem 0.5rem;
+    min-height: var(--rk-control-h-sm);
+    padding: 0.15rem 0.7rem 0.15rem 0.5rem;
     border-radius: 999px;
     border: 1px dashed var(--rk-line-strong, var(--rk-line));
     background: transparent;

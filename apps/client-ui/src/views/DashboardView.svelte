@@ -446,10 +446,39 @@
     margin: 0;
   }
 
-  /* Mobile: 2x2 KPIs (legacy), never one per row. */
-  @media (max-width: 999.98px) {
+  /* Phone: the counters are one line and the heading, which the top bar has just
+     said, leaves: the music starts on the first screen. */
+  @media (max-width: 559.98px) {
     .metrics {
-      grid-template-columns: repeat(2, minmax(0, 1fr));
+      grid-template-columns: repeat(3, minmax(0, 1fr)) minmax(0, 1.3fr);
+      gap: 0.35rem;
+    }
+
+    .metrics :global(.rk-metric) {
+      gap: 0;
+      padding: 0.45rem 0.5rem;
+    }
+
+    .metrics :global(.rk-metric__value),
+    .metrics :global(.rk-metric__skel) {
+      order: -1;
+    }
+
+    .metrics :global(.rk-metric__value) {
+      font-size: var(--rk-fs-4);
+    }
+
+    .metrics :global(.rk-metric__skel) {
+      height: 1.25rem;
+    }
+
+    .metrics :global(.rk-metric__label) {
+      font-size: var(--rk-fs-1);
+      letter-spacing: -0.01em;
+    }
+
+    .dashboard-page :global(.rk-hero .lead) {
+      display: none;
     }
   }
 </style>

@@ -51,6 +51,7 @@
     showQueueActions = true,
     showPlaylistAction = true,
     removeInline = true,
+    removeLabel,
     autoFocusActive = true,
     extraActions = null as import("svelte").Snippet | null,
     reorderIndex = null,
@@ -91,6 +92,8 @@
     showPlaylistAction?: boolean;
     /** `onremove` also gets the legacy red × among the row actions (playlists). */
     removeInline?: boolean;
+    /** What `onremove` does, when "remove from the playlist" is not it (the queue). */
+    removeLabel?: string;
     autoFocusActive?: boolean;
     extraActions?: import("svelte").Snippet | null;
     /** Position in the reorderable list; enables the drag grip when set. */
@@ -130,6 +133,7 @@
     inAlbum || external ? track.artist_name : `${track.artist_name} · ${track.album_name}`,
   );
   const live = $derived(isLiveTrack(track));
+  const removeText = $derived(removeLabel ?? t("trackRow.remove"));
   /** Active row: its EQ moves while playing (`eqLive`), legacy paused pose otherwise. */
   const showStudio = $derived(active);
   const trackLyricsKind = $derived(kindOfLyrics(track));
@@ -255,6 +259,8 @@
   class="track-row"
   class:is-active={active}
   class:is-menu-open={menuOpen || playlistOpen}
+  class:track-row--in-album={inAlbum}
+  class:track-row--unplayable={unplayable}
   data-reorder-index={reorderIndex ?? undefined}
 >
   <div class="track-row__art-wrap">
@@ -298,11 +304,13 @@
           {/if}
         {:else}
           <span class="track-row__duration">{formatTime(track.duration_ms / 1000)}</span>
-          <span
-            class="track-row__plays"
-            title={tp("ui.trackRow.plays", plays)}
-            aria-label={tp("ui.trackRow.plays", plays)}
-          >({plays})</span>
+          {#if plays > 0}
+            <span
+              class="track-row__plays"
+              title={tp("ui.trackRow.plays", plays)}
+              aria-label={tp("ui.trackRow.plays", plays)}
+            >({plays})</span>
+          {/if}
           <MetaBadgeCluster {missingMeta} {moods} variant="inline" />
           <TrackLyricsIcon kind={trackLyricsKind} class="track-row__lyrics-inline--stats" />
         {/if}
@@ -325,13 +333,18 @@
         {#if inQueue}
           <button
             type="button"
-            class="track-row__in-coda"
+            class="track-row__ic track-row__ic--queued"
             title={t("trackRow.removeQueue")}
             aria-label={t("trackRow.removeQueue")}
             onclick={removeFromQueue}
           >
-            <span class="track-row__in-coda__label track-row__in-coda__label--idle">{t("trackRow.inQueueIdle")}</span>
-            <span class="track-row__in-coda__label track-row__in-coda__label--act">{t("trackRow.inQueueAct")}</span>
+            <!-- A tick while it is in the queue, a × under the pointer. -->
+            <span class="track-row__ic-glyph track-row__ic-glyph--svg track-row__queued-on" aria-hidden="true">
+              <UiIcon name="check" />
+            </span>
+            <span class="track-row__ic-glyph track-row__ic-glyph--svg track-row__queued-off" aria-hidden="true">
+              <UiIcon name="close" />
+            </span>
           </button>
         {:else}
           <button
@@ -454,8 +467,8 @@
         <button
           type="button"
           class="track-row__ic track-row__ic--danger"
-          title={t("trackRow.remove")}
-          aria-label={t("trackRow.remove")}
+          title={removeText}
+          aria-label={removeText}
           onclick={() => onremove?.()}
         >
           <span class="track-row__ic-glyph track-row__ic-glyph--svg" aria-hidden="true">
@@ -591,13 +604,13 @@
                   type="button"
                   role="menuitem"
                   class="track-row__overflow-item"
-                  title={t("trackRow.remove")}
+                  title={removeText}
                   onclick={() => run(onremove)}
                 >
                   <span class="track-row__overflow-item-glyph track-row__ic-glyph--svg" aria-hidden="true">
                     <UiIcon name="close" />
                   </span>
-                  <span class="track-row__overflow-item-label">{t("trackRow.remove")}</span>
+                  <span class="track-row__overflow-item-label">{removeText}</span>
                 </button>
               </li>
             {/if}

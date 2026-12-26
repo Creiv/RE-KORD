@@ -85,8 +85,7 @@
 </script>
 
 <PageToolbar
-  eyebrow={t("search.eyebrow")}
-  title={q ? tp("search.resultsTitle", total) : t("search.heading")}
+  title={q ? tp("search.resultsTitle", total) : t("search.eyebrow")}
   back={{ label: t("search.close"), onclick: () => void session.backLibrary() }}
 >
   {#snippet tools()}

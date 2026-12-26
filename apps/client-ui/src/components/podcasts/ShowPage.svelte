@@ -121,9 +121,7 @@
   {#if !source.live}
     <section class="album-hero__tracks rk-surface-card show-episodes">
       <div class="show-episodes__head">
-        <SectionHeadLead eyebrow={t("podcasts.episodesHead")} title={tp("podcasts.episodesCount", episodes.length)}>
-          <UiIcon name="podcast" />
-        </SectionHeadLead>
+        <SectionHeadLead title={tp("podcasts.episodesCount", episodes.length)} />
       </div>
       {#if episodes.length}
         <ul class="show-episodes__list">

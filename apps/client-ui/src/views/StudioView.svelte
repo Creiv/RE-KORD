@@ -61,7 +61,6 @@
   ]);
 
   /** Per-pane heading: the toolbar says what this tab is for. */
-  const paneTitle = $derived(t(`studio.header.${session.studioPane}`));
 
   let recent = $state<Track[]>([]);
   let listenRecentPanel = $state<"recent" | "lyrics">("recent");
@@ -274,27 +273,11 @@
 
 <div class="view-page studio-page">
 <PageToolbar
-  eyebrow={t("page.studio.eyebrow")}
-  title={paneTitle}
   {tabs}
   activeTab={session.studioPane}
   tabsAriaLabel={t("page.studio.tabsAria")}
   ontab={(id) => (session.studioPane = id as StudioPane)}
->
-  {#snippet icon()}
-    {#if session.studioPane === "listen"}
-      <UiIcon name="headphones" class="section-head__ic" />
-    {:else if session.studioPane === "catalog"}
-      <UiIcon name="sync" class="section-head__ic" />
-    {:else if session.studioPane === "download"}
-      <UiIcon name="download" class="section-head__ic" />
-    {:else if session.studioPane === "meta"}
-      <UiIcon name="note" class="section-head__ic" />
-    {:else}
-      <UiIcon name="image" class="section-head__ic" />
-    {/if}
-  {/snippet}
-</PageToolbar>
+/>
 
 <section
   class={session.studioPane === "listen" ? "studio-listen-shell" : "rk-surface-card studio-page-card"}
@@ -437,7 +420,7 @@
                                 {/if}
                               {/each}
                             </span>
-                            {#if listenPlays}
+                            {#if listenPlays && listenPlays.count > 0}
                               {#if listenLeadParts.length > 0}
                                 <span class="listen-stage__sub-sep" aria-hidden="true"> · </span>
                               {/if}
@@ -510,6 +493,9 @@
                       <TrackList
                         tracks={listenQueuePreview}
                         followActive={false}
+                        showQueueActions={false}
+                        onremove={(track) => player.removeFromQueueById(track.id)}
+                        removeLabel={t("trackRow.removeQueue")}
                         favoriteIds={session.favoriteIds}
                         playlistOptions={session.playlistOptions}
                         activeTrackId={session.current?.id ?? null}

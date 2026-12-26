@@ -19,23 +19,20 @@
       .sort((a, b) => b.plays - a.plays || collator.compare(a.track.title, b.track.title))
       .map((x) => x.track);
   });
-  const subtitle = $derived(favorites.length ? collectionSubtitle(favorites) : "");
+  const summary = $derived(favorites.length ? collectionSubtitle(favorites) : "");
 </script>
 
 <div class="view-page view-page--split collection-page">
-  <PageToolbar eyebrow={t("page.favorites.eyebrow")} title={t("nav.favorites")} {subtitle}>
-    {#snippet icon()}
-      <UiIcon name="favorite" class="section-head__ic" />
-    {/snippet}
-    {#snippet tools()}
-      {#if favorites.length > 0}
+  {#if favorites.length > 0}
+    <PageToolbar {summary}>
+      {#snippet tools()}
         <PlayCollectionButton
           label={t("page.favorites.play")}
           onclick={() => session.playPoolShuffle(favorites)}
         />
-      {/if}
-    {/snippet}
-  </PageToolbar>
+      {/snippet}
+    </PageToolbar>
+  {/if}
 
   <section class="rk-surface-card collection-page__list view-page__body">
     {#if favorites.length === 0}

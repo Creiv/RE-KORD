@@ -52,17 +52,11 @@
 
 <div class="view-page settings-page">
   <PageToolbar
-    eyebrow={t("settings.eyebrow")}
-    title={t("page.settings.title")}
     tabs={settingsTabs}
     activeTab={section}
     tabsAriaLabel={t("settings.tabsAria")}
     ontab={(id) => (section = id as SettingsSection)}
-  >
-    {#snippet icon()}
-      <UiIcon name="settings" class="section-head__ic" />
-    {/snippet}
-  </PageToolbar>
+  />
 
   <div class="settings-page__body">
     {#if section === "Account"}

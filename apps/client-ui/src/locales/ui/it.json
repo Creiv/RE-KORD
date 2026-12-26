@@ -7,7 +7,7 @@
   "ui.boundary.compactTitle": "Il lettore ha avuto un problema",
   "ui.boundary.message": "Un errore imprevisto ha fermato la visualizzazione. Il resto dell'app funziona ancora.",
   "ui.boundary.retry": "Riprova",
-  "ui.boundary.home": "Vai alla dashboard",
+  "ui.boundary.home": "Vai alla Home",
   "ui.shortcut.shuffleDesc": "attiva / disattiva la riproduzione casuale",
   "ui.shortcut.plectrDesc": "apri Plectr",
   "ui.timeline.label": "Posizione brano",

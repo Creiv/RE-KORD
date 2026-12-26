@@ -23,7 +23,7 @@
         ? tp("core.count.tracks", activePlaylist.track_count)
         : "",
   );
-  const listSubtitle = $derived(
+  const listSummary = $derived(
     session.playlists.length ? tp("core.count.playlists", session.playlists.length) : "",
   );
 
@@ -169,14 +169,7 @@
   class:is-playlist-open={session.playlistPageId != null}
   bind:this={pageEl}
 >
-  <PageToolbar
-    eyebrow={t("page.playlists.eyebrow")}
-    title={t("nav.playlists")}
-    subtitle={listSubtitle}
-  >
-    {#snippet icon()}
-      <UiIcon name="queueMusic" class="section-head__ic" />
-    {/snippet}
+  <PageToolbar summary={listSummary}>
     {#snippet tools()}
       <input
         bind:this={newNameEl}
@@ -188,7 +181,7 @@
           if (e.key === "Enter") void session.createPlaylist();
         }}
       />
-      <Button disabled={!session.newPlaylistName.trim()} onclick={() => void session.createPlaylist()}>
+      <Button class="queue-save" disabled={!session.newPlaylistName.trim()} onclick={() => void session.createPlaylist()}>
         <UiIcon name="add" />
         {t("page.playlists.create")}
       </Button>
@@ -233,8 +226,7 @@
                   <span class="pl-row__text">
                     <span class="pl-row__name" title={pl.name}>{pl.name}</span>
                     <span class="pl-row__meta">
-                      {tp("core.count.tracks", pl.track_count)}{#if pl.created_at}
-                        · {fmtDate(pl.created_at)}{/if}
+                      {tp("core.count.tracks", pl.track_count)}{#if pl.created_at}{` · ${fmtDate(pl.created_at)}`}{/if}
                     </span>
                   </span>
                 </button>

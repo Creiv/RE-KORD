@@ -4,59 +4,31 @@
   import type { RepeatMode } from "../lib/player";
   import UiIcon from "./icons/UiIcon.svelte";
 
+  /** What drives the playback; what concerns the track sits beside its title. */
   let {
     playing = false,
     shuffle = false,
     repeat = "off" as RepeatMode,
-    favorited = false,
-    excluded = false,
-    excludeLocked = false,
-    /** False for podcast episodes / live streams: favourite and exclude stay off. */
-    libraryActions = true,
     ontoggle,
     onprev,
     onnext,
     ontoggleShuffle,
     oncycleRepeat,
-    ontoggleFavorite,
-    ontoggleExclude,
   }: {
     playing?: boolean;
     shuffle?: boolean;
     repeat?: RepeatMode;
-    favorited?: boolean;
-    excluded?: boolean;
-    excludeLocked?: boolean;
-    libraryActions?: boolean;
     ontoggle: () => void;
     onprev: () => void;
     onnext: () => void;
     ontoggleShuffle: () => void;
     oncycleRepeat: () => void;
-    ontoggleFavorite: () => void;
-    ontoggleExclude?: () => void;
   } = $props();
 </script>
 
 <div class="transport">
-  <IconButton
-    bare
-    tone="danger"
-    label={t("player.favorite")}
-    active={favorited && libraryActions}
-    disabled={!libraryActions}
-    onclick={ontoggleFavorite}
-  >
-    <UiIcon name="favorite" />
-  </IconButton>
-  <IconButton
-    bare
-    label={t("player.repeat")}
-    active={repeat !== "off"}
-    onclick={oncycleRepeat}
-  >
-    <UiIcon name="repeat" />
-    {#if repeat === "one"}<span class="one">1</span>{/if}
+  <IconButton bare label={t("player.shuffle")} active={shuffle} onclick={ontoggleShuffle}>
+    <UiIcon name="shuffle" />
   </IconButton>
   <IconButton bare label={t("player.prev")} onclick={onprev}>
     <UiIcon name="prev" />
@@ -67,25 +39,15 @@
   <IconButton bare label={t("player.next")} onclick={onnext}>
     <UiIcon name="next" />
   </IconButton>
-  <IconButton bare label={t("player.shuffle")} active={shuffle} onclick={ontoggleShuffle}>
-    <UiIcon name="shuffle" />
+  <IconButton
+    bare
+    label={t("player.repeat")}
+    active={repeat !== "off"}
+    onclick={oncycleRepeat}
+  >
+    <UiIcon name="repeat" />
+    {#if repeat === "one"}<span class="one">1</span>{/if}
   </IconButton>
-  {#if ontoggleExclude}
-    <IconButton
-      bare
-      tone="danger"
-      label={excludeLocked
-        ? t("player.excludeLocked")
-        : excluded
-          ? t("player.excludeOn")
-          : t("player.excludeOff")}
-      active={(excluded || excludeLocked) && libraryActions}
-      disabled={excludeLocked || !libraryActions}
-      onclick={ontoggleExclude}
-    >
-      <UiIcon name="exclude" />
-    </IconButton>
-  {/if}
 </div>
 
 <style>

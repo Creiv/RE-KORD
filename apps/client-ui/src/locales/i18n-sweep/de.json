@@ -13,8 +13,6 @@
   "trackRow.reorderTitle": "Ziehen zum Umsortieren (oder Pfeiltasten hoch und runter)",
   "trackRow.reorderAria": "Ziehen, um den Titel umzusortieren, oder die Pfeiltasten hoch und runter verwenden",
   "trackRow.removeQueue": "Aus der Warteschlange entfernen",
-  "trackRow.inQueueIdle": "in der Warteschlange",
-  "trackRow.inQueueAct": "entfernen",
   "trackRow.addQueue": "Als Nächstes spielen",
   "trackRow.playlistTitle": "Playlists",
   "trackRow.playlistAria": "Playlists wählen, zu denen der Titel hinzugefügt oder aus denen er entfernt wird",

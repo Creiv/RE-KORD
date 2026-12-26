@@ -1,6 +1,6 @@
 {
   "nav.home": "Home",
-  "nav.dashboard": "Dashboard",
+  "nav.dashboard": "Home",
   "nav.library": "Library",
   "nav.studio": "Studio",
   "nav.queue": "Queue",
@@ -20,7 +20,6 @@
   "nav.levelTitle": "Level {{level}} · Progress {{pct}}%",
   "achievements.levelBadge": "Level {{n}}",
 
-  "settings.eyebrow": "Preferences",
   "settings.tabsAria": "Settings sections",
   "settings.tab.account": "Account",
   "settings.tab.ui": "Interface",
@@ -371,7 +370,7 @@
   "albumMeta.deleteConfirm": "Delete the folder",
   "albumMeta.deleteDone": "Album “{{name}}” deleted from disk",
   "albumMeta.deleteFailed": "The folder was not deleted: check that it is still in place and holds tracks.",
-  "dashboard.metricQuality": "Quality alerts",
+  "dashboard.metricQuality": "To fix",
   "dashboard.alert.albums-without-cover": "Albums without cover art",
   "dashboard.alert.albums-without-meta": "Albums without metadata",
   "dashboard.alert.tracks-without-meta": "Tracks without metadata",
@@ -418,7 +417,6 @@
 
   "page.dashboard.title": "Library, listening and tools",
 
-  "page.library.eyebrow": "Library",
   "page.library.tabsAria": "Library sections",
   "page.library.tab.artists": "Artists",
   "page.library.tab.genres": "Genres",
@@ -435,7 +433,6 @@
   "page.library.backToArtists": "Back to all artists",
   "page.library.playArtist": "Play artist",
 
-  "page.studio.eyebrow": "Studio",
   "page.studio.title": "Listening and tools",
   "page.studio.tabsAria": "Studio sections",
   "page.studio.tab.listen": "Listen",
@@ -444,15 +441,14 @@
   "page.studio.tab.meta": "Metadata",
   "page.studio.tab.covers": "Covers",
 
-  "page.queue.eyebrow": "Playback queue",
   "page.queue.title": "{{count}} tracks",
   "page.queue.goToCurrent": "Go to current track",
   "page.queue.namePlaceholder": "Playlist name to save",
+  "page.queue.saveShort": "Save",
   "page.queue.save": "Save as playlist",
   "page.queue.clear": "Clear",
   "page.queue.empty": "Nothing in the queue.",
 
-  "page.playlists.eyebrow": "Playlists",
   "page.playlists.title": "{{count}} collections",
   "page.playlists.newPlaceholder": "New playlist",
   "page.playlists.create": "Create",
@@ -462,17 +458,13 @@
   "page.playlists.rename": "Rename playlist",
   "page.playlists.pickHint": "Pick a playlist to see its tracks and actions.",
 
-  "page.favorites.eyebrow": "Personal collection",
   "page.favorites.title": "{{count}} favorites",
   "page.favorites.play": "Play favorites",
 
-  "page.recent.eyebrow": "History",
   "page.recent.title": "{{count}} recent plays",
   "page.recent.play": "Play recent",
 
-  "page.settings.title": "Settings",
 
-  "page.statistics.eyebrow": "Insights",
   "page.statistics.title": "{{plays}} plays recorded",
   "page.statistics.tabsAria": "Statistics ranking criteria",
   "page.statistics.tab.plays": "Plays",

@@ -21,17 +21,17 @@
 
 /* Panel-head buttons run smaller than a form control. */
 .settings-ui-section.rk-panel .rk-panel__actions .rk-btn {
-  min-height: 1.85rem;
-  padding: 0.28rem 0.65rem;
+  min-height: var(--rk-control-h-sm);
+  padding: 0.2rem 0.65rem;
   font-size: var(--rk-fs-xs);
   font-weight: 700;
   letter-spacing: 0;
 }
 
 .settings-ui-section.rk-panel .rk-panel__actions .rk-btn.settings-theme-export-btn {
-  padding: 0.28rem;
-  min-width: 1.85rem;
-  min-height: 1.85rem;
+  padding: 0.2rem;
+  min-width: var(--rk-control-h-sm);
+  min-height: var(--rk-control-h-sm);
   text-transform: none;
   letter-spacing: 0;
 }
@@ -63,14 +63,21 @@
 .settings-theme-glass-row {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
-  gap: 0.75rem;
+  gap: 0.75rem 1rem;
   align-items: stretch;
   min-width: 0;
 }
 
 .settings-theme-glass-row__theme,
-.settings-theme-glass-row__opacity {
+.settings-theme-glass-row__glass {
   min-width: 0;
+}
+
+/* The switch stays where it is; the transparency shows up under it. */
+.settings-theme-glass-row__glass {
+  display: grid;
+  align-content: start;
+  gap: 0.35rem;
 }
 
 .settings-theme-glass-row__theme :global(.rk-field) {
@@ -79,7 +86,7 @@
 
 .settings-theme-glass-row__customize.theme-picker__customize-btn {
   width: 100%;
-  min-height: 2.6rem;
+  min-height: var(--rk-control-h);
   justify-self: stretch;
   box-sizing: border-box;
   margin-top: 0;
@@ -88,15 +95,15 @@
 @media (min-width: 720px) {
   .settings-theme-glass-row {
     grid-template-columns: repeat(2, minmax(0, 1fr));
-    align-items: end;
+    align-items: start;
   }
 
   .settings-theme-glass-row--custom {
     grid-template-columns: repeat(3, minmax(0, 1fr));
   }
 
-  .settings-theme-glass-row__customize {
-    width: 100%;
+  .settings-theme-glass-row__customize.theme-picker__customize-btn {
+    align-self: end;
     min-width: 0;
   }
 }
@@ -138,6 +145,17 @@
   width: 100%;
 }
 
+/* One line: name, slider, number. */
+.settings-glass-opacity--inline {
+  grid-template-columns: auto minmax(0, 1fr) auto auto;
+  grid-template-rows: auto;
+}
+
+.settings-glass-opacity.settings-glass-opacity--inline > * {
+  grid-row: 1;
+  grid-column: auto;
+}
+
 .settings-glass-opacity__label {
   grid-column: 1 / -1;
   grid-row: 1;
@@ -157,11 +175,6 @@
   display: block;
 }
 
-.settings-glass-opacity__slider:disabled {
-  cursor: default;
-  opacity: 0.45;
-}
-
 .settings-glass-opacity__num {
   grid-column: 2;
   grid-row: 2;
@@ -172,19 +185,12 @@
   font-variant-numeric: tabular-nums;
   font: inherit;
   font-size: var(--rk-fs-md);
-  padding: 0.35rem 0.4rem;
+  min-height: var(--rk-control-h);
+  padding: 0.3rem 0.4rem;
   border-radius: var(--rk-radius);
   border: 1px solid var(--rk-line);
   background: var(--rk-surface-3);
   color: var(--rk-ink);
-}
-
-.settings-glass-opacity__num:disabled,
-.settings-glass-opacity:has(.settings-glass-opacity__slider:disabled)
-  .settings-glass-opacity__label,
-.settings-glass-opacity:has(.settings-glass-opacity__slider:disabled)
-  .settings-glass-opacity__unit {
-  opacity: 0.45;
 }
 
 .settings-glass-opacity__unit {
@@ -220,9 +226,9 @@
   justify-content: space-between;
   gap: 0.75rem;
   width: 100%;
-  min-height: 2.6rem;
-  padding: 0.7rem 0.85rem;
-  border-radius: var(--rk-radius-lg);
+  min-height: var(--rk-control-h);
+  padding: 0.3rem 0.85rem;
+  border-radius: var(--rk-radius-control);
   /* Opaque (glass mode will be separate). */
   background:
     linear-gradient(var(--rk-surface-3), var(--rk-surface-3)),
@@ -350,9 +356,9 @@
 .theme-picker__customize-btn {
   margin-top: 0.45rem;
   width: 100%;
-  min-height: 2.2rem;
-  padding: 0.45rem 0.85rem;
-  border-radius: var(--rk-radius-lg);
+  min-height: var(--rk-control-h);
+  padding: 0.3rem 0.85rem;
+  border-radius: var(--rk-radius-control);
   border: 1px solid var(--rk-line);
   background:
     linear-gradient(var(--rk-surface-3), var(--rk-surface-3)),
@@ -374,8 +380,8 @@
 
 /* Activity log — density from legacy, 3-column layout (next schema) */
 .settings-activity-section.rk-panel .rk-panel__actions .rk-btn {
-  min-height: 1.85rem;
-  padding: 0.28rem 0.65rem;
+  min-height: var(--rk-control-h-sm);
+  padding: 0.2rem 0.65rem;
   font-size: var(--rk-fs-xs);
   font-weight: 700;
   letter-spacing: 0;

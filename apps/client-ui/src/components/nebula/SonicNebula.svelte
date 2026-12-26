@@ -756,8 +756,8 @@
     flex-shrink: 0;
     display: grid;
     place-items: center;
-    width: 2.1rem;
-    height: 2.1rem;
+    width: var(--rk-control-h);
+    height: var(--rk-control-h);
     border-radius: 999px;
     border: 1px solid var(--rk-line);
     background: var(--rk-surface-2);

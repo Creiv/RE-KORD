@@ -29,6 +29,7 @@
     ontoggleFavorite,
     onaddToPlaylist,
     onremove,
+    removeLabel,
     onedit,
     onreorder,
   }: {
@@ -55,6 +56,8 @@
     ontoggleFavorite: (track: Track) => void;
     onaddToPlaylist?: (playlistId: string, track: Track) => void;
     onremove?: (track: Track) => void;
+    /** What `onremove` does, when "remove from the playlist" is not it. */
+    removeLabel?: string;
     onedit?: (track: Track) => void;
     /** Enables drag reordering; indexes refer to `tracks`. */
     onreorder?: (from: number, to: number) => void;
@@ -160,6 +163,7 @@
         }
         ontoggleExclude={showExclude ? () => player.toggleExcludeTrack(track) : undefined}
         onremove={onremove ? () => onremove(track) : undefined}
+        {removeLabel}
         onedit={onedit ? () => onedit(track) : () => session.openTrackEdit(track)}
       />
     {/each}

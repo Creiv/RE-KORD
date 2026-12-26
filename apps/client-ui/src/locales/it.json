@@ -1,6 +1,6 @@
 {
   "nav.home": "Home",
-  "nav.dashboard": "Dashboard",
+  "nav.dashboard": "Home",
   "nav.library": "Libreria",
   "nav.studio": "Studio",
   "nav.queue": "Coda",
@@ -9,7 +9,7 @@
   "nav.recent": "Recenti",
   "nav.settings": "Impostazioni",
   "nav.statistics": "Statistiche",
-  "nav.achievements": "Achievement",
+  "nav.achievements": "Traguardi",
   "nav.plectr": "Plectr",
   "nav.more": "Altro",
   "nav.moreSheet": "Altre sezioni",
@@ -20,7 +20,6 @@
   "nav.levelTitle": "Livello {{level}} · Progresso {{pct}}%",
   "achievements.levelBadge": "Livello {{n}}",
 
-  "settings.eyebrow": "Preferenze",
   "settings.tabsAria": "Sezioni impostazioni",
   "settings.tab.account": "Account",
   "settings.tab.ui": "Interfaccia",
@@ -371,7 +370,7 @@
   "albumMeta.deleteConfirm": "Elimina la cartella",
   "albumMeta.deleteDone": "Album «{{name}}» eliminato dal disco",
   "albumMeta.deleteFailed": "La cartella non è stata eliminata: controlla che sia ancora al suo posto e che contenga brani.",
-  "dashboard.metricQuality": "Alert qualità",
+  "dashboard.metricQuality": "Da sistemare",
   "dashboard.alert.albums-without-cover": "Album senza copertina",
   "dashboard.alert.albums-without-meta": "Album senza metadati",
   "dashboard.alert.tracks-without-meta": "Brani senza metadati",
@@ -418,7 +417,6 @@
 
   "page.dashboard.title": "Libreria, ascolto e strumenti",
 
-  "page.library.eyebrow": "Libreria",
   "page.library.tabsAria": "Sezioni libreria",
   "page.library.tab.artists": "Artisti",
   "page.library.tab.genres": "Generi",
@@ -435,7 +433,6 @@
   "page.library.backToArtists": "Torna a tutti gli artisti",
   "page.library.playArtist": "Riproduci artista",
 
-  "page.studio.eyebrow": "Studio",
   "page.studio.title": "Ascolto e strumenti",
   "page.studio.tabsAria": "Sezioni Studio",
   "page.studio.tab.listen": "Ascolta",
@@ -444,15 +441,14 @@
   "page.studio.tab.meta": "Metadati",
   "page.studio.tab.covers": "Copertine",
 
-  "page.queue.eyebrow": "Coda di riproduzione",
   "page.queue.title": "{{count}} brani",
   "page.queue.goToCurrent": "Vai al brano corrente",
   "page.queue.namePlaceholder": "Nome playlist da salvare",
+  "page.queue.saveShort": "Salva",
   "page.queue.save": "Salva come playlist",
   "page.queue.clear": "Svuota",
   "page.queue.empty": "Nessun brano in coda.",
 
-  "page.playlists.eyebrow": "Playlist",
   "page.playlists.title": "{{count}} collezioni",
   "page.playlists.newPlaceholder": "Nuova playlist",
   "page.playlists.create": "Crea",
@@ -462,17 +458,13 @@
   "page.playlists.rename": "Rinomina playlist",
   "page.playlists.pickHint": "Seleziona una playlist per vederne contenuto e azioni.",
 
-  "page.favorites.eyebrow": "Raccolta personale",
   "page.favorites.title": "{{count}} preferiti",
   "page.favorites.play": "Riproduci preferiti",
 
-  "page.recent.eyebrow": "Cronologia",
   "page.recent.title": "{{count}} ascolti recenti",
   "page.recent.play": "Riproduci recenti",
 
-  "page.settings.title": "Impostazioni",
 
-  "page.statistics.eyebrow": "Approfondimenti",
   "page.statistics.title": "{{plays}} ascolti registrati",
   "page.statistics.tabsAria": "Criterio classifiche statistiche",
   "page.statistics.tab.plays": "Ascolti",

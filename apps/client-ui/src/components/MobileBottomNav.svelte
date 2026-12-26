@@ -20,22 +20,21 @@
 
   const moreItems = $derived(
     [
-      // The "More" sheet (issue #100): the places you go all the time (queue,
-      // playlists, settings) as wide tiles, the rest as squares in a 4-column
-      // grid; same entries as before, only the shape changed.
-      { id: "queue" as const, labelKey: "nav.queue", icon: "list" as const, wide: true },
-      { id: "playlists" as const, labelKey: "nav.playlists", icon: "queueMusic" as const, wide: true },
-      { id: "favorites" as const, labelKey: "nav.favorites", icon: "favorite" as const, wide: false },
-      { id: "recent" as const, labelKey: "nav.recent", icon: "history" as const, wide: false },
-      { id: "statistics" as const, labelKey: "nav.statistics", icon: "chart" as const, wide: false },
-      { id: "achievements" as const, labelKey: "nav.achievements", icon: "trophy" as const, wide: false },
+      // The "More" sheet (issue #100): every place as the same row, two by two,
+      // the ones you go to all the time first.
+      { id: "queue" as const, labelKey: "nav.queue", icon: "list" as const },
+      { id: "playlists" as const, labelKey: "nav.playlists", icon: "queueMusic" as const },
+      { id: "favorites" as const, labelKey: "nav.favorites", icon: "favorite" as const },
+      { id: "recent" as const, labelKey: "nav.recent", icon: "history" as const },
+      { id: "statistics" as const, labelKey: "nav.statistics", icon: "chart" as const },
+      { id: "achievements" as const, labelKey: "nav.achievements", icon: "trophy" as const },
       ...(hubModules.podcasts
-        ? [{ id: "podcasts" as const, labelKey: "nav.podcasts", icon: "podcast" as const, wide: false }]
+        ? [{ id: "podcasts" as const, labelKey: "nav.podcasts", icon: "podcast" as const }]
         : []),
       ...(features.plectr
-        ? [{ id: "plectr" as const, labelKey: "nav.plectr", icon: "plectrum" as const, wide: false }]
+        ? [{ id: "plectr" as const, labelKey: "nav.plectr", icon: "plectrum" as const }]
         : []),
-      { id: "settings" as const, labelKey: "nav.settings", icon: "settings" as const, wide: true },
+      { id: "settings" as const, labelKey: "nav.settings", icon: "settings" as const },
     ].map((x) => ({ ...x, label: t(x.labelKey) })),
   );
 
@@ -124,8 +123,6 @@
           <button
             type="button"
             class:active={active === item.id}
-            class:wide={item.wide}
-            class:square={!item.wide}
             aria-current={active === item.id ? "page" : undefined}
             onclick={() => go(item.id)}
           >
@@ -299,7 +296,7 @@
 
   .grid {
     display: grid;
-    grid-template-columns: repeat(4, minmax(0, 1fr));
+    grid-template-columns: repeat(2, minmax(0, 1fr));
     gap: 0.45rem;
     min-height: 0;
     overflow-y: auto;
@@ -312,44 +309,28 @@
     background: var(--rk-surface);
     border-radius: var(--rk-radius);
     color: var(--rk-ink);
-    padding: 0.7rem 0.35rem;
+    min-height: 3.25rem;
+    padding: 0 0.9rem;
     display: grid;
-    gap: 0.35rem;
-    justify-items: center;
+    grid-template-columns: auto minmax(0, 1fr);
+    align-items: center;
+    gap: 0.75rem;
     font: inherit;
-    font-size: var(--rk-fs-1);
+    font-size: var(--rk-fs-3);
     font-weight: 600;
     line-height: var(--rk-lh-tight);
-    text-align: center;
+    text-align: left;
     cursor: pointer;
   }
 
-  .grid button.wide {
-    grid-column: span 2;
-    grid-template-columns: auto 1fr;
-    align-items: center;
-    justify-items: start;
-    text-align: left;
-    padding-inline: 0.8rem;
-    gap: 0.6rem;
-  }
-
-  .grid button.square {
-    aspect-ratio: 1;
-    align-content: center;
-    padding-inline: 0;
-  }
-
+  /* A phone on its side has the width, not the height. */
   @media (orientation: landscape) and (max-height: 500px) {
-    .grid button.square {
-      aspect-ratio: auto;
+    .grid {
+      grid-template-columns: repeat(4, minmax(0, 1fr));
     }
-  }
 
-  /* "Achievement" in a quarter of the narrowest phones. */
-  @media (max-width: 379.98px) {
-    .grid button.square {
-      letter-spacing: -0.03em;
+    .grid button {
+      min-height: var(--rk-tap-min);
     }
   }
 

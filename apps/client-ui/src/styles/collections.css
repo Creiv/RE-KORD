@@ -55,6 +55,10 @@
   max-width: 18rem;
 }
 
+.queue-save__short {
+  display: none;
+}
+
 .playlist-rename-input {
   flex: 0 1 16rem;
   min-width: 10rem;
@@ -166,23 +170,39 @@
 }
 
 @media (max-width: 559.98px) {
+  /* What the queue holds and "clear" on one row, the name to save it under and
+     its button on the next. */
   .queue-page .page-toolbar__actions,
   .playlists-page .page-toolbar__actions {
-    justify-content: stretch;
+    display: contents;
   }
 
-  .queue-page .page-toolbar__actions .queue-name-input,
-  .playlists-page .page-toolbar__actions .queue-name-input {
-    flex: 1 1 100%;
+  .queue-page .page-toolbar-bar,
+  .playlists-page .page-toolbar-bar {
+    column-gap: var(--rk-space-md);
+  }
+
+  .playlists-page .page-toolbar-bar__summary {
+    flex: 0 0 auto;
+  }
+
+  .page-toolbar-bar .queue-name-input {
+    flex: 1 1 9rem;
+    order: 1;
+    min-width: 0;
     max-width: none;
-    min-height: 44px;
   }
 
-  .queue-page .page-toolbar__actions > .primary-btn,
-  .queue-page .page-toolbar__actions > .ghost-btn,
-  .playlists-page .page-toolbar__actions > .primary-btn {
-    flex: 1 1 auto;
-    min-height: 44px;
+  .page-toolbar-bar .queue-save {
+    order: 2;
+  }
+
+  .queue-save__long {
+    display: none;
+  }
+
+  .queue-save__short {
+    display: inline;
   }
 
   .playlist-row {

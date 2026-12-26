@@ -13,8 +13,6 @@
   "trackRow.reorderTitle": "Drag to reorder (or up and down arrows)",
   "trackRow.reorderAria": "Drag to reorder the track, or use the up and down arrows",
   "trackRow.removeQueue": "Remove from queue",
-  "trackRow.inQueueIdle": "in queue",
-  "trackRow.inQueueAct": "remove",
   "trackRow.addQueue": "Play next",
   "trackRow.playlistTitle": "Playlists",
   "trackRow.playlistAria": "Choose playlists to add the track to or remove it from",

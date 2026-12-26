@@ -446,10 +446,7 @@
                   size="tile"
                 />
                 <div>
-                  <div class="library-list-tile__title-row">
-                    <UiIcon name="album" class="library-list-tile__kind-ic" />
-                    <div class="library-list-tile__title">{al.name}</div>
-                  </div>
+                  <div class="library-list-tile__title">{al.name}</div>
                   <div class="library-list-tile__meta">{tp("library.tracksCount", al.track_count)}</div>
                 </div>
               </div>
@@ -502,10 +499,7 @@
                   size="tile"
                 />
                 <div>
-                  <div class="library-list-tile__title-row">
-                    <UiIcon name="person" class="library-list-tile__kind-ic" />
-                    <div class="library-list-tile__title">{artist.name}</div>
-                  </div>
+                  <div class="library-list-tile__title">{artist.name}</div>
                   <div class="library-list-tile__meta">
                     {tp("library.albumsCount", artist.album_count)} · {tp("library.tracksCount", artist.track_count)}
                   </div>

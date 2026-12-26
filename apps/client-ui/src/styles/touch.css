@@ -30,8 +30,23 @@
     min-height: var(--rk-tap-min);
   }
 
+  .theme-picker__btn,
+  .theme-picker__customize-btn,
+  .settings-glass-opacity__num {
+    min-height: var(--rk-tap-min);
+  }
+
+  .settings-ui-section.rk-panel .rk-panel__actions .rk-btn,
+  .settings-ui-section.rk-panel .rk-panel__actions .rk-btn.settings-theme-export-btn,
+  .settings-activity-section.rk-panel .rk-panel__actions .rk-btn {
+    min-width: var(--rk-tap-row);
+    min-height: var(--rk-tap-row);
+  }
+
   .track-row__ic,
-  .track-row__in-coda {
+  .listen-sleep-timer__toggle,
+  .playlists-page .pl-row__icon,
+  .mix-chips .mix-chip {
     min-width: var(--rk-tap-row);
     min-height: var(--rk-tap-row);
   }

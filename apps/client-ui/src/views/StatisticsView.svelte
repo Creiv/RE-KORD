@@ -5,7 +5,7 @@
    * overview KPIs. Plectr records are read-only here (`lib/plectr/*`, K4).
    */
   import { onMount } from "svelte";
-  import { Button, CoverArt, Metric, Panel, Skeleton } from "@rekord/ui";
+  import { Button, CoverArt, EmptyState, Metric, Panel, Skeleton } from "@rekord/ui";
   import PageToolbar from "../components/PageToolbar.svelte";
   import UiIcon from "../components/icons/UiIcon.svelte";
   import { api, coverUrlFor, type Album, type Artist, type Track } from "../lib/api";
@@ -241,6 +241,24 @@
     return tp("stats.blockedCount", n);
   }
 
+  /** Nothing counted at all: one message says it, not one per ranking. */
+  const nothingYet = $derived(
+    ready &&
+      !loadError &&
+      rankings.topTracks.length === 0 &&
+      rankings.topArtists.length === 0 &&
+      rankings.topAlbums.length === 0 &&
+      rankings.topGenres.length === 0,
+  );
+
+  /** What the one message says, for the tab that is open. */
+  const nothingText = $derived(
+    metricMode === "favorites"
+      ? { title: t("core.favorites.emptyTitle"), body: t("core.favorites.emptyBody") }
+      : { title: t(`stats.none.${metricMode}.title`), body: t(`stats.none.${metricMode}.body`) },
+  );
+  const hasTotals = $derived(totalFavorites + totalShuffleBlocks + totalPlectrTracks > 0);
+
   const emptyMessage = $derived(
     metricMode === "plectr" ? t("stats.rankEmptyPlectr") : t("stats.rankEmpty"),
   );
@@ -315,8 +333,8 @@
     void plectrRecords.ensureReady();
   });
 
-  /** The page title says what the active tab measures. */
-  const pageTitle = $derived.by(() => {
+  /** Beside the tabs: how much the active one has counted. */
+  const pageSummary = $derived.by(() => {
     if (metricMode === "favorites") return tp("stats.headerFavorites", totalFavorites);
     if (metricMode === "blocked") return tp("stats.headerBlocked", totalShuffleBlocks);
     if (metricMode === "plectr") return tp("stats.headerPlectr", totalPlectrTracks);
@@ -367,18 +385,33 @@
   </li>
 {/snippet}
 
+{#snippet overviewPanel()}
+  <Panel title={t("stats.sectionOverview")} class="statistics-section statistics-section--overview">
+    {#snippet actions()}<span class="statistics-section__mode">{t("stats.modeAll")}</span>{/snippet}
+    {#if !ready || overview.totalScore > 0}
+      <div class="statistics-kpis" aria-label={t("stats.overviewPlaysRowAria")}>
+        <Metric label={t("stats.overviewTotalPlays")} value={fmtN(overview.totalScore)} loading={!ready} />
+        <Metric label={t("stats.overviewTracksWithPlays")} value={fmtN(overview.tracksWithPlays)} loading={!ready} />
+        <Metric label={t("stats.overviewArtistsTouched")} value={fmtN(overview.artistsTouched)} loading={!ready} />
+        <Metric label={t("stats.overviewAlbumsTouched")} value={fmtN(overview.albumsTouched)} loading={!ready} />
+      </div>
+    {/if}
+    <div class="statistics-kpis statistics-kpis--totals" aria-label={t("stats.overviewTotalsRowAria")}>
+      <Metric label={t("stats.overviewFavoritesTotal")} value={fmtN(totalFavorites)} loading={!ready} />
+      <Metric label={t("stats.kpiShuffleBlocked")} value={fmtN(totalShuffleBlocks)} loading={!ready} />
+      <Metric label={t("stats.overviewPlectrTracks")} value={fmtN(totalPlectrTracks)} />
+    </div>
+  </Panel>
+{/snippet}
+
 <div class="view-page statistics-page">
   <PageToolbar
-    eyebrow={t("page.statistics.eyebrow")}
-    title={ready ? pageTitle : t("stats.loading")}
+    summary={ready ? pageSummary : t("stats.loading")}
     tabs={METRIC_TABS}
     activeTab={metricMode}
     tabsAriaLabel={t("page.statistics.tabsAria")}
     ontab={(id) => (metricMode = id as MetricMode)}
   >
-    {#snippet icon()}
-      <UiIcon name="chart" class="section-head__ic" />
-    {/snippet}
     {#snippet tools()}
       {#if metricMode === "plectr"}
         <Button variant="ghost" onclick={() => openPlectr("records")}>
@@ -399,88 +432,86 @@
     </div>
   {/if}
 
-  <div class="statistics-page__sections">
-    <div class="statistics-page__rankings" class:statistics-page__rankings--duo={metricMode === "blocked"}>
-      {#if metricMode !== "blocked"}
-        <Panel title={t("stats.sectionTracks")} class="statistics-section">
+  {#if nothingYet}
+    <section class="rk-surface-card">
+      <EmptyState title={nothingText.title} body={nothingText.body}>
+        {#snippet icon()}<UiIcon name="chart" />{/snippet}
+      </EmptyState>
+    </section>
+    {#if hasTotals || overview.totalScore > 0}
+      {@render overviewPanel()}
+    {/if}
+  {:else}
+    <div class="statistics-page__sections">
+      <div class="statistics-page__rankings" class:statistics-page__rankings--duo={metricMode === "blocked"}>
+        {#if metricMode !== "blocked"}
+          <Panel title={t("stats.sectionTracks")} class="statistics-section">
+            {#snippet actions()}<span class="statistics-section__mode">{modeLabel}</span>{/snippet}
+            {@render rankState(rankings.topTracks.length === 0, emptyMessage)}
+            {#if ready && !loadError && rankings.topTracks.length > 0}
+              <ol class="statistics-rank-list">
+                {#each rankings.topTracks as row, i (row.tr.id)}
+                  {#snippet cover()}
+                    <CoverArt kind="track" size="md" class="statistics-rank-row__art" title={row.tr.title} src={trackCover(row.tr)} />
+                  {/snippet}
+                  {@render rankRow(i + 1, row.tr.title, () => void openTrack(row.tr), cover, row.tr.title, `${row.tr.artist_name} · ${row.tr.album_name}`, formatMetricValue(row.n, row.tr.rel_path))}
+                {/each}
+              </ol>
+            {/if}
+          </Panel>
+        {/if}
+
+        <Panel title={t("stats.sectionArtists")} class="statistics-section">
           {#snippet actions()}<span class="statistics-section__mode">{modeLabel}</span>{/snippet}
-          {@render rankState(rankings.topTracks.length === 0, emptyMessage)}
-          {#if ready && !loadError && rankings.topTracks.length > 0}
+          {@render rankState(rankings.topArtists.length === 0, emptyMessage)}
+          {#if ready && !loadError && rankings.topArtists.length > 0}
             <ol class="statistics-rank-list">
-              {#each rankings.topTracks as row, i (row.tr.id)}
+              {#each rankings.topArtists as row, i (`${row.id ?? row.name}`)}
                 {#snippet cover()}
-                  <CoverArt kind="track" size="md" class="statistics-rank-row__art" title={row.tr.title} src={trackCover(row.tr)} />
+                  <CoverArt kind="artist" size="md" class="statistics-rank-row__art" title={row.name} src={artistCover(row.id)} />
                 {/snippet}
-                {@render rankRow(i + 1, row.tr.title, () => void openTrack(row.tr), cover, row.tr.title, `${row.tr.artist_name} · ${row.tr.album_name}`, formatMetricValue(row.n, row.tr.rel_path))}
+                {@render rankRow(i + 1, row.name, row.id != null ? () => void openArtistRow(row) : null, cover, row.name, "", formatMetricValue(row.n))}
               {/each}
             </ol>
           {/if}
         </Panel>
-      {/if}
 
-      <Panel title={t("stats.sectionArtists")} class="statistics-section">
-        {#snippet actions()}<span class="statistics-section__mode">{modeLabel}</span>{/snippet}
-        {@render rankState(rankings.topArtists.length === 0, emptyMessage)}
-        {#if ready && !loadError && rankings.topArtists.length > 0}
-          <ol class="statistics-rank-list">
-            {#each rankings.topArtists as row, i (`${row.id ?? row.name}`)}
-              {#snippet cover()}
-                <CoverArt kind="artist" size="md" class="statistics-rank-row__art" title={row.name} src={artistCover(row.id)} />
-              {/snippet}
-              {@render rankRow(i + 1, row.name, row.id != null ? () => void openArtistRow(row) : null, cover, row.name, "", formatMetricValue(row.n))}
-            {/each}
-          </ol>
-        {/if}
-      </Panel>
+        <Panel title={t("stats.sectionAlbums")} class="statistics-section">
+          {#snippet actions()}<span class="statistics-section__mode">{modeLabel}</span>{/snippet}
+          {@render rankState(rankings.topAlbums.length === 0, emptyMessage)}
+          {#if ready && !loadError && rankings.topAlbums.length > 0}
+            <ol class="statistics-rank-list">
+              {#each rankings.topAlbums as row, i (row.al.id < 0 ? row.al.folder_key : row.al.id)}
+                {#snippet cover()}
+                  <CoverArt kind="album" size="md" class="statistics-rank-row__art" title={row.al.name} src={row.al.id >= 0 ? coverUrlFor(row.al, 128) : null} />
+                {/snippet}
+                {@render rankRow(i + 1, row.al.name, row.al.id >= 0 ? () => void openAlbumRow(row.al) : null, cover, row.al.name, row.al.artist_name, formatMetricValue(row.n))}
+              {/each}
+            </ol>
+          {/if}
+        </Panel>
+      </div>
 
-      <Panel title={t("stats.sectionAlbums")} class="statistics-section">
-        {#snippet actions()}<span class="statistics-section__mode">{modeLabel}</span>{/snippet}
-        {@render rankState(rankings.topAlbums.length === 0, emptyMessage)}
-        {#if ready && !loadError && rankings.topAlbums.length > 0}
-          <ol class="statistics-rank-list">
-            {#each rankings.topAlbums as row, i (row.al.id < 0 ? row.al.folder_key : row.al.id)}
-              {#snippet cover()}
-                <CoverArt kind="album" size="md" class="statistics-rank-row__art" title={row.al.name} src={row.al.id >= 0 ? coverUrlFor(row.al, 128) : null} />
-              {/snippet}
-              {@render rankRow(i + 1, row.al.name, row.al.id >= 0 ? () => void openAlbumRow(row.al) : null, cover, row.al.name, row.al.artist_name, formatMetricValue(row.n))}
-            {/each}
-          </ol>
-        {/if}
-      </Panel>
+      <div class="statistics-page__footer">
+        <Panel title={t("stats.sectionGenres")} class="statistics-section statistics-section--genres">
+          {#snippet actions()}<span class="statistics-section__mode">{modeLabel}</span>{/snippet}
+          {@render rankState(rankings.topGenres.length === 0, t("stats.genresEmpty"))}
+          {#if ready && !loadError && rankings.topGenres.length > 0}
+            <ol class="statistics-rank-list">
+              {#each rankings.topGenres as row, i (row.key)}
+                {#snippet cover()}
+                  <CoverArt kind="genre" size="md" class="statistics-rank-row__art" title={row.label} srcs={genreCovers(row.key)} />
+                {/snippet}
+                {@render rankRow(i + 1, row.label, () => openGenre(row.label), cover, row.label, "", formatMetricValue(row.n))}
+              {/each}
+            </ol>
+          {/if}
+        </Panel>
+
+        {@render overviewPanel()}
+      </div>
     </div>
-
-    <div class="statistics-page__footer">
-      <Panel title={t("stats.sectionGenres")} class="statistics-section statistics-section--genres">
-        {#snippet actions()}<span class="statistics-section__mode">{modeLabel}</span>{/snippet}
-        {@render rankState(rankings.topGenres.length === 0, t("stats.genresEmpty"))}
-        {#if ready && !loadError && rankings.topGenres.length > 0}
-          <ol class="statistics-rank-list">
-            {#each rankings.topGenres as row, i (row.key)}
-              {#snippet cover()}
-                <CoverArt kind="genre" size="md" class="statistics-rank-row__art" title={row.label} srcs={genreCovers(row.key)} />
-              {/snippet}
-              {@render rankRow(i + 1, row.label, () => openGenre(row.label), cover, row.label, "", formatMetricValue(row.n))}
-            {/each}
-          </ol>
-        {/if}
-      </Panel>
-
-      <Panel title={t("stats.sectionOverview")} class="statistics-section statistics-section--overview">
-        {#snippet actions()}<span class="statistics-section__mode">{t("stats.modeAll")}</span>{/snippet}
-        <div class="statistics-kpis" aria-label={t("stats.overviewPlaysRowAria")}>
-          <Metric label={t("stats.overviewTotalPlays")} value={fmtN(overview.totalScore)} loading={!ready} />
-          <Metric label={t("stats.overviewTracksWithPlays")} value={fmtN(overview.tracksWithPlays)} loading={!ready} />
-          <Metric label={t("stats.overviewArtistsTouched")} value={fmtN(overview.artistsTouched)} loading={!ready} />
-          <Metric label={t("stats.overviewAlbumsTouched")} value={fmtN(overview.albumsTouched)} loading={!ready} />
-        </div>
-        <div class="statistics-kpis statistics-kpis--totals" aria-label={t("stats.overviewTotalsRowAria")}>
-          <Metric label={t("stats.overviewFavoritesTotal")} value={fmtN(totalFavorites)} loading={!ready} />
-          <Metric label={t("stats.kpiShuffleBlocked")} value={fmtN(totalShuffleBlocks)} loading={!ready} />
-          <Metric label={t("stats.overviewPlectrTracks")} value={fmtN(totalPlectrTracks)} />
-        </div>
-      </Panel>
-    </div>
-  </div>
+  {/if}
 </div>
 
 <style>
@@ -506,7 +537,7 @@
     gap: 0.55rem;
   }
 
-  .statistics-kpis--totals {
+  .statistics-kpis + .statistics-kpis--totals {
     margin-top: 0.55rem;
   }
 

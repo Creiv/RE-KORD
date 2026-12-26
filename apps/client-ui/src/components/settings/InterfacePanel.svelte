@@ -5,6 +5,7 @@
   import ShortcutList from "../ShortcutList.svelte";
   import ThemePicker from "../ThemePicker.svelte";
   import LayoutWidthFields from "./LayoutWidthFields.svelte";
+  import RowDensityField from "./RowDensityField.svelte";
   import UiIcon from "../icons/UiIcon.svelte";
   import { api } from "../../lib/api";
   import { i18n, t } from "../../lib/i18n.svelte";
@@ -304,7 +305,7 @@
     <p class="hint ok settings-theme-import-msg" aria-live="polite">{themeExportOk}</p>
   {/if}
   <SettingsFieldsGrid>
-    <div class="settings-fields-grid__span settings-language-field">
+    <div class="settings-language-field">
       <Field label={t("settings.language")}>
         <Select
           options={languageOptions}
@@ -314,6 +315,7 @@
         />
       </Field>
     </div>
+    <RowDensityField />
     <div class="settings-theme-glass-block settings-fields-grid__span">
       <div
         class="settings-theme-glass-row"
@@ -342,52 +344,49 @@
             {t("themePicker.customEditBtn")}
           </button>
         {/if}
-        <div
-          class="settings-glass-opacity settings-theme-glass-row__opacity"
-          class:is-disabled={!glassSurfaces}
-          aria-disabled={!glassSurfaces}
-          title={glassSurfaces ? undefined : t("core.settings.glassOffHint")}
-        >
-          <span class="settings-glass-opacity__label">{t("settings.glassOpacity")}</span>
-          <input
-            type="range"
-            class="settings-glass-opacity__slider"
-            min={0}
-            max={100}
-            step={1}
-            disabled={!glassSurfaces}
-            value={glassTransparency}
-            oninput={(e) =>
-              onGlassOpacityChange(100 - Number((e.currentTarget as HTMLInputElement).value))}
-            aria-label={t("settings.glassOpacity")}
-          />
-          <input
-            type="number"
-            class="settings-glass-opacity__num"
-            min={0}
-            max={100}
-            inputmode="numeric"
-            disabled={!glassSurfaces}
-            value={glassTransparency}
-            oninput={(e) => {
-              const el = e.currentTarget as HTMLInputElement;
-              if (el.value === "") return;
-              onGlassOpacityChange(100 - Number(el.value));
-            }}
-            aria-label={t("settings.glassOpacity")}
-          />
-          <span class="settings-glass-opacity__unit" aria-hidden="true">%</span>
+        <div class="settings-theme-glass-row__glass">
+          <label class="settings-glass-toggle">
+            <input
+              type="checkbox"
+              class="settings-checkbox"
+              checked={glassSurfaces}
+              onchange={(e) => onGlassSurfacesChange((e.currentTarget as HTMLInputElement).checked)}
+            />
+            <span>{t("settings.glassSurfaces")}</span>
+          </label>
+          {#if glassSurfaces}
+            <div class="settings-glass-opacity settings-glass-opacity--inline">
+              <span class="settings-glass-opacity__label">{t("settings.glassOpacity")}</span>
+              <input
+                type="range"
+                class="settings-glass-opacity__slider"
+                min={0}
+                max={100}
+                step={1}
+                value={glassTransparency}
+                oninput={(e) =>
+                  onGlassOpacityChange(100 - Number((e.currentTarget as HTMLInputElement).value))}
+                aria-label={t("settings.glassOpacity")}
+              />
+              <input
+                type="number"
+                class="settings-glass-opacity__num"
+                min={0}
+                max={100}
+                inputmode="numeric"
+                value={glassTransparency}
+                oninput={(e) => {
+                  const el = e.currentTarget as HTMLInputElement;
+                  if (el.value === "") return;
+                  onGlassOpacityChange(100 - Number(el.value));
+                }}
+                aria-label={t("settings.glassOpacity")}
+              />
+              <span class="settings-glass-opacity__unit" aria-hidden="true">%</span>
+            </div>
+          {/if}
         </div>
       </div>
-      <label class="settings-glass-toggle">
-        <input
-          type="checkbox"
-          class="settings-checkbox"
-          checked={glassSurfaces}
-          onchange={(e) => onGlassSurfacesChange((e.currentTarget as HTMLInputElement).checked)}
-        />
-        <span>{t("settings.glassSurfaces")}</span>
-      </label>
     </div>
     <LayoutWidthFields />
   </SettingsFieldsGrid>
@@ -438,14 +437,6 @@
     display: flex;
     flex-wrap: wrap;
     gap: var(--rk-space-sm) var(--rk-space-lg);
-  }
-
-  .settings-glass-opacity.is-disabled {
-    opacity: 0.45;
-  }
-
-  .settings-glass-opacity.is-disabled :global(input) {
-    cursor: not-allowed;
   }
 
   .hint {

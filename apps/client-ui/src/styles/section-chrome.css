@@ -1,10 +1,8 @@
 /* Section toolbar / nav — RE-KORD 5.0 parity + polish */
 
 :root {
-  /* Icon gutter of a page toolbar, and the indent anything below the title
-     needs in order to line up with it. */
+  /* Icon gutter of a section heading. */
   --rk-toolbar-ic-w: 2.75rem;
-  --rk-toolbar-lead: calc(var(--rk-toolbar-ic-w) + 0.7rem);
 }
 
 .section-head {
@@ -268,23 +266,66 @@
   align-items: center;
 }
 
-/* Page toolbar: title row on top, section nav on its own row underneath. */
-.page-toolbar-card--tabs .section-head--page-toolbar {
-  margin-bottom: var(--rk-space-md);
+/* A page of the menu: sections, what it holds and its commands on one row. The
+   name of the page is in the top bar and is not said again. */
+.page-toolbar-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--rk-space-md) var(--rk-space-xl);
+  min-height: var(--rk-control-h);
 }
 
-.page-toolbar__tabs {
+.page-toolbar-bar__tabs {
   display: flex;
+  flex: 1 1 auto;
   min-width: 0;
-  /* Line the tabs up with the title, not with the icon gutter. */
-  padding-top: var(--rk-space-md);
-  padding-left: var(--rk-toolbar-lead);
-  border-top: 1px solid var(--rk-line);
+}
+
+.page-toolbar-bar__summary {
+  flex: 1 1 auto;
+  min-width: 0;
+  margin: 0;
+  color: var(--rk-muted-strong);
+  font-size: var(--rk-fs-3);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  line-height: var(--rk-lh-snug);
+}
+
+/* Beside the sections it is a note at the end of the row. */
+.page-toolbar-bar--tabs .page-toolbar-bar__summary {
+  flex: 0 1 auto;
+  color: var(--rk-muted);
+  font-size: var(--rk-fs-2);
 }
 
 @media (max-width: 559.98px) {
-  .page-toolbar__tabs {
-    padding-left: 0;
+  /* Phone: the sections take a row, the rest stays together on the next. */
+  .page-toolbar-bar__tabs {
+    flex-basis: 100%;
+  }
+
+  .page-toolbar-bar--tabs .page-toolbar-bar__summary {
+    flex: 1 1 auto;
+  }
+
+  /* Side by side while they fit, one under the other on the narrowest phones. */
+  .page-toolbar-bar--tabs .page-toolbar__actions {
+    flex: 1 1 100%;
+    margin-left: 0;
+  }
+
+  .page-toolbar-bar--tabs .page-toolbar__actions > * {
+    flex: 1 1 auto;
+  }
+
+  .page-toolbar-bar .page-toolbar__actions .rk-seg__opt {
+    flex: 1 1 auto;
+  }
+
+  .page-toolbar-bar .page-toolbar__actions .rk-seg__ic {
+    display: none;
   }
 
   /* Phone: title block on top, actions on a full-width row of their own. */
@@ -293,7 +334,7 @@
     align-items: stretch;
   }
 
-  .page-toolbar-card .section-head__tools {
+  .page-toolbar-card .page-toolbar > .section-head__tools {
     margin-left: 0;
     width: 100%;
   }
@@ -397,6 +438,12 @@
     align-items: stretch;
   }
 
+  /* Only a link beside the heading: it stays there. */
+  .listen-queue-panel .library-genre-tracklist-headrow {
+    flex-flow: row nowrap;
+    align-items: center;
+  }
+
   .library-filter-panel .section-head__tools,
   .library-genre-tracklist-headrow .section-head__tools {
     margin-left: 0;
@@ -420,7 +467,7 @@
   }
 
   /* «Play all» and friends are the page's action: full row. */
-  .page-toolbar-card .section-head__tools .play-collection-btn {
+  .page-toolbar-card .page-toolbar > .section-head__tools .play-collection-btn {
     flex: 1 1 100%;
   }
 }
@@ -564,7 +611,7 @@
   display: inline-flex;
   align-items: center;
   gap: 0.4rem;
-  min-height: 2.1rem;
+  min-height: var(--rk-control-h);
   max-width: 100%;
   padding: 0.3rem 0.7rem;
   border: 1px solid color-mix(in srgb, var(--rk-line) 72%, transparent);
@@ -661,7 +708,7 @@
 .mix-more {
   display: inline-flex;
   align-items: center;
-  min-height: 2.1rem;
+  min-height: var(--rk-control-h);
   padding: 0.3rem 0.55rem;
   border: 0;
   border-radius: var(--rk-radius);

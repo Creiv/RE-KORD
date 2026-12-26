@@ -7,7 +7,7 @@
   "ui.boundary.compactTitle": "Der Player hat ein Problem",
   "ui.boundary.message": "Ein unerwarteter Fehler hat diese Ansicht gestoppt. Der Rest der App funktioniert weiter.",
   "ui.boundary.retry": "Erneut versuchen",
-  "ui.boundary.home": "Zum Dashboard",
+  "ui.boundary.home": "Zur Startseite",
   "ui.shortcut.shuffleDesc": "Shuffle umschalten",
   "ui.shortcut.plectrDesc": "Plectr öffnen",
   "ui.timeline.label": "Position im Titel",

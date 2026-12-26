@@ -104,7 +104,7 @@
 .studio-catalog-list-tile__actions .ghost-btn {
   width: 100%;
   justify-content: center;
-  min-height: 1.9rem;
+  min-height: var(--rk-control-h-sm);
   font-size: var(--rk-fs-xs);
   padding: var(--rk-space-2xs) var(--rk-space-md);
 }

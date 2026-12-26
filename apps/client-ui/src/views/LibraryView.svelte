@@ -286,17 +286,6 @@
 
   // ── Overview / artist page ───────────────────────────────────────────────
 
-  const browseIcon = $derived(
-    session.libraryBrowse === "artists"
-      ? "person"
-      : session.libraryBrowse === "genres"
-        ? "style"
-        : session.libraryBrowse === "nebula"
-          ? "sparkle"
-          : "palette",
-  );
-
-  /** The page title says what the active tab is showing, not the tab name. */
   const browseSummary = $derived.by(() => {
     if (session.libraryBrowse === "genres") {
       return tp("page.library.summaryGenres", sortedGenreBuckets.length);
@@ -485,17 +474,16 @@
     </PageToolbar>
   {:else}
     <PageToolbar
-      eyebrow={t("page.library.eyebrow")}
-      title={browseSummary}
+      summary={browseSummary}
       tabs={browseTabs}
       activeTab={session.libraryBrowse}
       tabsAriaLabel={t("page.library.tabsAria")}
       ontab={setBrowse}
     >
-      {#snippet icon()}
-        <UiIcon name={browseIcon} class="section-head__ic" />
-      {/snippet}
       {#snippet tools()}
+        {#if session.libraryBrowse === "artists" || session.libraryBrowse === "genres"}
+          <SortSegmented ariaLabel={t("library.sortAria")} value={overviewSort} onchange={(v) => (session.libOverviewSort = v as typeof session.libOverviewSort)} />
+        {/if}
         <PlayCollectionButton
           label={t("page.library.playAll")}
           onclick={() => void session.shuffleLibrary()}
@@ -519,30 +507,12 @@
       <div class="library-filter-panel library-filter-panel--tight library-sort-panel library-genre-tracklist-toolbar">
         <div class="section-head section-head--page-toolbar">
           <div>
-            <p class="rk-eyebrow">{t("library.tracklist")}</p>
             <h2>
               {tp("library.albumsCount", selectedGenreBucket?.albumCount ?? 0)} ·
               {tp("library.tracksCount", sortedGenreTracks.length)}
             </h2>
           </div>
           <div class="section-head__tools">
-            <SortSegmented ariaLabel={t("library.sortAria")} value={overviewSort} onchange={(v) => (session.libOverviewSort = v as typeof session.libOverviewSort)} />
-          </div>
-        </div>
-      </div>
-    {:else if session.libraryBrowse === "artists" || session.libraryBrowse === "genres"}
-      <div class="library-filter-panel library-sort-panel library-genre-tracklist-toolbar">
-        <div class="section-head section-head--page-toolbar library-genre-tracklist-headrow">
-          <div>
-            <h2>
-              {#if session.libraryBrowse === "artists"}
-                {tp("library.artistsFound", sortedArtists.length)}
-              {:else}
-                {tp("library.genresFound", sortedGenreBuckets.length)}
-              {/if}
-            </h2>
-          </div>
-          <div class="section-head__tools library-overview-toolbar">
             <SortSegmented ariaLabel={t("library.sortAria")} value={overviewSort} onchange={(v) => (session.libOverviewSort = v as typeof session.libOverviewSort)} />
           </div>
         </div>

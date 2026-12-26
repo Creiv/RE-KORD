@@ -5,51 +5,41 @@
   type Tab = { id: string; label: string };
 
   let {
+    back,
     eyebrow = "",
     title = "",
-    subtitle = "",
+    summary = "",
     tabs,
     activeTab = "",
     tabsAriaLabel = "",
     ontab,
-    back,
-    icon,
     tools,
-    children,
-    class: className = "",
   }: {
-    /** Small caps line above the title: where the user is. */
+    /**
+     * Drill-down pages (an artist, a genre, the search): back button and heading.
+     * A page of the menu has no heading of its own: the top bar already names it.
+     */
+    back?: { label: string; onclick: () => void };
+    /** Small caps line above the title of a drill-down page. */
     eyebrow?: string;
-    /** What this page currently holds — a name, a count, a selection. */
+    /** Title of a drill-down page: the name of what it shows. */
     title?: string;
-    /** One quiet line under the title (counts, totals). */
-    subtitle?: string;
-    /** Section nav, rendered on its own row under the title. */
+    /** What a page of the menu holds, in one quiet line (counts, totals). */
+    summary?: string;
+    /** Sections of the page, on the same row as the rest where there is room. */
     tabs?: Tab[];
     activeTab?: string;
     tabsAriaLabel?: string;
     ontab?: (id: string) => void;
-    /** Drill-down pages show a back button where the icon would be. */
-    back?: { label: string; onclick: () => void };
-    icon?: import("svelte").Snippet;
     tools?: import("svelte").Snippet;
-    /** Extra row inside the toolbar card (filters, a second control strip). */
-    children?: import("svelte").Snippet;
-    /** Extra classes on the toolbar card, for per-page density tweaks. */
-    class?: string;
   } = $props();
-
-  const hasTabs = $derived(!!tabs?.length);
 </script>
 
 <header class="view-page__toolbar-band">
-  <section
-    class="rk-surface-card surface-card--toolbar-only page-toolbar-card {className}"
-    class:page-toolbar-card--tabs={hasTabs}
-  >
-    <div class="section-head section-head--page-toolbar page-toolbar">
-      <div class="section-head__lead" class:page-toolbar__lead--backrow={!!back}>
-        {#if back}
+  <section class="rk-surface-card surface-card--toolbar-only page-toolbar-card">
+    {#if back}
+      <div class="section-head section-head--page-toolbar page-toolbar">
+        <div class="section-head__lead page-toolbar__lead--backrow">
           <button
             type="button"
             class="page-toolbar-back-ic"
@@ -59,52 +49,41 @@
           >
             <UiIcon name="chevronLeft" class="page-toolbar-back-ic__ic" />
           </button>
-        {:else if icon}
-          <span class="section-head__icon-wrap" aria-hidden="true">
-            {@render icon()}
-          </span>
-        {/if}
-        <div class="section-head__text">
-          {#if eyebrow}
-            <p class="rk-eyebrow">{eyebrow}</p>
-          {/if}
-          {#if title}
+          <div class="section-head__text">
+            {#if eyebrow}
+              <p class="rk-eyebrow">{eyebrow}</p>
+            {/if}
             <h2>{title}</h2>
-          {/if}
-          {#if subtitle}
-            <p class="page-toolbar__subtitle">{subtitle}</p>
-          {/if}
+          </div>
         </div>
+        {#if tools}
+          <div class="section-head__tools page-toolbar__actions">
+            {@render tools()}
+          </div>
+        {/if}
       </div>
-      {#if tools}
-        <div class="section-head__tools page-toolbar__actions">
-          {@render tools()}
-        </div>
-      {/if}
-    </div>
-
-    {#if tabs?.length}
-      <nav class="page-toolbar__tabs">
-        <SectionNavTabs
-          {tabs}
-          active={activeTab}
-          size="nav"
-          ariaLabel={tabsAriaLabel}
-          onselect={(id) => ontab?.(id)}
-        />
-      </nav>
+    {:else}
+      <div class="page-toolbar-bar" class:page-toolbar-bar--tabs={!!tabs?.length}>
+        {#if tabs?.length}
+          <nav class="page-toolbar-bar__tabs">
+            <SectionNavTabs
+              {tabs}
+              active={activeTab}
+              size="nav"
+              ariaLabel={tabsAriaLabel}
+              onselect={(id) => ontab?.(id)}
+            />
+          </nav>
+        {/if}
+        {#if summary}
+          <p class="page-toolbar-bar__summary">{summary}</p>
+        {/if}
+        {#if tools}
+          <div class="section-head__tools page-toolbar__actions">
+            {@render tools()}
+          </div>
+        {/if}
+      </div>
     {/if}
-
-    {@render children?.()}
   </section>
 </header>
-
-<style>
-  .page-toolbar__subtitle {
-    margin: 0.15rem 0 0;
-    color: var(--rk-muted);
-    font-size: var(--rk-fs-sm);
-    font-variant-numeric: tabular-nums;
-    line-height: var(--rk-lh-snug);
-  }
-</style>

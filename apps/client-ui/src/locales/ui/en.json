@@ -7,7 +7,7 @@
   "ui.boundary.compactTitle": "The player ran into a problem",
   "ui.boundary.message": "An unexpected error stopped this view. The rest of the app still works.",
   "ui.boundary.retry": "Retry",
-  "ui.boundary.home": "Go to dashboard",
+  "ui.boundary.home": "Go to Home",
   "ui.shortcut.shuffleDesc": "toggle shuffle",
   "ui.shortcut.plectrDesc": "open Plectr",
   "ui.timeline.label": "Track position",

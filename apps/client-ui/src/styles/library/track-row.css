@@ -1,7 +1,7 @@
 /* Track row: track lists in the library, queue, playlists and Studio panes. */
 .track-row {
   display: grid;
-  grid-template-columns: 48px minmax(0, 1fr) auto;
+  grid-template-columns: auto minmax(0, 1fr) auto;
   align-items: center;
   gap: var(--rk-space-lg);
   padding: var(--rk-space-xs) var(--rk-space-lg);
@@ -35,6 +35,13 @@
   border-radius: var(--rk-radius-cover);
   overflow: hidden;
   isolation: isolate;
+}
+
+/* CoverArt's own `md` is 48px: where the wrap is smaller (narrow lists 44px,
+   compact rows 36px) the cover shrinks with it instead of being cropped. */
+.track-row .track-row__art-wrap .rk-cover {
+  width: 100% !important;
+  height: 100% !important;
 }
 
 .track-row__art-wrap::after {
@@ -215,8 +222,7 @@
   gap: var(--rk-space-sm);
 }
 
-.track-row__ic,
-.track-row__in-coda {
+.track-row__ic {
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -237,8 +243,7 @@
     opacity 0.12s ease;
 }
 
-.track-row__ic:hover,
-.track-row__in-coda:hover {
+.track-row__ic:hover {
   color: var(--rk-ink);
   background: color-mix(in srgb, var(--rk-ink) 7%, transparent);
 }
@@ -346,27 +351,32 @@
   background: color-mix(in srgb, var(--rk-danger) 10%, transparent);
 }
 
-.track-row__in-coda {
-  min-width: 4.25rem;
-  padding: var(--rk-space-3xs) var(--rk-space-xs);
-  font-size: var(--rk-fs-2xs);
-  font-weight: 600;
-  letter-spacing: 0.02em;
-  text-transform: lowercase;
+/* In the queue every row can leave it: a quiet ×, red under the pointer. */
+:is(.queue-page, .listen-queue-panel) .track-row__ic--danger:not(:hover, :focus-visible) {
+  color: var(--rk-muted);
+}
+
+/* Already in the queue: a tick, which turns into the × that takes it out. */
+.track-row__ic--queued {
   color: var(--rk-accent-2);
 }
 
-.track-row__in-coda__label--act {
+.track-row__queued-off {
   display: none;
 }
 
-.track-row__in-coda:hover .track-row__in-coda__label--idle {
-  display: none;
-}
+@media (hover: hover) {
+  .track-row__ic--queued:hover {
+    color: var(--rk-danger);
+  }
 
-.track-row__in-coda:hover .track-row__in-coda__label--act {
-  display: inline;
-  color: color-mix(in srgb, var(--rk-danger) 88%, var(--rk-ink) 12%);
+  .track-row__ic--queued:hover .track-row__queued-on {
+    display: none;
+  }
+
+  .track-row__ic--queued:hover .track-row__queued-off {
+    display: flex;
+  }
 }
 
 .track-row__playlist-anchor {
@@ -610,7 +620,8 @@
   }
 }
 
-/* Compact (list < 651px): art 44px, hide meta, lyrics in stats */
+/* Compact (list < 651px): art 44px; title on the first line, who and what on the
+   second, with length, moods and lyrics at its end. Two lines, as before. */
 @container track-list (max-width: 650.98px) {
   .track-row {
     display: grid;
@@ -630,13 +641,6 @@
     align-self: center;
   }
 
-  /* The compact wrap is 44px while CoverArt's own `md` is 48px: without this the
-     cover would be cropped by the wrap instead of shrinking with it. */
-  .track-row .track-row__art-wrap .rk-cover {
-    width: 100% !important;
-    height: 100% !important;
-  }
-
   .track-row .track-row__main {
     grid-column: 2;
     grid-row: 1;
@@ -645,31 +649,57 @@
     justify-items: start;
     align-self: center;
     flex: unset;
-    display: flex;
-    flex-direction: column;
-    align-items: flex-start;
-    gap: var(--rk-space-3xs);
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) fit-content(60%);
+    align-items: center;
+    gap: var(--rk-space-3xs) var(--rk-space-sm);
   }
 
+  /* Title and stats become cells of the row's own grid. */
   .track-row .track-row__title-row {
-    flex-direction: column;
-    align-items: flex-start;
-    gap: var(--rk-space-3xs);
-    width: 100%;
+    display: contents;
+  }
+
+  .track-row .track-row__title {
+    grid-column: 1 / -1;
+    grid-row: 1;
+  }
+
+  .track-row .track-row__meta {
+    grid-column: 1;
+    grid-row: 2;
   }
 
   .track-row .track-row__stats {
-    width: 100%;
+    grid-column: 2;
+    grid-row: 2;
+    flex-wrap: nowrap;
+    overflow: hidden;
+  }
+
+  /* Nothing to say, no room taken: only a missing tag or a mood shows up here. */
+  .track-row .track-row__stats .lib-meta-chip--mood-off,
+  .track-row .track-row__stats .lib-meta-badges > .lib-meta-chip:not(.lib-meta-chip--on) {
+    display: none;
+  }
+
+  /* An album says once, at the top, whose it is; and a file that cannot be played
+     says why with the whole line. */
+  .track-row--in-album .track-row__meta,
+  .track-row--unplayable .track-row__meta {
+    display: none;
+  }
+
+  .track-row--in-album .track-row__stats,
+  .track-row--unplayable .track-row__stats {
+    grid-column: 1 / -1;
   }
 
   .track-row .track-row__lyrics-inline.track-row__lyrics-inline--stats {
     display: inline-flex;
   }
 
-  .track-row .track-row__lyrics-inline.track-row__lyrics-inline--meta,
-  .track-row .track-row__meta-text,
-  .track-row .track-row__meta-sep,
-  .track-row .track-row__meta {
+  .track-row .track-row__lyrics-inline.track-row__lyrics-inline--meta {
     display: none;
   }
 
@@ -688,4 +718,33 @@
     width: auto;
     min-width: 0;
   }
+}
+
+/* Settings › Interface › "Compact": two close lines beside a 36px cover, and rows
+   4px apart. Three classes: the lists set their own gap in a scoped style. */
+:root[data-rk-rows="compact"] :where(ul, ol):has(> .track-row) {
+  gap: 4px;
+}
+
+:root[data-rk-rows="compact"] .track-row {
+  padding-block: 2px;
+}
+
+:root[data-rk-rows="compact"] .track-row .track-row__art-wrap {
+  width: 36px;
+  height: 36px;
+}
+
+/* The two lines share the cover's 36px, no more. */
+:root[data-rk-rows="compact"] .track-row .track-row__main {
+  row-gap: 0;
+  line-height: 1.2;
+}
+
+:root[data-rk-rows="compact"] .track-row .track-row__title-row {
+  row-gap: 0;
+}
+
+:root[data-rk-rows="compact"] .track-row__stats .lib-meta-chip {
+  margin-block: -3px;
 }

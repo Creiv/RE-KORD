@@ -1,6 +1,6 @@
 <script lang="ts">
   /**
-   * Dashboard › "Da sistemare": what the quality alerts count, one tab per
+   * Home › "Da sistemare": what the tile counts, one tab per
    * issue, each item with the action that fixes it (album page, track edit,
    * Studio › Copertine / Metadati with the album already picked).
    *

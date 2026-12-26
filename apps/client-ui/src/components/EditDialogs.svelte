@@ -907,8 +907,8 @@
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    width: 2.55rem;
-    min-height: 2.55rem;
+    width: var(--rk-control-h);
+    min-height: var(--rk-control-h);
     padding: 0;
     border-radius: var(--rk-radius);
     border: 1px solid color-mix(in srgb, var(--rk-accent) 32%, var(--rk-line) 68%);
@@ -1012,7 +1012,7 @@
     align-items: center;
     justify-content: center;
     min-width: 0;
-    min-height: 2.35rem;
+    min-height: var(--rk-control-h);
     padding: 0.3rem;
     border-radius: var(--rk-radius-lg);
     border: 1px solid color-mix(in srgb, var(--rk-line) 82%, var(--mood-c) 18%);

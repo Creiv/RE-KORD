@@ -134,9 +134,6 @@
   margin: 0;
   font-size: var(--rk-fs-sm);
   color: var(--rk-muted);
-  display: flex;
-  align-items: baseline;
-  gap: 0;
 }
 
 .achievements-hero__xp-caption strong {

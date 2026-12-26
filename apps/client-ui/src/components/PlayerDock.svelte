@@ -258,6 +258,18 @@
             <div class="byline idle">{t("player.idleHint")}</div>
           {/if}
         </div>
+        {#if !isMobileLayout && current}
+          <IconButton
+            bare
+            tone="danger"
+            label={t("player.favorite")}
+            active={favorited && !external}
+            disabled={external}
+            onclick={ontoggleFavorite}
+          >
+            <UiIcon name="favorite" />
+          </IconButton>
+        {/if}
       </div>
 
       {#if isMobileLayout}
@@ -415,21 +427,29 @@
             {playing}
             {shuffle}
             {repeat}
-            {favorited}
-            {excluded}
-            {excludeLocked}
-            libraryActions={!external}
             {ontoggle}
             {onprev}
             {onnext}
             {ontoggleShuffle}
             {oncycleRepeat}
-            {ontoggleFavorite}
-            {ontoggleExclude}
           />
         </div>
 
         <div class="rail-end">
+          <IconButton
+            bare
+            tone="danger"
+            label={excludeLocked
+              ? t("player.excludeLocked")
+              : excluded
+                ? t("player.excludeOn")
+                : t("player.excludeOff")}
+            active={(excluded || excludeLocked) && !external}
+            disabled={excludeLocked || external}
+            onclick={ontoggleExclude}
+          >
+            <UiIcon name="exclude" />
+          </IconButton>
           {#if edition.cast}<CastButton />{/if}
           <SleepTimerControl />
           <IconButton label={t("player.radio")} disabled={external} onclick={onradio}>

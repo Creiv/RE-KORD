@@ -13,8 +13,6 @@
   "trackRow.reorderTitle": "Trascina per riordinare (o frecce su e giù)",
   "trackRow.reorderAria": "Trascina per riordinare il brano, oppure usa le frecce su e giù",
   "trackRow.removeQueue": "Rimuovi dalla coda",
-  "trackRow.inQueueIdle": "in coda",
-  "trackRow.inQueueAct": "rimuovi",
   "trackRow.addQueue": "Riproduci come prossimo",
   "trackRow.playlistTitle": "Playlist",
   "trackRow.playlistAria": "Scegli le playlist in cui aggiungere o da cui rimuovere il brano",

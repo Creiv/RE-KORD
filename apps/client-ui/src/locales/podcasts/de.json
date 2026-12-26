@@ -50,7 +50,6 @@
   "podcasts.liveSection": "Live",
   "podcasts.stationsCount.one": "{{n}} Sender",
   "podcasts.stationsCount.other": "{{n}} Sender",
-  "podcasts.episodesHead": "Folgen",
   "podcasts.episodesCount.one": "{{n}} Folge",
   "podcasts.episodesCount.other": "{{n}} Folgen",
   "podcasts.new": "Neu",
