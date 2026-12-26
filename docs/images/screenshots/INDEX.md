@@ -6,9 +6,9 @@ These are real captures of RE-KORD 5.0.0: the hub serves the web client and admi
 
 | File | Shows |
 |------|-------|
-| `desktop-dashboard.png` | Dashboard: library counters, Smart Radio quick listen, genre and mood instant playlists, with music playing |
-| `desktop-dashboard-it.png` | Dashboard in Italian |
-| `desktop-dashboard-de.png` | Dashboard in German |
+| `desktop-dashboard.png` | Home: library counters, Smart Radio quick listen, genre and mood instant playlists, with music playing |
+| `desktop-dashboard-it.png` | Home in Italian |
+| `desktop-dashboard-de.png` | Home in German |
 | `desktop-library.png` | Library › Artists grid with artist covers and favorite counts |
 | `desktop-library-it.png` | Library › Artists grid in Italian |
 | `desktop-artist.png` | Artist page (Led Zeppelin) with its album grid and the saved Trivia (curiosità) panel |
@@ -30,7 +30,7 @@ These are real captures of RE-KORD 5.0.0: the hub serves the web client and admi
 | `desktop-studio-covers.png` | Studio › Covers: cover search results from iTunes, Deezer and others |
 | `desktop-studio-metadata.png` | Studio › Metadata › Info & trivia: curiosità search for an artist and its albums |
 | `desktop-settings-themes.png` | Settings › Interface: theme picker open |
-| `desktop-theme-light.png` | Dashboard in the light "Amethyst" theme |
+| `desktop-theme-light.png` | Home in the light "Amethyst" theme |
 | `desktop-theme-custom.png` | Studio › Listen in a custom theme with a background image and glass surfaces |
 | `admin-status.png` | Admin panel › Status (`/admin`) |
 | `admin-library.png` | Admin panel › Library: music folder, structure, folder watching |
@@ -39,7 +39,7 @@ These are real captures of RE-KORD 5.0.0: the hub serves the web client and admi
 
 | File | Shows |
 |------|-------|
-| `mobile-dashboard.png` | Dashboard with the mini player and bottom navigation |
+| `mobile-dashboard.png` | Home with the mini player and bottom navigation |
 | `mobile-library.png` | Library › Artists |
 | `mobile-album.png` | Album detail (A Thousand Suns) |
 | `mobile-player.png` | Studio › Listen: now playing with the visualizer |

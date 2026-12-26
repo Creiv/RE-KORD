@@ -76,8 +76,8 @@ adds [RE-KORD LITE](#re-kord-lite), the Android app for the music on the phone.
 - Browse by artist, genre or one of 14 personal **moods**; instant accent-insensitive
   search.
 - **Sonic Nebula**: explore your library as a galaxy laid out by tempo and energy.
-- Quality alerts for missing covers and metadata, with a "To fix" list that opens the right
-  editor for each item; safe rescans that never wipe a library when a disk is unplugged.
+- A "To fix" list of missing covers and metadata, which opens the right editor for each
+  item; safe rescans that never wipe a library when a disk is unplugged.
 
 **Studio**
 - **Discover** new releases from artists you own, with 30-second previews.

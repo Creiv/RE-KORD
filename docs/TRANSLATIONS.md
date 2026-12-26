@@ -75,7 +75,7 @@ These conventions come from PR #93 and apply to new German strings too.
 
 - **Address the user with “du”** (informal), never “Sie”: *Wähle einen Ordner*, *deine
   Bibliothek*.
-- **Product and feature names stay as they are:** RE-KORD, Plectr, Dashboard, Studio,
+- **Product and feature names stay as they are:** RE-KORD, Plectr, Studio,
   Smart Radio, Smart Shuffle, DiscoWall, Nebula, Discover, and the theme names.
 - **Some music and game terms stay in English by design:** mood names such as *Soulful / Groovy*;
   in the Plectr HUD *Score*, *Combo*, *Perfect / Good / Early / Late / Miss*, *Full Combo*;

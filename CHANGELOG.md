@@ -44,9 +44,31 @@ migrates. Only scripts written for the RE-KORD 4 API have to change (see *Change
 - **Backups include the podcast sources**, which come back with a restore.
 - **The hub tells who it is**: `/api/v1/health` has a stable `hubId`, the same at every
   address of that hub (hidden without the access key when one is set).
+- **Compact track rows** (*Settings › Interface › Track rows*): smaller covers and less
+  space, about half as many tracks again on a computer screen. Saved on the device; the rows
+  stay as they are until you choose it.
 
 ### Changed
 
+- **Track lists on the phone say who is playing.** The artist and the album are under the
+  title in every list, and the length is at the end of the line. The words "in queue" are no
+  longer on every row: a small tick marks the tracks that are already queued (a click takes
+  them out), and in the queue itself each row has only the button that removes it. A track
+  never played no longer shows "0".
+- **The player bar on a computer has the usual order**: shuffle, previous, play, next and
+  repeat in the middle, the heart beside the title, *Exclude from shuffle* on the right with
+  the timer and the radio.
+- **One heading per page.** The name of the section was written in the top bar and again in
+  the page: now the first panel starts with the tabs, the count and the buttons, and the
+  content is higher up. The order of artists and genres (*Name*, *Plays*) moved there too.
+- **Home on the phone** has its four counters on one line, and "More" has tiles of the same
+  size. The page is called *Home* everywhere, and *Quality alerts* is now *To fix*, as the
+  list it opens.
+- **Buttons and fields come in three heights** instead of fourteen, in the app and in the
+  admin panel. On a touch screen they stay as tall as before, or taller.
+- **Less to read around the content**: no icon in front of every artist, album and genre;
+  *Glass transparency* shows only with the glass style on; a statistics tab with nothing to
+  count says it once, instead of in four empty boxes.
 - **Much lighter library loading.** The lists of tracks no longer carry the lyrics of every
   song, only whether it has them and of which kind; the words are read for the song playing
   in *Listen* and for the one being edited. On a test library of 20,000 tracks, 60% of them

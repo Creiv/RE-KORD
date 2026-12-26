@@ -134,13 +134,13 @@ is also in *Settings › Interface › "Shortcuts"*.
 
 ![Home](images/screenshots/desktop-dashboard.png)
 
-The dashboard is the starting point.
+Home is the starting point.
 
 - **Hero card**: **"Listen"** (or **"Resume listening"**) picks up where you left off, or
   starts a library shuffle when nothing is loaded, and opens Studio › Listen. The shuffle
   icon, **"Play library"**, starts a fresh shuffle.
-- **Tiles**: "Artists", "Albums", "Tracks" and "Quality alerts". Click "Quality alerts" to
-  open the **"To fix"** list (below).
+- **Tiles**: "Artists", "Albums", "Tracks" and "To fix". Click "To fix" to open the list of
+  what is missing (below).
 - **Smart Radio, "Quick listen"**: large cover tiles picked from your recent tracks, your
   favorites and the rest of the catalog (one per album). Tap a tile to start a radio from
   that track: the seed, then the library ordered by similarity (shared moods and genres,
@@ -163,7 +163,7 @@ The counts cover only your account's library (the artists and albums you selecte
 "Music" are not a genre); an album "without metadata" has no album details from Studio and
 no release date, label or country.
 
-**"To fix"**: click the "Quality alerts" tile or a row of "Library quality" to see the items
+**"To fix"**: click the "To fix" tile or a row of "Library quality" to see the items
 behind each count, one tab per issue, 60 at a time (**"Show 60 more"** for the rest). Each item
 has its fix:
 
@@ -231,15 +231,16 @@ Every track row has:
 | Action | What it does |
 |---|---|
 | "Play" | Plays from this track |
-| "Play next" | Inserts the track after the current one ("in queue" / "remove" when already queued) |
+| "Play next" | Inserts the track after the current one. A tick means it is already queued: click it to take it out |
 | "Favorite" | The heart |
 | "Playlists" | Adds the track to a playlist |
 | "Edit track metadata" | Opens the track editor |
 | "Block from shuffle" | Keeps the track out of shuffles and radios |
 
-The row also shows the play count and a lyrics indicator ("Synced lyrics (LRC) available" or
+The row also shows the play count, once there is one, and a lyrics indicator ("Synced lyrics (LRC) available" or
 "Lyrics available (not LRC)"). On narrow screens these actions are in **"More track
-actions"**.
+actions"**. For more tracks on the screen, choose the compact rows in *Settings › Interface ›
+"Track rows"*.
 
 ### Editing a track
 
@@ -323,11 +324,11 @@ On desktop:
 
 | Control | Notes |
 |---|---|
-| "Favorite" | |
-| "Repeat" | Cycles all → one → off |
+| "Favorite" | The heart beside the title |
+| "Shuffle" | See below |
 | "Previous" | After 3 seconds, restarts the current track instead |
 | "Play/Pause", "Next" | |
-| "Shuffle" | See below |
+| "Repeat" | Cycles all → one → off |
 | "Exclude from shuffle" | Shows "Excluded by the album" when the whole album is blocked |
 | Cast | See [Cast](#cast) |
 | Sleep timer | See [Sleep timer](#sleep-timer) |
@@ -343,7 +344,7 @@ and find everything else under **"More track actions"**.
 - **Shuffle** keeps the current track and reorders the rest with smart shuffle: recently
   played tracks move to the end and tracks by the same artist are spread apart.
 - **Smart Radio** builds a queue (up to 500 tracks) from a seed track: the most similar
-  tracks by moods and genres first. Start one from a dashboard tile, from **"Radio from
+  tracks by moods and genres first. Start one from a Home tile, from **"Radio from
   track"**, or from a Nebula star.
 - **Exclusions**: tracks or whole albums blocked from shuffle are left out of shuffles and
   radios, unless you start one of them yourself. Statistics show them as "Kept out of
@@ -397,7 +398,7 @@ Podcast episodes and radio are not part of it.
 ## Studio › Listen: lyrics, visualizers and the sleep timer
 
 **Studio › Listen** is the full now-playing screen. Open it from the dock, with `I`, or from
-"Listen" on the dashboard.
+"Listen" in Home.
 
 - **Cover and details**: **"Change album cover"**, "Favorite", "Edit metadata",
   "Exclude from shuffle", play count, moods, and the track and album dates.
@@ -698,7 +699,8 @@ Plectr results count toward [Statistics](#statistics) and [Achievements](#achiev
 (kept out of shuffle) and **"Plectr"**. Each shows the top 3 tracks, artists, albums and
 genres; the Plectr tab also lists all records. **"At a glance"** sums up total plays, tracks
 with plays, artists and albums touched, favorites, tracks kept out of shuffle and Plectr
-tracks played. Click any row to open it in the library.
+tracks played. Click any row to open it in the library. A tab with nothing to count yet says
+so in one line.
 
 ## Achievements
 
@@ -818,7 +820,9 @@ not loaded; the choice is saved with the account and follows you on every device
   secondary text follows it); **"Automatic"** goes back to the color derived from the
   sections. Below 4.5:1 contrast on the sections (the WCAG AA level) a warning tells you the
   text may be hard to read. **"Accent wash on background"** adds a soft gradient.
-- **Glass style**: semi-transparent cards, with an adjustable **"Glass transparency"**. The top
+- **"Track rows"** (saved on this device): **"Normal"** or **"Compact"**, with smaller covers
+  and less space between the tracks, in every list.
+- **Glass style**: semi-transparent cards; **"Glass transparency"** shows up once it is on. The top
   bar, the player bar, the sidebar and the first card of each page are frosted (blurred);
   the cards further down are only see-through, which keeps scrolling fast.
 - **"Export theme"** saves your look as a `.zip`; **"Upload theme"** applies a theme file
